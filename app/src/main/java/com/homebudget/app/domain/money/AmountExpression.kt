@@ -61,13 +61,18 @@ object AmountExpression {
         }
     }
 
-    fun evaluate(input: String, allowNegative: Boolean = false): ExpressionResult {
+    fun evaluate(
+        input: String,
+        allowNegative: Boolean = false,
+        maxFractionDigits: Int = Money.MAX_FRACTION_DIGITS,
+    ): ExpressionResult {
+        require(maxFractionDigits in 0..Money.MAX_FRACTION_DIGITS) { "maxFractionDigits must be 0..${Money.MAX_FRACTION_DIGITS}" }
         val s = clean(input)
         if (s.isEmpty()) return ExpressionResult.Empty
         if (s.length > MAX_LENGTH) return ExpressionResult.TooLarge
         // A plain number (no operator after an optional leading minus) keeps today's AmountParser
         // behaviour exactly, including "12,5" as a decimal comma. Only real sums use the parser below.
-        if (s.drop(1).none { it in "+-*/()" } && s.first() !in "+*/()") return plainNumber(s, allowNegative)
+        if (s.drop(1).none { it in "+-*/()" } && s.first() !in "+*/()") return plainNumber(s, allowNegative, maxFractionDigits)
 
         // 1. Unknown characters and second dots in one number.
         var dots = 0
@@ -98,7 +103,7 @@ object AmountExpression {
             if (s[i] == '.') {
                 var j = i + 1
                 while (j < s.length && s[j] in '0'..'9') j++
-                if (j - i - 1 > Money.MAX_FRACTION_DIGITS) return ExpressionResult.TooManyDecimals
+                if (j - i - 1 > maxFractionDigits) return ExpressionResult.TooManyDecimals
                 i = j
             } else i++
         }
@@ -115,9 +120,10 @@ object AmountExpression {
             return e.result
         }
 
-        val scaled = exact.setScale(Money.MAX_FRACTION_DIGITS, RoundingMode.HALF_UP)
+        // Round to the currency's decimals; minor units are always hundredths (Money.SCALE).
+        val scaled = exact.setScale(maxFractionDigits, RoundingMode.HALF_UP)
         val rounded = scaled.compareTo(exact) != 0
-        val minorBd = scaled.movePointRight(Money.MAX_FRACTION_DIGITS)
+        val minorBd = scaled.movePointRight(Money.MAX_FRACTION_DIGITS).setScale(0)
         if (minorBd.abs() > MAX_MINOR) return ExpressionResult.TooLarge
         val minor = minorBd.longValueExact()
         if (!allowNegative && minor <= 0L) return ExpressionResult.NotPositive
@@ -239,8 +245,8 @@ object AmountExpression {
     }
 
     /** Maps [AmountParser] results for a plain number, so typing a single amount behaves exactly as before. */
-    private fun plainNumber(s: String, allowNegative: Boolean): ExpressionResult {
-        val r = if (allowNegative) AmountParser.parseSigned(s) else AmountParser.parse(s)
+    private fun plainNumber(s: String, allowNegative: Boolean, maxFractionDigits: Int): ExpressionResult {
+        val r = if (allowNegative) AmountParser.parseSigned(s, maxFractionDigits) else AmountParser.parse(s, maxFractionDigits)
         return when (r) {
             is AmountParseResult.Valid -> ExpressionResult.Valid(r.minor, rounded = false, wasExpression = false)
             AmountParseResult.Empty -> ExpressionResult.Unfinished // only a sign was typed, e.g. "-"

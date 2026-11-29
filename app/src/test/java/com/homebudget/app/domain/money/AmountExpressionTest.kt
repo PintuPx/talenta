@@ -156,4 +156,13 @@ class AmountExpressionTest {
         assertEquals(ExpressionResult.Unfinished, ev("-", neg = true))
         assertEquals(ExpressionResult.UnknownCharacter(1), ev("1a"))
     }
+
+    @Test
+    fun `currency with no decimals rounds to whole units`() {
+        assertEquals(ExpressionResult.Valid(3_300, rounded = true, wasExpression = true), AmountExpression.evaluate("100/3", maxFractionDigits = 0))
+        assertEquals(ExpressionResult.Valid(25_000, rounded = false, wasExpression = true), AmountExpression.evaluate("150+100", maxFractionDigits = 0))
+        assertEquals(ExpressionResult.TooManyDecimals, AmountExpression.evaluate("1.5+1", maxFractionDigits = 0))
+        assertEquals(ExpressionResult.TooManyDecimals, AmountExpression.evaluate("1.5", maxFractionDigits = 0))
+        assertEquals(ExpressionResult.Valid(300, rounded = true, wasExpression = true), AmountExpression.evaluate("5/2", maxFractionDigits = 0))
+    }
 }
