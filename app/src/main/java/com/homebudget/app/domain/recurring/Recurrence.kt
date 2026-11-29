@@ -12,6 +12,7 @@ enum class RepeatOption(val label: String, val frequency: Frequency, val interva
     WEEKLY("Every week", Frequency.WEEKLY, 1),
     BIWEEKLY("Every 2 weeks", Frequency.WEEKLY, 2),
     MONTHLY("Every month", Frequency.MONTHLY, 1),
+    BIMONTHLY("Every 2 months", Frequency.MONTHLY, 2),
     QUARTERLY("Every 3 months", Frequency.MONTHLY, 3),
     YEARLY("Every year", Frequency.YEARLY, 1),
     ;
