@@ -17,12 +17,15 @@ block() { red "BLOCKED: $1"; fail=1; }
 # Commit ranges to check: from git's stdin on a real push, or unpushed commits with --check.
 ranges=""
 tag_objects=""
+tips=""          # commits whose exact contents are tested in step 4
 if [ "$1" = "--check" ]; then
     ranges="HEAD --not --remotes"
+    tips=$(git rev-parse HEAD)
 else
     while read -r local_ref local_sha remote_ref remote_sha; do
         [ "$local_sha" = "$ZERO" ] && continue                      # deleting a remote branch
         [ "$(git cat-file -t "$local_sha" 2>/dev/null)" = "tag" ] && tag_objects="$tag_objects $local_sha"
+        tips="$tips $(git rev-parse "$local_sha^{commit}" 2>/dev/null)"
         if [ "$remote_sha" = "$ZERO" ]; then
             ranges="$ranges
 $local_sha --not --remotes"
@@ -34,7 +37,14 @@ $remote_sha..$local_sha"
 fi
 [ -z "$(echo "$ranges" | tr -d '[:space:]')" ] && { ok "Nothing to push."; exit 0; }
 
-commits=$(echo "$ranges" | while read -r r; do [ -n "$r" ] && git rev-list $r; done | sort -u)
+commits=$(echo "$ranges" | while read -r r; do
+    [ -z "$r" ] && continue
+    # A range git cannot read (e.g. a force-push over a commit that isn't here) must not pass silently.
+    git rev-list $r || echo "RANGE_ERROR"
+done | sort -u)
+case "$commits" in
+    *RANGE_ERROR*) red "BLOCKED: could not list the commits being pushed (run 'git fetch' and try again)."; exit 1;;
+esac
 [ -z "$commits" ] && [ -z "$tag_objects" ] && { ok "No new commits."; exit 0; }
 echo "Talenta guardrail: checking $(echo "$commits" | wc -l | tr -d ' ') commit(s)..."
 
@@ -101,9 +111,36 @@ root=$(git rev-parse --show-toplevel)
 for jdk in "$HOME/android-toolchain/jdk17" "/c/Users/$USERNAME/android-toolchain/jdk17"; do
     [ -d "$jdk/bin" ] && { export JAVA_HOME="$jdk"; break; }
 done
-echo "Running unit tests (set TALENTA_SKIP_TESTS=1 to skip)..."
 cd "$root" || exit 1
-# Git hooks run in Git's POSIX shell on every OS, so the shell wrapper works on Windows too.
-./gradlew testDebugUnitTest -q || { red "Unit tests failed: push stopped."; exit 1; }
+
+# Test the exact commits being pushed, not the working folder (it may hold uncommitted changes).
+# When the working folder is clean and already at that commit, it is used directly (faster);
+# otherwise the commit is checked out into a temporary worktree and tested there.
+head_sha=$(git rev-parse HEAD)
+clean=0
+[ -z "$(git status --porcelain)" ] && clean=1
+for tip in $(echo "$tips" | tr ' ' '\n' | sort -u); do
+    [ -z "$tip" ] && continue
+    short=$(git rev-parse --short "$tip")
+    echo "Running unit tests on commit $short (set TALENTA_SKIP_TESTS=1 to skip)..."
+    # Git hooks run in Git's POSIX shell on every OS, so the shell wrapper works on Windows too.
+    if [ "$tip" = "$head_sha" ] && [ $clean -eq 1 ]; then
+        ./gradlew testDebugUnitTest -q || { red "Unit tests failed on $short: push stopped."; exit 1; }
+    else
+        wt=$(mktemp -d "${TMPDIR:-/tmp}/talenta-prepush.XXXXXX") || { red "Could not create a temporary folder."; exit 1; }
+        rmdir "$wt"
+        git worktree add --detach -q "$wt" "$tip" || { red "Could not check out $short for testing."; exit 1; }
+        trap 'git worktree remove --force "$wt" >/dev/null 2>&1; rm -rf "$wt"; git worktree prune >/dev/null 2>&1' INT TERM
+        # local.properties (SDK path) is git-ignored, so copy it in. The keystore is not needed for unit tests.
+        [ -f "$root/local.properties" ] && cp "$root/local.properties" "$wt/local.properties"
+        # No Gradle daemon here, so nothing keeps the temporary folder open after the run (Windows).
+        ( cd "$wt" && ./gradlew testDebugUnitTest -q --no-daemon )
+        result=$?
+        trap - INT TERM
+        git worktree remove --force "$wt" >/dev/null 2>&1 || rm -rf "$wt"
+        git worktree prune >/dev/null 2>&1
+        [ $result -ne 0 ] && { red "Unit tests failed on $short: push stopped."; exit 1; }
+    fi
+done
 ok "Unit tests passed. Pushing."
 exit 0

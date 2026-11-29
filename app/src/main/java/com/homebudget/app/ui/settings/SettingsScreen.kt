@@ -41,6 +41,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -61,7 +62,9 @@ import com.homebudget.app.data.settings.AppMode
 import com.homebudget.app.domain.money.MoneyFormatter
 import com.homebudget.app.ui.common.ChoiceDialog
 import com.homebudget.app.ui.common.ConfirmDialog
+import com.homebudget.app.ui.common.DeviceAuthResult
 import com.homebudget.app.ui.common.LoadingState
+import com.homebudget.app.ui.common.LocalDeviceAuthenticator
 import java.time.LocalDate
 import java.util.Currency
 
@@ -89,7 +92,28 @@ fun SettingsScreen(
     var dialog by remember { mutableStateOf<SettingsDialog?>(null) }
 
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
-        uri?.let { vm.export(it.toString()) }
+        if (uri == null) vm.clearDeviceConfirmation() else vm.export(uri.toString())
+    }
+    val authenticator = LocalDeviceAuthenticator.current
+    // A confirmation not used before the screen closes (rotation, navigating away) is dropped.
+    DisposableEffect(vm) { onDispose { vm.clearDeviceConfirmation() } }
+    /** Runs [action] after the phone's lock check, when "Ask for device lock" is on. */
+    fun withDeviceLock(askForDeviceLock: Boolean, title: String, action: () -> Unit) {
+        if (!askForDeviceLock) {
+            action()
+            return
+        }
+        authenticator.authenticate(title) { result ->
+            when (result) {
+                // No PIN or biometric on the phone: there is nothing to confirm with.
+                DeviceAuthResult.Success, DeviceAuthResult.NoScreenLock -> {
+                    vm.onDeviceConfirmed()
+                    action()
+                }
+                DeviceAuthResult.Cancelled -> Unit
+                is DeviceAuthResult.Failed -> vm.showMessage(result.message)
+            }
+        }
     }
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let { vm.inspectBackup(it.toString()) }
@@ -129,7 +153,13 @@ fun SettingsScreen(
                 trailingContent = {
                     Switch(
                         checked = s.askForDeviceLock,
-                        onCheckedChange = vm::setAskForDeviceLock,
+                        onCheckedChange = { enabled ->
+                            if (enabled) {
+                                vm.setAskForDeviceLock(true)
+                            } else {
+                                withDeviceLock(true, "Turn off device lock") { vm.setAskForDeviceLock(false) }
+                            }
+                        },
                     )
                 },
             ) { Text("Ask for device lock") }
@@ -150,7 +180,7 @@ fun SettingsScreen(
 
             Section("Backup & restore")
             SettingRow(Icons.Filled.FileUpload, "Export backup", "Save all data to a file you choose") {
-                dialog = SettingsDialog.EXPORT_WARNING
+                withDeviceLock(s.askForDeviceLock, "Export backup") { dialog = SettingsDialog.EXPORT_WARNING }
             }
             SettingRow(Icons.Filled.FileDownload, "Restore from backup", "Replace current data with a backup file") {
                 importLauncher.launch(arrayOf("application/json", "application/octet-stream", "text/plain"))
@@ -216,7 +246,7 @@ fun SettingsScreen(
                 dialog = null
                 exportLauncher.launch("talenta-backup-${LocalDate.now()}.json")
             },
-            onDismiss = { dialog = null },
+            onDismiss = { dialog = null; vm.clearDeviceConfirmation() },
         )
         SettingsDialog.CLEAR -> {
             var understood by remember { mutableStateOf(false) }

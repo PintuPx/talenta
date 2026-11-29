@@ -169,7 +169,7 @@ abstract class AppDatabase : RoomDatabase() {
                         "`key` TEXT NOT NULL, `value` TEXT NOT NULL, PRIMARY KEY(`key`))",
                 )
 
-                insertInitialVersions(db, System.currentTimeMillis() / 1000L)
+                insertInitialVersions(db, System.currentTimeMillis())
             }
         }
 

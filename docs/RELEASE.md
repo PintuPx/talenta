@@ -13,7 +13,7 @@ Status: **not released.** The beta waits until all planned features are built (s
 | Final branding | Icon (512×512), feature graphic (1024×500), colors; see [BRANDING.md](BRANDING.md) | ☐ |
 
 ## Every release
-1. Bump `APP_VERSION_CODE` (+1) and `APP_VERSION_NAME` in `gradle.properties`.
+1. Pick MAJOR, MINOR or PATCH and the release label using [VERSIONING.md](VERSIONING.md). Bump `APP_VERSION_CODE` (+1) and `APP_VERSION_NAME` in `gradle.properties`.
 2. `gradlew :app:testDebugUnitTest :app:lintDebug :app:connectedDebugAndroidTest`: all must pass.
 3. `gradlew :app:bundleRelease`, which writes `app/build/outputs/bundle/release/app-release.aab` (signed when `keystore.properties` exists).
 4. Install it on a device with bundletool and smoke test it. Minification can break things that debug builds don't.

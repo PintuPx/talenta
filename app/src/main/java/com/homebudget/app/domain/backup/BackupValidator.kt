@@ -13,8 +13,30 @@ import com.homebudget.app.domain.model.Frequency
 import com.homebudget.app.domain.model.TransactionType
 import com.homebudget.app.domain.money.Money
 import com.homebudget.app.domain.money.MoneyFormatter
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import java.time.LocalDateTime
 import java.time.format.DateTimeParseException
+
+/**
+ * Upper bounds for restored values. They are looser than the limits the screens and repositories apply,
+ * so every backup the app wrote still restores, but they stop absurd values from reaching the database.
+ */
+object BackupLimits {
+    /** Row ids stay far below Long.MAX_VALUE so new rows can always get an id after a restore. */
+    const val MAX_ID = 1L shl 40
+    const val MAX_NAME = 200
+    const val MAX_NOTE = 2_000
+    const val MAX_PAYEE = 500
+    const val MAX_SHORT_TEXT = 500
+    const val MAX_OCR_TEXT = 50_000
+    const val MAX_SNAPSHOT = 200_000
+    const val MAX_ROWS = 1_000_000
+
+    val ENTITY_TYPE = Regex("[a-z_]{1,40}")
+    val VERSION_KIND = Regex("[A-Z_]{1,40}")
+}
 
 /**
  * Full structural and financial validation of a backup before anything is written to the database.
@@ -30,6 +52,7 @@ object BackupValidator {
         }
         if (f.formatVersion < 1) return "Unsupported backup version"
         if (f.currencyCode !in MoneyFormatter.SUPPORTED) return "Unsupported currency '${f.currencyCode}'"
+        checkLimits(f)?.let { return it }
 
         val accountIds = HashSet<Long>()
         val accountTypesById = HashMap<Long, String>()
@@ -37,12 +60,13 @@ object BackupValidator {
             if (a.id <= 0 || !accountIds.add(a.id)) return "Duplicate or invalid account id ${a.id}"
             if (a.name.isBlank()) return "An account has no name"
             if (AccountType.entries.none { it.name == a.type }) return "Unknown account type '${a.type}'"
-            if (kotlin.math.abs(a.openingBalance) > Money.MAX_AMOUNT) return "Account '${a.name}' has an invalid opening balance"
+            if (a.openingBalance !in -Money.MAX_AMOUNT..Money.MAX_AMOUNT) return "Account '${a.name}' has an invalid opening balance"
             if (a.type == AccountType.INVESTMENT.name && a.openingBalance < 0) {
                 return "Investment account '${a.name}' has an invalid opening balance"
             }
             accountTypesById[a.id] = a.type
         }
+        val privateAccountIds = f.accounts.filter { it.isPrivate }.map { it.id }.toSet()
 
         val categoryKinds = HashMap<Long, CategoryKind>()
         for (c in f.categories) {
@@ -64,6 +88,7 @@ object BackupValidator {
             if (b.id <= 0 || !billIds.add(b.id)) return "Duplicate or invalid bill id ${b.id}"
             if (BillStatus.entries.none { it.name == b.status }) return "Bill ${b.id} has an unknown status"
             if (b.accountId != null && b.accountId !in accountIds) return "Bill ${b.id} refers to a missing account"
+            if (!b.isPrivate && b.accountId in privateAccountIds) return "Shared bill ${b.id} uses a private account"
             if (b.total != null && (b.total < 0 || b.total > Money.MAX_AMOUNT)) return "Bill ${b.id} has an invalid total"
             if (b.imageFile != null && !b.imageFile.matches(Regex("[A-Za-z0-9._-]+"))) return "Bill ${b.id} has an invalid photo name"
             try {
@@ -98,6 +123,9 @@ object BackupValidator {
             if (r.interval !in 1..366 || r.postedCount < 0) return "Repeating transaction ${r.id} has an invalid schedule"
             if (r.amount <= 0 || r.amount > Money.MAX_AMOUNT) return "Repeating transaction ${r.id} has an invalid amount"
             if (r.accountId !in accountIds) return "Repeating transaction ${r.id} refers to a missing account"
+            if (!r.isPrivate && (r.accountId in privateAccountIds || r.toAccountId in privateAccountIds)) {
+                return "Shared repeating transaction ${r.id} uses a private account"
+            }
             try {
                 LocalDateTime.parse(r.startAt)
             } catch (e: DateTimeParseException) {
@@ -119,6 +147,8 @@ object BackupValidator {
             }
         }
 
+        val privateBillIds = f.bills.filter { it.isPrivate }.map { it.id }.toSet()
+        val privateRuleIds = f.recurringRules.filter { it.isPrivate }.map { it.id }.toSet()
         val txIds = HashSet<Long>()
         for (t in f.transactions) {
             if (t.id <= 0 || !txIds.add(t.id)) return "Duplicate or invalid transaction id ${t.id}"
@@ -127,6 +157,12 @@ object BackupValidator {
             if (t.accountId !in accountIds) return "Transaction ${t.id} refers to a missing account"
             if (t.billId != null && t.billId !in billIds) return "Transaction ${t.id} refers to a missing bill"
             if (t.recurringId != null && t.recurringId !in ruleIds) return "Transaction ${t.id} refers to a missing repeating transaction"
+            if (!t.isPrivate && (t.accountId in privateAccountIds || t.toAccountId in privateAccountIds)) {
+                return "Shared transaction ${t.id} uses a private account"
+            }
+            if (!t.isPrivate && (t.billId in privateBillIds || t.recurringId in privateRuleIds)) {
+                return "Shared transaction ${t.id} refers to a private bill or repeating transaction"
+            }
             try {
                 LocalDateTime.parse(t.occurredAtIso)
             } catch (e: DateTimeParseException) {
@@ -154,6 +190,8 @@ object BackupValidator {
         }
 
         val budgetIds = HashSet<Long>()
+        // One budget per month, category (null = overall) and space, as the app itself keeps it.
+        val budgetKeys = HashSet<Triple<Int, Long?, Boolean>>()
         for (b in f.budgets) {
             if (b.id <= 0 || !budgetIds.add(b.id)) return "Duplicate or invalid budget id ${b.id}"
             val month = b.month % 100
@@ -161,6 +199,9 @@ object BackupValidator {
             if (b.limitAmount < 0 || b.limitAmount > Money.MAX_AMOUNT) return "Budget ${b.id} has an invalid limit"
             if (b.categoryId != null && categoryKinds[b.categoryId] != CategoryKind.EXPENSE) {
                 return "Budget ${b.id} refers to a missing or non-expense category"
+            }
+            if (!budgetKeys.add(Triple(b.month, b.categoryId, b.isPrivate))) {
+                return "Backup has two budgets for the same month and category"
             }
         }
         val itemIds = HashSet<Long>()
@@ -208,6 +249,9 @@ object BackupValidator {
                 if (v.version < 0 || v.baseVersion < 0 || v.snapshotFormat < 1) return "History entry ${v.id} has invalid version data"
                 if (v.status !in versionStatuses) return "History entry ${v.id} has an unknown status"
                 if (v.snapshot.isBlank()) return "History entry ${v.id} has no snapshot"
+                if (!v.entityType.matches(BackupLimits.ENTITY_TYPE)) return "History entry ${v.id} has an unknown type"
+                if (!v.kind.matches(BackupLimits.VERSION_KIND)) return "History entry ${v.id} has an unknown change kind"
+                if (!isJsonObject(v.snapshot)) return "History entry ${v.id} has an unreadable snapshot"
                 if (v.eventUid.isBlank() || !eventUids.add(v.eventUid)) return "Duplicate or empty history event identity"
             }
 
@@ -318,6 +362,96 @@ object BackupValidator {
                     return "An investment value is invalid"
                 }
             }
+        }
+        return null
+    }
+
+    private val json = Json { ignoreUnknownKeys = true }
+
+    private fun isJsonObject(text: String): Boolean = try {
+        json.parseToJsonElement(text) is JsonObject
+    } catch (e: SerializationException) {
+        false
+    } catch (e: IllegalArgumentException) {
+        false
+    }
+
+    /** Row counts, id ranges and text lengths, checked before anything else. */
+    private fun checkLimits(f: BackupFile): String? {
+        val lists = listOf(
+            f.accounts, f.categories, f.transactions, f.budgets, f.bills, f.billItems, f.itemRules, f.recurringRules,
+            f.inventoryItems, f.purchaseRequests, f.proposals, f.entityVersions, f.monthLocks, f.members,
+            f.familyPeople, f.familyTags, f.familyTagMembers, f.transactionMembers, f.investmentValues,
+        )
+        if (lists.any { it.size > BackupLimits.MAX_ROWS }) return "The backup has too many rows"
+
+        val ids = sequenceOf(
+            f.accounts.map { it.id }, f.categories.map { it.id }, f.transactions.map { it.id },
+            f.budgets.map { it.id }, f.bills.map { it.id }, f.billItems.map { it.id },
+            f.recurringRules.map { it.id }, f.inventoryItems.map { it.id }, f.purchaseRequests.map { it.id },
+            f.proposals.map { it.id }, f.entityVersions.map { it.id }, f.familyPeople.map { it.id },
+            f.familyTags.map { it.id }, f.familyTagMembers.map { it.id }, f.transactionMembers.map { it.id },
+            f.investmentValues.map { it.id },
+        ).flatten()
+        if (ids.any { it > BackupLimits.MAX_ID }) return "The backup has an invalid row id"
+
+        fun tooLong(value: String?, max: Int) = value != null && value.length > max
+        val name = BackupLimits.MAX_NAME
+        val short = BackupLimits.MAX_SHORT_TEXT
+        val note = BackupLimits.MAX_NOTE
+        val payee = BackupLimits.MAX_PAYEE
+        if (f.accounts.any { tooLong(it.name, name) || tooLong(it.uid, short) }) return "An account has a name that is too long"
+        if (f.categories.any { tooLong(it.name, name) || tooLong(it.iconKey, short) || tooLong(it.uid, short) }) {
+            return "A category has a name that is too long"
+        }
+        if (f.transactions.any { tooLong(it.note, note) || tooLong(it.payee, payee) || tooLong(it.uid, short) }) {
+            return "A transaction has a note or payee that is too long"
+        }
+        if (f.recurringRules.any { tooLong(it.note, note) || tooLong(it.payee, payee) || tooLong(it.uid, short) }) {
+            return "A repeating transaction has a note or payee that is too long"
+        }
+        if (f.bills.any {
+                tooLong(it.merchant, payee) || tooLong(it.ocrText, BackupLimits.MAX_OCR_TEXT) ||
+                    tooLong(it.imageFile, short) || tooLong(it.uid, short)
+            }
+        ) {
+            return "A bill has text that is too long"
+        }
+        if (f.billItems.any { tooLong(it.description, short) || tooLong(it.uid, short) }) return "A bill line has text that is too long"
+        if (f.itemRules.any { tooLong(it.key, short) || tooLong(it.uid, short) }) return "A learned rule has text that is too long"
+        if (f.budgets.any { tooLong(it.uid, short) }) return "A budget has an invalid identity"
+        if (f.inventoryItems.any { tooLong(it.name, name) || tooLong(it.note, note) }) return "A stock item has text that is too long"
+        if (f.purchaseRequests.any { tooLong(it.note, note) || tooLong(it.requestedBy, short) || tooLong(it.decisionNote, note) }) {
+            return "A purchase request has text that is too long"
+        }
+        if (f.proposals.any {
+                tooLong(it.uuid, short) || tooLong(it.authorId, short) || tooLong(it.authorName, name) ||
+                    tooLong(it.payload, BackupLimits.MAX_SNAPSHOT) || tooLong(it.summary, note) || tooLong(it.reason, note)
+            }
+        ) {
+            return "A request has text that is too long"
+        }
+        if (f.entityVersions.any {
+                tooLong(it.entityUid, short) || tooLong(it.snapshot, BackupLimits.MAX_SNAPSHOT) ||
+                    tooLong(it.authorId, short) || tooLong(it.authorName, name) || tooLong(it.decidedBy, short) ||
+                    tooLong(it.decisionNote, note) || tooLong(it.bulkId, short) || tooLong(it.eventUid, short)
+            }
+        ) {
+            return "A history entry has text that is too long"
+        }
+        if (f.monthLocks.any { tooLong(it.closedBy, short) }) return "A month lock has text that is too long"
+        if (f.members.any {
+                tooLong(it.memberId, short) || tooLong(it.email, short) || tooLong(it.name, name) || tooLong(it.appVersionName, short)
+            }
+        ) {
+            return "A family member has text that is too long"
+        }
+        if (f.familyPeople.any { tooLong(it.uid, short) } || f.familyTags.any { tooLong(it.uid, short) } ||
+            f.familyTagMembers.any { tooLong(it.uid, short) || tooLong(it.tagUid, short) || tooLong(it.personUid, short) } ||
+            f.transactionMembers.any { tooLong(it.uid, short) || tooLong(it.transactionUid, short) || tooLong(it.personUid, short) } ||
+            f.investmentValues.any { tooLong(it.uid, short) || tooLong(it.accountUid, short) }
+        ) {
+            return "The backup has an invalid identity"
         }
         return null
     }

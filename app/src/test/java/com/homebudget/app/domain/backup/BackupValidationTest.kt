@@ -95,6 +95,191 @@ class BackupValidationTest {
         invalid(current.copy(transactions = current.transactions.mapIndexed { i, t -> if (i == 0) t.copy(uid = "") else t }))
     }
 
+    private fun tx(id: Long = 9, note: String = "", payee: String = "", account: Long = 1, isPrivate: Boolean = false) =
+        BackupTransaction(
+            id, "EXPENSE", 5, account, categoryId = 10, occurredAtIso = "2026-11-01T00:00", note = note, payee = payee,
+            createdAt = 0, updatedAt = 0, uid = "tx-$id", isPrivate = isPrivate,
+        )
+
+    private fun withPrivateAccount(base: BackupFile) =
+        base.copy(accounts = base.accounts + BackupAccount(3, "Hidden", "CASH", 0, true, false, 2, 1, 1, uid = "acc-3", isPrivate = true))
+
+    @Test
+    fun `opening balance range is enforced`() {
+        val base = validFile()
+        fun withBalance(v: Long) = base.copy(accounts = base.accounts + BackupAccount(5, "X", "CASH", v, true, false, 2, 1, 1, uid = "acc-5"))
+        invalid(withBalance(Long.MIN_VALUE))
+        assertNull(BackupValidator.validate(withBalance(-com.homebudget.app.domain.money.Money.MAX_AMOUNT)))
+        assertNull(BackupValidator.validate(withBalance(com.homebudget.app.domain.money.Money.MAX_AMOUNT)))
+        invalid(withBalance(com.homebudget.app.domain.money.Money.MAX_AMOUNT + 1))
+    }
+
+    @Test
+    fun `row id limit is enforced`() {
+        val base = validFile()
+        invalid(base.copy(transactions = base.transactions + tx(id = BackupLimits.MAX_ID + 1)))
+        assertNull(BackupValidator.validate(base.copy(transactions = base.transactions + tx(id = BackupLimits.MAX_ID))))
+        val accountOverLimit = BackupAccount(BackupLimits.MAX_ID + 1, "X", "CASH", 0, true, false, 2, 1, 1, uid = "acc-x")
+        invalid(base.copy(accounts = base.accounts + accountOverLimit))
+    }
+
+    @Test
+    fun `note payee and ocr text length limits are enforced`() {
+        val base = validFile()
+        invalid(base.copy(transactions = base.transactions + tx(note = "n".repeat(BackupLimits.MAX_NOTE + 1))))
+        assertNull(BackupValidator.validate(base.copy(transactions = base.transactions + tx(note = "n".repeat(BackupLimits.MAX_NOTE)))))
+        invalid(base.copy(transactions = base.transactions + tx(payee = "p".repeat(BackupLimits.MAX_PAYEE + 1))))
+        assertNull(BackupValidator.validate(base.copy(transactions = base.transactions + tx(payee = "p".repeat(BackupLimits.MAX_PAYEE)))))
+
+        fun bill(ocr: String) = BackupBill(
+            1, "Shop", "2026-11-01T10:00:00", ocrText = ocr, status = "DRAFT", createdAt = 1, updatedAt = 1, uid = "bill-1",
+        )
+        invalid(base.copy(bills = listOf(bill("o".repeat(BackupLimits.MAX_OCR_TEXT + 1)))))
+        assertNull(BackupValidator.validate(base.copy(bills = listOf(bill("o".repeat(BackupLimits.MAX_OCR_TEXT))))))
+    }
+
+    private fun version(
+        id: Long = 1, entityType: String = "transaction", kind: String = "CREATE", snapshot: String = "{\"a\":1}",
+    ) = BackupEntityVersion(
+        id = id, entityType = entityType, entityUid = "tx-1", version = 1, status = "APPROVED", baseVersion = 0,
+        kind = kind, deleted = false, snapshot = snapshot, snapshotFormat = 1, authorId = "me", authorName = "You",
+        createdAt = 1, eventUid = "event-$id",
+    )
+
+    @Test
+    fun `history entries need a valid type kind and object snapshot`() {
+        val base = validFile().copy(formatVersion = 5)
+        assertNull(BackupValidator.validate(base.copy(entityVersions = listOf(version()))))
+        invalid(base.copy(entityVersions = listOf(version(entityType = "Transaction"))))
+        invalid(base.copy(entityVersions = listOf(version(entityType = "a-b"))))
+        invalid(base.copy(entityVersions = listOf(version(entityType = "a".repeat(41)))))
+        invalid(base.copy(entityVersions = listOf(version(kind = "create"))))
+        invalid(base.copy(entityVersions = listOf(version(kind = "A".repeat(41)))))
+        invalid(base.copy(entityVersions = listOf(version(snapshot = "[1,2]"))))
+        invalid(base.copy(entityVersions = listOf(version(snapshot = "\"text\""))))
+        invalid(base.copy(entityVersions = listOf(version(snapshot = "{not json"))))
+    }
+
+    @Test
+    fun `shared rows cannot use a private account but private rows can`() {
+        val base = withPrivateAccount(validFile())
+        invalid(base.copy(transactions = base.transactions + tx(account = 3, isPrivate = false)))
+        invalid(
+            base.copy(
+                transactions = base.transactions + BackupTransaction(
+                    9, "TRANSFER", 5, 1, toAccountId = 3, occurredAtIso = "2026-11-01T00:00",
+                    createdAt = 0, updatedAt = 0, uid = "tx-9", isPrivate = false,
+                ),
+            ),
+        )
+        assertNull(BackupValidator.validate(base.copy(transactions = base.transactions + tx(account = 3, isPrivate = true))))
+
+        fun rule(isPrivate: Boolean) = BackupRecurringRule(
+            1, "EXPENSE", 5, 3, categoryId = 10, frequency = "MONTHLY", interval = 1, startAt = "2026-11-01T00:00",
+            postedCount = 0, active = true, createdAt = 1, updatedAt = 1, uid = "rule-1", isPrivate = isPrivate,
+        )
+        invalid(base.copy(recurringRules = listOf(rule(false))))
+        assertNull(BackupValidator.validate(base.copy(recurringRules = listOf(rule(true)))))
+
+        fun bill(isPrivate: Boolean) = BackupBill(
+            1, "Shop", "2026-11-01T10:00:00", accountId = 3, status = "DRAFT", createdAt = 1, updatedAt = 1,
+            uid = "bill-1", isPrivate = isPrivate,
+        )
+        invalid(base.copy(bills = listOf(bill(false))))
+        assertNull(BackupValidator.validate(base.copy(bills = listOf(bill(true)))))
+    }
+
+    private fun linkedTx(billId: Long? = null, recurringId: Long? = null, isPrivate: Boolean) =
+        BackupTransaction(
+            9, "EXPENSE", 5, 1, categoryId = 10, occurredAtIso = "2026-11-01T00:00", createdAt = 0, updatedAt = 0,
+            uid = "tx-9", billId = billId, recurringId = recurringId, isPrivate = isPrivate,
+        )
+
+    private fun linkBill(isPrivate: Boolean) = BackupBill(
+        1, "Shop", "2026-11-01T10:00:00", status = "DRAFT", createdAt = 1, updatedAt = 1, uid = "bill-1", isPrivate = isPrivate,
+    )
+
+    private fun linkRule(isPrivate: Boolean) = BackupRecurringRule(
+        1, "EXPENSE", 5, 1, categoryId = 10, frequency = "MONTHLY", interval = 1, startAt = "2026-11-01T00:00",
+        postedCount = 0, active = true, createdAt = 1, updatedAt = 1, uid = "rule-1", isPrivate = isPrivate,
+    )
+
+    @Test
+    fun `shared transaction cannot point to a private bill`() {
+        val base = validFile().copy(bills = listOf(linkBill(isPrivate = true)))
+        invalid(base.copy(transactions = base.transactions + linkedTx(billId = 1, isPrivate = false)))
+    }
+
+    @Test
+    fun `shared transaction cannot point to a private repeating rule`() {
+        val base = validFile().copy(recurringRules = listOf(linkRule(isPrivate = true)))
+        invalid(base.copy(transactions = base.transactions + linkedTx(recurringId = 1, isPrivate = false)))
+    }
+
+    @Test
+    fun `private transaction can point to a private bill and a private repeating rule`() {
+        val base = validFile().copy(bills = listOf(linkBill(true)), recurringRules = listOf(linkRule(true)))
+        assertNull(BackupValidator.validate(base.copy(transactions = base.transactions + linkedTx(billId = 1, recurringId = 1, isPrivate = true))))
+    }
+
+    @Test
+    fun `shared transaction can point to a shared bill and a shared repeating rule`() {
+        val base = validFile().copy(bills = listOf(linkBill(false)), recurringRules = listOf(linkRule(false)))
+        assertNull(BackupValidator.validate(base.copy(transactions = base.transactions + linkedTx(billId = 1, recurringId = 1, isPrivate = false))))
+    }
+
+    private val duplicateBudgetMessage = "Backup has two budgets for the same month and category"
+
+    @Test
+    fun `duplicate category budget in the same month and space is refused`() {
+        val base = validFile()
+        val duplicate = BackupBudget(3, 202611, 10, 20_000, uid = "bud-3")
+        assertEquals(duplicateBudgetMessage, BackupValidator.validate(base.copy(budgets = base.budgets + duplicate)))
+    }
+
+    @Test
+    fun `duplicate overall budget in the same month and space is refused`() {
+        val base = validFile()
+        val duplicate = BackupBudget(3, 202611, null, 60_000, uid = "bud-3")
+        assertEquals(duplicateBudgetMessage, BackupValidator.validate(base.copy(budgets = base.budgets + duplicate)))
+    }
+
+    @Test
+    fun `duplicate private budgets in the same month are refused`() {
+        val base = validFile()
+        val budgets = base.budgets + listOf(
+            BackupBudget(3, 202611, 10, 1_000, uid = "bud-3", isPrivate = true),
+            BackupBudget(4, 202611, 10, 2_000, uid = "bud-4", isPrivate = true),
+        )
+        assertEquals(duplicateBudgetMessage, BackupValidator.validate(base.copy(budgets = budgets)))
+    }
+
+    @Test
+    fun `same category budget in a different month is accepted`() {
+        val base = validFile()
+        val budgets = base.budgets + listOf(
+            BackupBudget(3, 202612, 10, 10_000, uid = "bud-3"),
+            BackupBudget(4, 202612, null, 50_000, uid = "bud-4"),
+        )
+        assertNull(BackupValidator.validate(base.copy(budgets = budgets)))
+    }
+
+    @Test
+    fun `shared and private budgets for the same month and category are accepted`() {
+        val base = validFile()
+        val budgets = base.budgets + listOf(
+            BackupBudget(3, 202611, 10, 3_000, uid = "bud-3", isPrivate = true),
+            BackupBudget(4, 202611, null, 9_000, uid = "bud-4", isPrivate = true),
+        )
+        assertNull(BackupValidator.validate(base.copy(budgets = budgets)))
+    }
+
+    @Test
+    fun `overall budget and category budget in the same month are accepted`() {
+        // validFile() already holds one category budget and one overall budget for 2026-11.
+        assertNull(BackupValidator.validate(validFile()))
+    }
+
     @Test
     fun `codec rejects garbage, foreign and future files`() {
         val v = BackupValidator::validate

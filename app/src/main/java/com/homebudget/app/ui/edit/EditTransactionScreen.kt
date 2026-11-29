@@ -99,6 +99,7 @@ fun EditTransactionScreen(
     onOpenBill: (Long) -> Unit,
     onOpenRecurring: (Long) -> Unit = {},
     onOpenHistory: (String) -> Unit = {},
+    onManageMembers: () -> Unit = {},
     vm: EditTransactionViewModel = hiltViewModel(),
 ) {
     val state by vm.state.collectAsStateWithLifecycle()
@@ -157,6 +158,7 @@ fun EditTransactionScreen(
                     onToggleFamilyMember = vm::toggleFamilyMember, onToggleFamilyTag = vm::toggleFamilyTag,
                     onSave = vm::save, onManageCategories = onManageCategories, onOpenBill = onOpenBill,
                     onRepeat = vm::setRepeat, onAmountChanges = vm::setAmountChanges, onOpenRecurring = onOpenRecurring,
+                    onManageMembers = onManageMembers,
                 ),
                 modifier = Modifier.padding(padding),
             )
@@ -194,6 +196,7 @@ data class EditFormActions(
     val onRepeat: (RepeatOption?) -> Unit = {},
     val onAmountChanges: (Boolean) -> Unit = {},
     val onOpenRecurring: (Long) -> Unit = {},
+    val onManageMembers: () -> Unit = {},
 )
 
 private enum class FormDialog { ACCOUNT, TO_ACCOUNT, CATEGORY, DATE, TIME, REPEAT }
@@ -314,7 +317,7 @@ fun EditTransactionForm(state: EditFormState, actions: EditFormActions, modifier
         if (state.canRepeat) {
             SelectField(
                 label = "Repeat",
-                value = state.repeat?.label ?: "Does not repeat",
+                value = state.repeatLabel ?: "Does not repeat",
                 onClick = { dialog = FormDialog.REPEAT },
                 leading = { Icon(Icons.Filled.Repeat, contentDescription = null) },
                 modifier = Modifier.testTag("repeat"),
@@ -364,6 +367,18 @@ fun EditTransactionForm(state: EditFormState, actions: EditFormActions, modifier
                 }
             }
         }
+        if (state.type != TransactionType.TRANSFER && !state.isRule && FeatureFlags.FAMILY_EXPENSES && state.familyPeople.isEmpty()) {
+            // Without members the people choices were hidden entirely, so tags alone gave no way to mark an entry.
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("For (optional)", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    if (state.familyTags.isEmpty()) "Add family members to mark who this is for."
+                    else "Add family members and put them in your tags to mark who this is for.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                TextButton(onClick = actions.onManageMembers, modifier = Modifier.testTag("manageMembers")) { Text("Add members") }
+            }
+        }
         if (state.type != TransactionType.TRANSFER && !state.isRule && state.familyPeople.isNotEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("For (optional)", style = MaterialTheme.typography.titleSmall)
@@ -381,6 +396,7 @@ fun EditTransactionForm(state: EditFormState, actions: EditFormActions, modifier
                         val tagMembers = state.familyTagLinks.filter { it.tagUid == tag.uid }.map { it.personUid }.toSet()
                         FilterChip(
                             selected = tagMembers.isNotEmpty() && state.selectedFamilyMemberUids.containsAll(tagMembers),
+                            enabled = tagMembers.isNotEmpty(),
                             onClick = { actions.onToggleFamilyTag(tag.uid) },
                             label = { Text(tag.name) },
                         )
@@ -538,7 +554,7 @@ fun EditTransactionForm(state: EditFormState, actions: EditFormActions, modifier
         FormDialog.REPEAT -> ChoiceDialog(
             title = "Repeat",
             options = (if (state.isRule) emptyList() else listOf<RepeatOption?>(null)) + RepeatOption.entries,
-            selected = state.repeat,
+            selected = if (state.customSchedule != null) null else state.repeat,
             label = { it?.label ?: "Does not repeat" },
             onSelect = { actions.onRepeat(it); dialog = null },
             onDismiss = { dialog = null },

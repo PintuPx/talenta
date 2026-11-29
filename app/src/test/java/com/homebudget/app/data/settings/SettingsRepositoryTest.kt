@@ -1,6 +1,9 @@
 package com.homebudget.app.data.settings
 
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import org.junit.Assert.assertNull
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -63,6 +66,40 @@ class SettingsRepositoryTest {
 
         assertEquals(AppMode.PERSONAL, settings.settings.first().appMode)
         assertEquals(true, settings.settings.first().privateMode)
+    }
+
+    @Test
+    fun newInstanceOverSameFileStartsWithPrivateModeOff() = runBlocking {
+        val file = File(temporaryFolder.root, "restart.preferences_pb")
+        val firstScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+        val first = SettingsRepository(PreferenceDataStoreFactory.create(scope = firstScope) { file })
+        first.setPrivateMode(true)
+        first.setCurrency("USD")
+        assertEquals(true, first.settings.first().privateMode)
+        firstScope.coroutineContext[Job]!!.cancelAndJoin()
+
+        val second = SettingsRepository(PreferenceDataStoreFactory.create(scope = dataStoreScope) { file })
+        val loaded = second.settings.first()
+        assertFalse(loaded.privateMode)
+        assertEquals("USD", loaded.currencyCode)
+    }
+
+    @Test
+    fun oldStoredPrivateModeValueIsIgnoredAndRemovedOnNextChange() = runBlocking {
+        val oldKey = booleanPreferencesKey("private_mode")
+        val store = PreferenceDataStoreFactory.create(scope = dataStoreScope) {
+            File(temporaryFolder.root, "legacy.preferences_pb")
+        }
+        store.edit { it[oldKey] = true }
+        assertEquals(true, store.data.first()[oldKey])
+
+        val settings = SettingsRepository(store)
+        assertFalse(settings.settings.first().privateMode)
+
+        settings.setPrivateMode(false)
+
+        assertFalse(settings.settings.first().privateMode)
+        assertNull(store.data.first()[oldKey])
     }
 
     @Test

@@ -283,6 +283,7 @@ fun AppRoot(
                     onOpenBill = { id -> nav.navigate(BillRoute(id)) },
                     onOpenRecurring = { id -> nav.navigate(EditTransactionRoute(recurringId = id)) },
                     onOpenHistory = { uid -> nav.navigate(EntryHistoryRoute("transaction", uid)) },
+                    onManageMembers = { if (FeatureFlags.FAMILY_EXPENSES) nav.navigate(ExpenseFamilyRoute) },
                 )
             }
             composable<BillsRoute> {

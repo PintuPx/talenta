@@ -61,12 +61,20 @@ class RoomHistoryRepository @Inject constructor(
         startAt: Long?,
         endAt: Long?,
     ): Flow<List<AdminHistoryRow>> =
-        dao.observeShared().combine(fieldFormatter) { rows, formatter ->
+        dao.observeShared().combine(fieldFormatter) { storedRows, formatter ->
+            // Re-sort on the normalised time: the SQL order uses the raw column, which puts seconds-based rows last.
+            val rows = storedRows.sortedWith(
+                compareByDescending<EntityVersionEntity> { normalizeEpochMillis(it.createdAt) }.thenByDescending { it.id },
+            )
+            // Bounds use the same rule as the rows so the range stays consistent (real bounds are millis and unchanged).
+            val start = startAt?.let(::normalizeEpochMillis)
+            val end = endAt?.let(::normalizeEpochMillis)
             val filtered = rows.filter { version ->
+                val createdAt = normalizeEpochMillis(version.createdAt)
                 (member.isNullOrBlank() || version.authorName.contains(member, ignoreCase = true)) &&
                     (entityType.isNullOrBlank() || version.entityType.equals(entityType, ignoreCase = true)) &&
-                    (startAt == null || version.createdAt >= startAt) &&
-                    (endAt == null || version.createdAt < endAt)
+                    (start == null || createdAt >= start) &&
+                    (end == null || createdAt < end)
             }
             val versionsByEntity = rows.groupBy { it.entityType to it.entityUid }
             filtered.map { version ->
@@ -132,14 +140,32 @@ class RoomHistoryRepository @Inject constructor(
 
     private fun JsonElement.jsonObjectOrEmpty(): JsonObject = this as? JsonObject ?: JsonObject(emptyMap())
 
-    private fun dateTime(epochMillis: Long): String =
-        Instant.ofEpochMilli(epochMillis).atZone(ZoneId.systemDefault()).format(DATE_TIME_FORMAT)
+    private fun dateTime(storedTime: Long): String = historyDateTime(storedTime)
 
-    private fun dateKey(epochMillis: Long): String =
-        Instant.ofEpochMilli(epochMillis).atZone(ZoneId.systemDefault()).format(DATE_FORMAT)
-
-    private companion object {
-        val DATE_TIME_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
-        val DATE_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd")
-    }
+    private fun dateKey(storedTime: Long): String = historyDateKey(storedTime)
 }
+
+/**
+ * Values below this are read as epoch seconds. In millis it is early 1973 (before any real history row);
+ * in seconds it is the year 5138, so no real seconds value reaches it.
+ */
+internal const val EPOCH_SECONDS_LIMIT: Long = 100_000_000_000L
+
+/**
+ * Returns a stored history timestamp (`entity_versions.created_at` / `decided_at`) as epoch millis.
+ * Rows written by the 0.1.x -> 0.2.0 upgrade stored seconds for some tables; those are scaled up here,
+ * on read, so stored rows are never rewritten.
+ */
+internal fun normalizeEpochMillis(storedTime: Long): Long =
+    if (storedTime in 1 until EPOCH_SECONDS_LIMIT) storedTime * 1000L else storedTime
+
+private val HISTORY_DATE_TIME_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
+private val HISTORY_DATE_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd")
+
+/** Display date and time of a stored history timestamp (seconds or millis). */
+internal fun historyDateTime(storedTime: Long, zone: ZoneId = ZoneId.systemDefault()): String =
+    Instant.ofEpochMilli(normalizeEpochMillis(storedTime)).atZone(zone).format(HISTORY_DATE_TIME_FORMAT)
+
+/** `yyyy-MM-dd` key of a stored history timestamp (seconds or millis), used by the date filter. */
+internal fun historyDateKey(storedTime: Long, zone: ZoneId = ZoneId.systemDefault()): String =
+    Instant.ofEpochMilli(normalizeEpochMillis(storedTime)).atZone(zone).format(HISTORY_DATE_FORMAT)
