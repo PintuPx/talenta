@@ -67,8 +67,12 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.homebudget.app.domain.model.AccountType
 import com.homebudget.app.domain.family.equalShares
-import com.homebudget.app.domain.money.AmountParseResult
-import com.homebudget.app.domain.money.AmountParser
+import com.homebudget.app.domain.money.ExpressionResult
+import androidx.compose.foundation.layout.fillMaxSize
+import com.homebudget.app.ui.common.AmountField
+import com.homebudget.app.ui.common.AmountOperatorRow
+import com.homebudget.app.ui.common.amountPreview
+import com.homebudget.app.ui.common.rememberAmountInputController
 import com.homebudget.app.domain.model.TransactionType
 import com.homebudget.app.FeatureFlags
 import com.homebudget.app.domain.validation.TxField
@@ -152,7 +156,7 @@ fun EditTransactionScreen(
             else -> EditTransactionForm(
                 state = state,
                 actions = EditFormActions(
-                    onType = vm::setType, onAmount = vm::setAmount, onAccount = vm::setAccount,
+                    onType = vm::setType, onAmount = vm::setAmount, onCommitAmount = vm::commitAmount, onAccount = vm::setAccount,
                     onToAccount = vm::setToAccount, onCategory = vm::setCategory, onRefund = vm::setRefund,
                     onDate = vm::setDate, onTime = vm::setTime, onNote = vm::setNote, onPayee = vm::setPayee,
                     onToggleFamilyMember = vm::toggleFamilyMember, onToggleFamilyTag = vm::toggleFamilyTag,
@@ -180,6 +184,7 @@ fun EditTransactionScreen(
 data class EditFormActions(
     val onType: (TransactionType) -> Unit = {},
     val onAmount: (String) -> Unit = {},
+    val onCommitAmount: () -> Unit = {},
     val onAccount: (Long) -> Unit = {},
     val onToAccount: (Long) -> Unit = {},
     val onCategory: (Long) -> Unit = {},
@@ -206,10 +211,14 @@ private enum class FormDialog { ACCOUNT, TO_ACCOUNT, CATEGORY, DATE, TIME, REPEA
 @Composable
 fun EditTransactionForm(state: EditFormState, actions: EditFormActions, modifier: Modifier = Modifier) {
     var dialog by remember { mutableStateOf<FormDialog?>(null) }
+    val amountInput = rememberAmountInputController()
+    // The operator row sits under the scrolling form, so it ends up directly above the keyboard.
+    Column(modifier.fillMaxSize().imePadding()) {
     Column(
-        modifier
+        Modifier
+            .weight(1f)
+            .fillMaxWidth()
             .verticalScroll(rememberScrollState())
-            .imePadding()
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -227,17 +236,19 @@ fun EditTransactionForm(state: EditFormState, actions: EditFormActions, modifier
             }
         }
 
-        OutlinedTextField(
+        val moneyFormatter = LocalMoneyFormatter.current
+        AmountField(
             value = state.amountText,
             onValueChange = actions.onAmount,
-            label = { Text("Amount") },
-            prefix = { Text(state.currencySymbol) },
-            isError = state.errors[TxField.AMOUNT] != null,
-            supportingText = state.errors[TxField.AMOUNT]?.let { { Text(it) } },
-            keyboardOptions = KeyboardOptions(keyboardType = if (state.fractionDigits > 0) KeyboardType.Decimal else KeyboardType.Number),
-            singleLine = true,
-            textStyle = MaterialTheme.typography.headlineSmall,
-            modifier = Modifier.fillMaxWidth().testTag("amount"),
+            onCommit = actions.onCommitAmount,
+            label = "Amount",
+            prefix = state.currencySymbol,
+            error = state.errors[TxField.AMOUNT] ?: state.amountTypingWarning,
+            preview = amountPreview(state.amountResult) { moneyFormatter.format(it) },
+            decimalKeyboard = state.fractionDigits > 0,
+            controller = amountInput,
+            modifier = Modifier.fillMaxWidth(),
+            testTag = "amount",
         )
 
         if (state.type != TransactionType.TRANSFER) {
@@ -415,7 +426,7 @@ fun EditTransactionForm(state: EditFormState, actions: EditFormActions, modifier
                     }
                 }
                 val selected = state.familyPeople.filter { it.uid in state.selectedFamilyMemberUids }
-                val total = (AmountParser.parse(state.amountText, state.fractionDigits) as? AmountParseResult.Valid)?.minor
+                val total = (state.amountResult as? ExpressionResult.Valid)?.minor
                 val hasRemovedMembers = state.selectedFamilyMemberUids.any { selectedPerson ->
                     state.familyPeople.none { it.uid == selectedPerson }
                 }
@@ -496,6 +507,8 @@ fun EditTransactionForm(state: EditFormState, actions: EditFormActions, modifier
             )
         }
         Spacer(Modifier.navigationBarsPadding())
+    }
+    AmountOperatorRow(amountInput)
     }
 
     when (dialog) {

@@ -25,6 +25,8 @@ import com.homebudget.app.domain.model.Category
 import com.homebudget.app.domain.model.CategoryKind
 import com.homebudget.app.domain.model.Transaction
 import com.homebudget.app.domain.model.TransactionType
+import com.homebudget.app.domain.money.AmountExpression
+import com.homebudget.app.domain.money.ExpressionResult
 import com.homebudget.app.domain.money.Money
 import com.homebudget.app.domain.money.MoneyFormatter
 import com.homebudget.app.domain.validation.TransactionDraft
@@ -32,6 +34,7 @@ import com.homebudget.app.domain.validation.TransactionValidator
 import com.homebudget.app.domain.validation.TxField
 import com.homebudget.app.domain.validation.ValidationResult
 import com.homebudget.app.ui.common.UserMessage
+import com.homebudget.app.ui.common.amountWarning
 import com.homebudget.app.ui.common.UserMessages
 import com.homebudget.app.ui.navigation.EditTransactionRoute
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -104,6 +107,19 @@ data class EditFormState(
     /** Label of the schedule that will be saved; null = does not repeat. */
     val repeatLabel: String?
         get() = customSchedule?.let { RepeatOption.label(it.frequency, it.interval) } ?: repeat?.label
+
+    /** The typed amount (a number or a sum) evaluated for this currency's decimals. */
+    val amountResult: ExpressionResult
+        get() = AmountExpression.evaluate(amountText, allowNegative = false, maxFractionDigits = fractionDigits)
+
+    /**
+     * Warning shown while typing. An unfinished sum, or a value that is not above zero yet ("0" on the way
+     * to "0.5"), is not flagged until the field is left or saved.
+     */
+    val amountTypingWarning: String?
+        get() = amountResult.let {
+            if (it is ExpressionResult.Unfinished || it is ExpressionResult.NotPositive) null else amountWarning(it, fractionDigits)
+        }
 
     val isRule: Boolean get() = recurringId != 0L
     val isEdit: Boolean get() = editingId != 0L || isRule
@@ -291,7 +307,16 @@ class EditTransactionViewModel @Inject constructor(
         )
     }
 
-    fun setAmount(text: String) = _state.update { it.copy(amountText = text.take(20), errors = it.errors - TxField.AMOUNT) }
+    fun setAmount(text: String) = _state.update {
+        it.copy(amountText = text.take(AmountExpression.MAX_LENGTH), errors = it.errors - TxField.AMOUNT)
+    }
+
+    /** Called when the amount field is left: a typed sum is replaced by its result. */
+    fun commitAmount() = _state.update { s ->
+        val r = s.amountResult
+        if (r is ExpressionResult.Valid && r.wasExpression) s.copy(amountText = Money.toEditableText(r.minor)) else s
+    }
+
     fun setAccount(id: Long) = _state.update { it.copy(accountId = id, errors = it.errors - TxField.ACCOUNT - TxField.TO_ACCOUNT) }
     fun setToAccount(id: Long) = _state.update { it.copy(toAccountId = id, errors = it.errors - TxField.TO_ACCOUNT) }
     fun setCategory(id: Long) = _state.update { it.copy(categoryId = id, errors = it.errors - TxField.CATEGORY) }
@@ -335,8 +360,26 @@ class EditTransactionViewModel @Inject constructor(
     }
 
     fun save() {
-        val s = _state.value
+        var s = _state.value
         if (s.saving || s.loading) return
+        when (val amount = s.amountResult) {
+            is ExpressionResult.Valid -> {
+                val text = Money.toEditableText(amount.minor)
+                if (text != s.amountText) {
+                    s = s.copy(amountText = text)
+                    _state.update { it.copy(amountText = text) }
+                }
+            }
+            ExpressionResult.Empty -> Unit
+            else -> {
+                val message = amountWarning(amount, s.fractionDigits) ?: return
+                // Show every field's problem at once, with the sum's own message for the amount.
+                val others = (TransactionValidator.validate(TransactionDraft(s.type, s.amountText, s.account, s.toAccount, s.category), s.fractionDigits)
+                    as? ValidationResult.Invalid)?.errors?.associate { e -> e.field to e.message }.orEmpty()
+                _state.update { it.copy(errors = others + (TxField.AMOUNT to message)) }
+                return
+            }
+        }
         val draft = TransactionDraft(s.type, s.amountText, s.account, s.toAccount, s.category)
         when (val r = TransactionValidator.validate(draft, s.fractionDigits)) {
             is ValidationResult.Invalid -> _state.update { it.copy(errors = r.errors.associate { e -> e.field to e.message }) }
