@@ -10,6 +10,12 @@ on:
 permissions:
   contents: read
 
+# A push to a release branch and its pull request both trigger CI for the same commit.
+# One group per commit means the later run cancels the earlier one, so each commit is built once.
+concurrency:
+  group: ci-${{ github.event.pull_request.head.sha || github.sha }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-latest
