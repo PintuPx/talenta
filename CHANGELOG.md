@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.0 (unreleased)
+**Improved**
+- **Repeat** now offers **Every 2 months**, for bills such as electricity and water.
+
 ## 0.2.1 (2026-11-30, build 5) · Must have
 **Fixed**
 - Editing a repeating transaction whose schedule isn't in the Repeat list (for example every 2 months, from a backup) keeps that schedule instead of changing it to every month.

@@ -131,11 +131,11 @@ class EditTransactionRepeatScheduleTest {
 
     @Test
     fun ruleWithUnlistedScheduleLoadsAsCustomSchedule() {
-        val vm = open(seedRule(Frequency.MONTHLY, 2))
+        val vm = open(seedRule(Frequency.MONTHLY, 4))
 
         val s = vm.state.value
-        assertEquals(RepeatSchedule(Frequency.MONTHLY, 2), s.customSchedule)
-        assertEquals("Every 2 months", s.repeatLabel)
+        assertEquals(RepeatSchedule(Frequency.MONTHLY, 4), s.customSchedule)
+        assertEquals("Every 4 months", s.repeatLabel)
     }
 
     @Test
@@ -148,20 +148,20 @@ class EditTransactionRepeatScheduleTest {
 
     @Test
     fun savingWithoutChangingRepeatKeepsCustomSchedule() {
-        val id = seedRule(Frequency.MONTHLY, 2)
+        val id = seedRule(Frequency.MONTHLY, 4)
         val vm = open(id)
 
         saveAndWait(vm)
 
         val rule = stored(id)
         assertEquals(Frequency.MONTHLY, rule.frequency)
-        assertEquals(2, rule.interval)
+        assertEquals(4, rule.interval)
         assertEquals(12_345L, rule.amount)
     }
 
     @Test
     fun choosingListedRepeatClearsCustomScheduleAndIsSaved() {
-        val id = seedRule(Frequency.MONTHLY, 2)
+        val id = seedRule(Frequency.MONTHLY, 4)
         val vm = open(id)
 
         vm.setRepeat(RepeatOption.QUARTERLY)
@@ -192,5 +192,10 @@ class EditTransactionRepeatScheduleTest {
         val biweekly = open(seedRule(Frequency.WEEKLY, 2))
         assertNull(biweekly.state.value.customSchedule)
         assertEquals(RepeatOption.BIWEEKLY, biweekly.state.value.repeat)
+
+        val bimonthly = open(seedRule(Frequency.MONTHLY, 2))
+        assertNull(bimonthly.state.value.customSchedule)
+        assertEquals(RepeatOption.BIMONTHLY, bimonthly.state.value.repeat)
+        assertEquals("Every 2 months", bimonthly.state.value.repeatLabel)
     }
 }

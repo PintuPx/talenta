@@ -54,6 +54,22 @@ class RecurrenceTest {
     }
 
     @Test
+    fun `every 2 months from Jan 31 clamps to month ends without drifting`() {
+        val start = dt(2027, 1, 31)
+        assertEquals(dt(2027, 3, 31), Recurrence.occurrence(start, Frequency.MONTHLY, 2, 1))
+        assertEquals(dt(2027, 5, 31), Recurrence.occurrence(start, Frequency.MONTHLY, 2, 2))
+        assertEquals(dt(2027, 11, 30), Recurrence.occurrence(start, Frequency.MONTHLY, 2, 5))
+        assertEquals(dt(2028, 1, 31), Recurrence.occurrence(start, Frequency.MONTHLY, 2, 6))
+    }
+
+    @Test
+    fun `every 2 months from Dec 31 gives Feb 28 or Feb 29 in a leap year`() {
+        assertEquals(dt(2027, 2, 28), Recurrence.occurrence(dt(2026, 12, 31), Frequency.MONTHLY, 2, 1))
+        assertEquals(dt(2028, 2, 29), Recurrence.occurrence(dt(2027, 12, 31), Frequency.MONTHLY, 2, 1))
+        assertEquals(dt(2028, 4, 30), Recurrence.occurrence(dt(2027, 12, 31), Frequency.MONTHLY, 2, 2))
+    }
+
+    @Test
     fun `weekly interval 2 steps two weeks`() {
         val start = dt(2026, 11, 2)
         assertEquals(dt(2026, 11, 16), Recurrence.occurrence(start, Frequency.WEEKLY, 2, 1))
@@ -173,6 +189,8 @@ class RecurrenceTest {
     fun `RepeatOption of finds known options`() {
         assertEquals(RepeatOption.BIWEEKLY, RepeatOption.of(Frequency.WEEKLY, 2))
         assertEquals(RepeatOption.QUARTERLY, RepeatOption.of(Frequency.MONTHLY, 3))
+        assertEquals(RepeatOption.BIMONTHLY, RepeatOption.of(Frequency.MONTHLY, 2))
+        assertEquals("Every 2 months", RepeatOption.label(Frequency.MONTHLY, 2))
         assertNull(RepeatOption.of(Frequency.DAILY, 5))
     }
 
