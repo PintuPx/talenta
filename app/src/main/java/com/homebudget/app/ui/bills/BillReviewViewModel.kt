@@ -82,6 +82,9 @@ data class BillReviewState(
     val currencySymbol: String = "",
     val allAccounts: List<Account> = emptyList(),
     val allCategories: List<Category> = emptyList(),
+    /** Account and groups the posted entries already use; allowed even if archived or retired since. */
+    val keptAccountId: Long? = null,
+    val keptCategoryIds: Set<Long> = emptySet(),
 ) {
     val categoriesById: Map<Long, Category> get() = allCategories.associateBy { it.id }
     val account: Account? get() = allAccounts.firstOrNull { it.id == accountId }
@@ -126,7 +129,12 @@ data class BillReviewState(
 
     val split: List<SplitGroup> get() = BillSplit.summary(items, categoriesById)
     val postingCount: Int get() = BillSplit.postingLines(items).size
-    val problems: List<String> get() = BillSplit.problems(items, accountId, categoriesById)
+    val problems: List<String>
+        get() = BillSplit.problems(
+            items, accountId, categoriesById,
+            accountArchived = account?.archived == true && accountId != keptAccountId,
+            keptCategoryIds = keptCategoryIds,
+        )
     val isPosted: Boolean get() = status == BillStatus.POSTED
 }
 
@@ -182,9 +190,12 @@ class BillReviewViewModel @Inject constructor(
         val items = bills.items(billId)
         val learnedCategories = bills.learnedRules()
         val txCount = if (bill.status == BillStatus.POSTED) bills.transactionCount(billId) else 0
+        val kept = bills.keptTargets(billId)
         _state.update {
             it.copy(
                 loading = false,
+                keptAccountId = kept.accountId,
+                keptCategoryIds = kept.categoryIds,
                 status = bill.status,
                 imageFile = bill.imageFile,
                 merchant = bill.merchant,
