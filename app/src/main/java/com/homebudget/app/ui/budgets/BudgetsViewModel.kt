@@ -15,9 +15,11 @@ import com.homebudget.app.domain.model.BudgetLimit
 import com.homebudget.app.domain.model.Category
 import com.homebudget.app.domain.model.CategoryKind
 import com.homebudget.app.domain.model.mainGroupId
-import com.homebudget.app.domain.money.AmountParseResult
-import com.homebudget.app.domain.money.AmountParser
+import com.homebudget.app.domain.money.AmountExpression
+import com.homebudget.app.domain.money.ExpressionResult
+import com.homebudget.app.domain.money.Money
 import com.homebudget.app.ui.common.UserMessages
+import com.homebudget.app.ui.common.amountWarning
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -157,19 +159,32 @@ class BudgetsViewModel @Inject constructor(
     }
 
     fun setEditorCategory(id: Long?) = _editor.update { it?.copy(categoryId = id, error = null) }
-    fun setEditorAmount(text: String) = _editor.update { it?.copy(amountText = text.take(20), error = null) }
+    fun setEditorAmount(text: String) = _editor.update { it?.copy(amountText = text.take(AmountExpression.MAX_LENGTH), error = null) }
     fun dismissEditor() { _editor.value = null }
+
+    /** Live warning under the limit field; null while a sum is unfinished or the limit is not above zero yet. */
+    fun typingWarning(text: String, fractionDigits: Int): String? =
+        AmountExpression.evaluate(text, false, fractionDigits).let {
+            if (it is ExpressionResult.Unfinished || it is ExpressionResult.NotPositive) null else amountWarning(it, fractionDigits)
+        }
+
+    /** Called when the limit field is left: a typed sum is replaced by its result. */
+    fun commitAmount(fractionDigits: Int) = _editor.update { e ->
+        val r = e?.let { AmountExpression.evaluate(it.amountText, false, fractionDigits) }
+        if (e != null && r is ExpressionResult.Valid && r.wasExpression) e.copy(amountText = Money.toEditableText(r.minor)) else e
+    }
 
     fun saveEditor(fractionDigits: Int) {
         val e = _editor.value ?: return
-        val amount = when (val r = AmountParser.parse(e.amountText, fractionDigits)) {
-            is AmountParseResult.Valid -> r.minor
-            AmountParseResult.Empty -> return _editor.update { it?.copy(error = "Enter the monthly limit") }
-            AmountParseResult.TooManyDecimals -> return _editor.update { it?.copy(error = "Too many decimal places") }
-            AmountParseResult.NotPositive -> return _editor.update { it?.copy(error = "The limit must be greater than zero") }
-            AmountParseResult.TooLarge -> return _editor.update { it?.copy(error = "The limit is too large") }
-            AmountParseResult.NotANumber -> return _editor.update { it?.copy(error = "Enter a valid amount") }
+        val amount = when (val r = AmountExpression.evaluate(e.amountText, false, fractionDigits)) {
+            is ExpressionResult.Valid -> r.minor
+            ExpressionResult.Empty -> return _editor.update { it?.copy(error = "Enter the monthly limit") }
+            ExpressionResult.TooManyDecimals -> return _editor.update { it?.copy(error = "Too many decimal places") }
+            ExpressionResult.NotPositive -> return _editor.update { it?.copy(error = "The limit must be greater than zero") }
+            ExpressionResult.TooLarge -> return _editor.update { it?.copy(error = "The limit is too large") }
+            else -> return _editor.update { it?.copy(error = amountWarning(r, fractionDigits)) }
         }
+        _editor.update { it?.copy(amountText = Money.toEditableText(amount)) }
         viewModelScope.launch {
             try {
                 budgets.save(BudgetLimit(id = e.editingId, month = state.value.month, categoryId = e.categoryId, limit = amount))
