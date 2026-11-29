@@ -111,6 +111,8 @@ class SettingsViewModelDeviceLockTest {
         turnLock(false)
 
         assertTrue(lockSetting())
+        // The message is delivered asynchronously; wait for it like the other tests do.
+        awaitMessages(1)
         assertEquals(1, received.size)
     }
 
