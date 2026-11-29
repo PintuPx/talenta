@@ -30,7 +30,8 @@ How work is ordered:
 ## Branches
 - `main` is protected: no direct pushes, changes arrive only by pull request.
 - Work happens on the release branch `release/<version>` (for example `release/0.2.1`), created from `main`. Open your pull request **against the release branch** for the release your change targets, not against `main`.
-- When a release ships, its branch is merged into `main` and tagged.
+- When a release ships, its branch is merged into `main` with **Rebase and merge** (never squash) and tagged, so `main` keeps the history of each change.
+- **One commit per change.** Each feature, improvement or bug fix is its own commit, with its tests; docs and process changes get their own commits. Don't bundle a whole release into one commit.
 
 ## Ground rules
 - **Privacy first.** No analytics, ads or crash-reporting SDKs. Never log amounts, payees, notes or bill text. The app has no network access today. From 0.5.0, the only planned network use is the household's own encrypted family sync (local Wi-Fi, or Google Drive if the user turns it on) and Google sign-in; nothing else.
