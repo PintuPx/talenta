@@ -49,6 +49,11 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.homebudget.app.FeatureFlags
 import com.homebudget.app.domain.model.AccountType
+import com.homebudget.app.domain.money.AmountExpression
+import com.homebudget.app.ui.common.AmountField
+import com.homebudget.app.ui.common.AmountOperatorRow
+import com.homebudget.app.ui.common.amountPreview
+import com.homebudget.app.ui.common.rememberAmountInputController
 import com.homebudget.app.ui.common.ChoiceDialog
 import com.homebudget.app.ui.common.ConfirmDialog
 import com.homebudget.app.ui.common.EmptyState
@@ -222,6 +227,8 @@ private fun AccountEditorDialog(e: AccountEditorState, vm: AccountsViewModel) {
     var pickType by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     val isCard = e.type == AccountType.CREDIT_CARD
+    val amountInput = rememberAmountInputController()
+    val fmt = LocalMoneyFormatter.current
     AlertDialog(
         onDismissRequest = vm::dismissEditor,
         title = { Text(if (e.isNew) "New account" else "Edit account") },
@@ -243,22 +250,23 @@ private fun AccountEditorDialog(e: AccountEditorState, vm: AccountsViewModel) {
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
-                OutlinedTextField(
+                val hint = if (isCard) "Enter what you owed on the card (0 if nothing). Not counted as an expense."
+                else "Balance on the day you start tracking. Not counted as income. Use - for overdraft."
+                AmountField(
                     value = e.openingText,
-                    onValueChange = { v -> vm.updateEditor { it.copy(openingText = v.take(20), openingError = null) } },
-                    label = { Text(if (isCard) "Amount owed when you started" else "Opening balance") },
-                    isError = e.openingError != null,
-                    supportingText = {
-                        Text(
-                            e.openingError
-                                ?: if (isCard) "Enter what you owed on the card (0 if nothing). Not counted as an expense."
-                                else "Balance on the day you start tracking. Not counted as income. Use - for overdraft."
-                        )
-                    },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
-                    singleLine = true,
+                    onValueChange = { v -> vm.updateEditor { it.copy(openingText = v.take(AmountExpression.MAX_LENGTH), openingError = null) } },
+                    onCommit = vm::commitOpening,
+                    label = if (isCard) "Amount owed when you started" else "Opening balance",
+                    prefix = "",
+                    error = e.openingError ?: vm.openingTypingWarning(e.openingText),
+                    preview = AmountExpression.evaluate(e.openingText, true, 2)
+                        .let { amountPreview(it) { m -> fmt.format(m) } } ?: hint,
+                    decimalKeyboard = true,
+                    controller = amountInput,
                     modifier = Modifier.fillMaxWidth(),
+                    testTag = "openingBalance",
                 )
+                AmountOperatorRow(amountInput)
                 ToggleRow("Include in total balance", e.includeInTotal) { v -> vm.updateEditor { it.copy(includeInTotal = v) } }
                 if (!e.isNew) {
                     ToggleRow("Archived (hidden from pickers)", e.archived) { v -> vm.updateEditor { it.copy(archived = v) } }

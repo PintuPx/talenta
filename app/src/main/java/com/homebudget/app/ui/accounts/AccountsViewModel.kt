@@ -8,11 +8,13 @@ import com.homebudget.app.domain.investment.InvestmentRepository
 import com.homebudget.app.domain.finance.FinanceRules
 import com.homebudget.app.domain.model.Account
 import com.homebudget.app.domain.model.AccountType
+import com.homebudget.app.domain.money.AmountExpression
 import com.homebudget.app.domain.money.AmountParseResult
 import com.homebudget.app.domain.money.AmountParser
+import com.homebudget.app.domain.money.ExpressionResult
 import com.homebudget.app.domain.money.Money
-import com.homebudget.app.domain.validation.TransactionValidator
 import com.homebudget.app.ui.common.UserMessages
+import com.homebudget.app.ui.common.amountWarning
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -106,20 +108,36 @@ class AccountsViewModel @Inject constructor(
     fun dismissEditor() { _editor.value = null }
     fun updateEditor(transform: (AccountEditorState) -> AccountEditorState) = _editor.update { it?.let(transform) }
 
+    /** The opening text as a sum result; empty means 0, as before. */
+    private fun openingResult(text: String): ExpressionResult =
+        AmountExpression.evaluate(text, allowNegative = true, maxFractionDigits = 2).let {
+            if (it is ExpressionResult.Empty) ExpressionResult.Valid(0, rounded = false, wasExpression = false) else it
+        }
+
+    /** Live warning under the opening balance field; null while a sum is simply unfinished. */
+    fun openingTypingWarning(text: String): String? =
+        openingResult(text).let { if (it is ExpressionResult.Unfinished) null else amountWarning(it, 2) }
+
+    /** Called when the opening balance field is left: a typed sum is replaced by its result. */
+    fun commitOpening() = _editor.update { e ->
+        val r = e?.let { openingResult(it.openingText) }
+        if (e != null && r is ExpressionResult.Valid && r.wasExpression) e.copy(openingText = Money.toEditableSignedText(r.minor)) else e
+    }
+
     fun saveEditor() {
         val e = _editor.value ?: return
         val nameError = if (e.name.isBlank()) "Enter a name" else null
-        val parsed = AmountParser.parseSigned(e.openingText)
+        val result = openingResult(e.openingText)
+        val entered = (result as? ExpressionResult.Valid)?.minor
         val openingError = when {
-            parsed !is AmountParseResult.Valid -> TransactionValidator.amountError(parsed, 2)
-            e.type == AccountType.INVESTMENT && parsed.minor < 0 -> "Investment contributions cannot start below zero."
+            entered == null -> amountWarning(result, 2)
+            e.type == AccountType.INVESTMENT && entered < 0 -> "Investment contributions cannot start below zero."
             else -> null
         }
-        if (nameError != null || openingError != null) {
+        if (nameError != null || openingError != null || entered == null) {
             _editor.value = e.copy(nameError = nameError, openingError = openingError)
             return
         }
-        val entered = (parsed as AmountParseResult.Valid).minor
         val opening = if (e.type == AccountType.CREDIT_CARD) -entered else entered
         viewModelScope.launch {
             try {

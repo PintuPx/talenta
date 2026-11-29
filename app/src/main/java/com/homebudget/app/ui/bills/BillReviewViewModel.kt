@@ -20,11 +20,12 @@ import com.homebudget.app.domain.model.BillStatus
 import com.homebudget.app.domain.bill.SensitiveInfo
 import com.homebudget.app.domain.model.Category
 import com.homebudget.app.domain.model.CategoryKind
-import com.homebudget.app.domain.money.AmountParseResult
-import com.homebudget.app.domain.money.AmountParser
+import com.homebudget.app.domain.money.AmountExpression
+import com.homebudget.app.domain.money.ExpressionResult
 import com.homebudget.app.domain.money.Money
 import com.homebudget.app.domain.money.MoneyFormatter
 import com.homebudget.app.ui.common.UserMessages
+import com.homebudget.app.ui.common.amountWarning
 import com.homebudget.app.ui.common.UserMessage
 import com.homebudget.app.ui.navigation.BillRoute
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -102,19 +103,30 @@ data class BillReviewState(
             }
         }
 
-    fun amountOf(line: BillLineUi): Long? =
-        (AmountParser.parse(line.amountText, fractionDigits) as? AmountParseResult.Valid)?.minor
+    fun amountResult(text: String): ExpressionResult = AmountExpression.evaluate(text, false, fractionDigits)
 
-    fun amountError(line: BillLineUi): String? = when (AmountParser.parse(line.amountText, fractionDigits)) {
-        is AmountParseResult.Valid -> null
-        AmountParseResult.Empty -> "Required"
-        AmountParseResult.TooManyDecimals -> "Too many decimals"
-        AmountParseResult.TooLarge -> "Too large"
-        AmountParseResult.NotPositive -> "Must be > 0"
-        AmountParseResult.NotANumber -> "Not a number"
+    fun amountOf(line: BillLineUi): Long? = (amountResult(line.amountText) as? ExpressionResult.Valid)?.minor
+
+    fun amountError(line: BillLineUi): String? = when (val r = amountResult(line.amountText)) {
+        is ExpressionResult.Valid -> null
+        ExpressionResult.Empty -> "Required"
+        ExpressionResult.TooManyDecimals -> "Too many decimals"
+        ExpressionResult.TooLarge -> "Too large"
+        ExpressionResult.NotPositive -> "Must be > 0"
+        else -> amountWarning(r, fractionDigits)
     }
 
-    val total: Long? get() = (AmountParser.parse(totalText, fractionDigits) as? AmountParseResult.Valid)?.minor
+    /** Problem with the bill total text; null when empty or fine. */
+    val totalError: String?
+        get() = when (val r = amountResult(totalText)) {
+            is ExpressionResult.Valid, ExpressionResult.Empty -> null
+            ExpressionResult.TooManyDecimals -> "Too many decimals"
+            ExpressionResult.TooLarge -> "Too large"
+            ExpressionResult.NotPositive -> "Must be > 0"
+            else -> amountWarning(r, fractionDigits)
+        }
+
+    val total: Long? get() = (amountResult(totalText) as? ExpressionResult.Valid)?.minor
 
     /** Lines as domain items; an invalid amount becomes 0 so that validation reports it. */
     val items: List<BillItem>
@@ -264,13 +276,37 @@ class BillReviewViewModel @Inject constructor(
     fun setDate(v: LocalDate) = edit { it.copy(date = v) }
     fun setTime(v: LocalTime) = edit { it.copy(time = v) }
     fun setAccount(id: Long) = edit { it.copy(accountId = id) }
-    fun setTotal(v: String) = edit { it.copy(totalText = v.take(20)) }
+    fun setTotal(v: String) = edit { it.copy(totalText = v.take(AmountExpression.MAX_LENGTH)) }
+
+    private fun committed(s: BillReviewState, text: String): String {
+        val r = s.amountResult(text)
+        return if (r is ExpressionResult.Valid && r.wasExpression) Money.toEditableText(r.minor) else text
+    }
+
+    /** Called when a line amount field is left: a typed sum is replaced by its result. */
+    fun commitAmount(key: Long) = _state.update { s ->
+        s.copy(lines = s.lines.map { if (it.key == key) it.copy(amountText = committed(s, it.amountText)) else it })
+    }
+
+    /** Called when the bill total field is left. */
+    fun commitTotal() = _state.update { s -> s.copy(totalText = committed(s, s.totalText)) }
+
+    /** Replaces every typed sum (lines and total) by its result before saving or approving. */
+    private fun normalizeSums(): BillReviewState {
+        _state.update { s ->
+            s.copy(
+                totalText = committed(s, s.totalText),
+                lines = s.lines.map { it.copy(amountText = committed(s, it.amountText)) },
+            )
+        }
+        return _state.value
+    }
 
     private fun editLine(key: Long, block: (BillLineUi) -> BillLineUi) =
         edit { s -> s.copy(lines = s.lines.map { if (it.key == key) block(it) else it }) }
 
     fun setDescription(key: Long, v: String) = editLine(key) { it.copy(description = v.take(BillRepository.MAX_DESCRIPTION)) }
-    fun setAmount(key: Long, v: String) = editLine(key) { it.copy(amountText = v.take(20)) }
+    fun setAmount(key: Long, v: String) = editLine(key) { it.copy(amountText = v.take(AmountExpression.MAX_LENGTH)) }
     fun setCategory(key: Long, id: Long) {
         val s = _state.value
         val line = s.lines.firstOrNull { it.key == key } ?: return
@@ -410,8 +446,8 @@ class BillReviewViewModel @Inject constructor(
     )
 
     fun saveDraft(thenClose: Boolean = true) {
-        val s = _state.value
-        if (s.saving || s.isPosted) return
+        if (_state.value.saving || _state.value.isPosted) return
+        val s = normalizeSums()
         viewModelScope.launch {
             _state.update { it.copy(saving = true) }
             try {
@@ -429,8 +465,8 @@ class BillReviewViewModel @Inject constructor(
 
     /** Validates, then adds (or replaces) the bill's expense transactions. */
     fun approve() {
-        val s = _state.value
-        if (s.saving) return
+        if (_state.value.saving) return
+        val s = normalizeSums()
         if (s.problems.isNotEmpty()) {
             _state.update { it.copy(showProblems = true) }
             return

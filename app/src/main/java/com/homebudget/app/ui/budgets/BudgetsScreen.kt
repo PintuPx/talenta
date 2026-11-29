@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
@@ -31,7 +30,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -51,13 +49,17 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.homebudget.app.domain.budget.BudgetLevel
 import com.homebudget.app.domain.budget.BudgetStatus
+import com.homebudget.app.domain.money.AmountExpression
+import com.homebudget.app.ui.common.AmountField
+import com.homebudget.app.ui.common.AmountOperatorRow
+import com.homebudget.app.ui.common.amountPreview
+import com.homebudget.app.ui.common.rememberAmountInputController
 import com.homebudget.app.ui.common.CategoryBadge
 import com.homebudget.app.ui.common.CategoryIcons
 import com.homebudget.app.ui.common.CategorySheet
@@ -162,6 +164,9 @@ fun BudgetsScreen(
             decimal = fmt.fractionDigits > 0,
             onCategory = vm::setEditorCategory,
             onAmount = vm::setEditorAmount,
+            onCommit = { vm.commitAmount(fmt.fractionDigits) },
+            typingWarning = vm.typingWarning(e.amountText, fmt.fractionDigits),
+            preview = amountPreview(AmountExpression.evaluate(e.amountText, false, fmt.fractionDigits)) { fmt.format(it) },
             onSave = { vm.saveEditor(fmt.fractionDigits) },
             onDelete = vm::deleteEditing,
             onDismiss = vm::dismissEditor,
@@ -319,10 +324,14 @@ private fun BudgetEditorDialog(
     decimal: Boolean,
     onCategory: (Long?) -> Unit,
     onAmount: (String) -> Unit,
+    onCommit: () -> Unit,
+    typingWarning: String?,
+    preview: String?,
     onSave: () -> Unit,
     onDelete: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val amountInput = rememberAmountInputController()
     var pickCategory by remember { mutableStateOf(false) }
     val byId = state.categories.associateBy { it.id }
     val categoryLabel = editor.categoryId?.let { id ->
@@ -352,17 +361,20 @@ private fun BudgetEditorDialog(
                 if (editor.categoryId != null) {
                     SelectField(label = "Category", value = categoryLabel, onClick = { pickCategory = true })
                 }
-                OutlinedTextField(
+                AmountField(
                     value = editor.amountText,
                     onValueChange = onAmount,
-                    label = { Text("Monthly limit") },
-                    prefix = { Text(currencySymbol) },
-                    isError = editor.error != null,
-                    supportingText = editor.error?.let { { Text(it) } },
-                    keyboardOptions = KeyboardOptions(keyboardType = if (decimal) KeyboardType.Decimal else KeyboardType.Number),
-                    singleLine = true,
+                    onCommit = onCommit,
+                    label = "Monthly limit",
+                    prefix = currencySymbol,
+                    error = editor.error ?: typingWarning,
+                    preview = preview,
+                    decimalKeyboard = decimal,
+                    controller = amountInput,
                     modifier = Modifier.fillMaxWidth(),
+                    testTag = "budgetLimit",
                 )
+                AmountOperatorRow(amountInput)
             }
         },
         confirmButton = { TextButton(onClick = onSave) { Text("Save") } },

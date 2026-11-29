@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -82,7 +81,11 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.ImeAction
+import com.homebudget.app.ui.common.AmountField
+import com.homebudget.app.ui.common.AmountInputController
+import com.homebudget.app.ui.common.AmountOperatorRow
+import com.homebudget.app.ui.common.rememberAmountInputController
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -90,6 +93,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.homebudget.app.data.bill.BillImageStore
+import com.homebudget.app.domain.money.ExpressionResult
 import com.homebudget.app.domain.model.Category
 import com.homebudget.app.domain.bill.BillTextSelection
 import com.homebudget.app.domain.money.Money
@@ -330,8 +334,10 @@ fun BillReviewScreen(
 private fun ReviewContent(state: BillReviewState, vm: BillReviewViewModel, onDialog: (ReviewDialog) -> Unit, modifier: Modifier) {
     val categories = state.categoriesById
     var selectedLineKey by remember { mutableStateOf(state.lines.firstOrNull { it.included }?.key) }
+    val amountInput = rememberAmountInputController()
+    Column(modifier.imePadding()) {
     LazyColumn(
-        modifier.imePadding(),
+        Modifier.weight(1f),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -402,14 +408,18 @@ private fun ReviewContent(state: BillReviewState, vm: BillReviewViewModel, onDia
                         error = if (state.showProblems && state.accountId == null) "Required" else null,
                         modifier = Modifier.weight(1.2f),
                     )
-                    OutlinedTextField(
+                    AmountField(
                         value = state.totalText,
                         onValueChange = vm::setTotal,
-                        label = { Text("Bill total") },
-                        prefix = { Text(state.currencySymbol) },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        onCommit = vm::commitTotal,
+                        label = "Bill total",
+                        prefix = state.currencySymbol,
+                        error = if (state.showProblems || !stillTyping(state.amountResult(state.totalText))) state.totalError else null,
+                        preview = null,
+                        decimalKeyboard = true,
+                        controller = amountInput,
                         modifier = Modifier.weight(1f),
+                        testTag = "billTotal",
                     )
                 }
             }
@@ -448,10 +458,12 @@ private fun ReviewContent(state: BillReviewState, vm: BillReviewViewModel, onDia
                 line = line,
                 categories = categories,
                 currencySymbol = state.currencySymbol,
-                amountError = if (state.showProblems || line.amountText.isNotEmpty()) state.amountError(line) else null,
+                amountError = if (state.showProblems || (line.amountText.isNotEmpty() && !stillTyping(state.amountResult(line.amountText)))) state.amountError(line) else null,
                 categoryMissing = state.showProblems && line.included && line.categoryId == null,
                 onDescription = { vm.setDescription(line.key, it) },
                 onAmount = { vm.setAmount(line.key, it) },
+                onCommitAmount = { vm.commitAmount(line.key) },
+                amountInput = amountInput,
                 onIncluded = { vm.setIncluded(line.key, it) },
                 onPickCategory = { onDialog(ReviewDialog.Category(line.key)) },
                 onRemove = { vm.removeLine(line.key) },
@@ -479,6 +491,8 @@ private fun ReviewContent(state: BillReviewState, vm: BillReviewViewModel, onDia
             item { OcrTextSection(text) }
         }
         item { Spacer(Modifier.height(8.dp)) }
+    }
+    AmountOperatorRow(amountInput)
     }
 }
 
@@ -524,6 +538,8 @@ private fun LineCard(
     categoryMissing: Boolean,
     onDescription: (String) -> Unit,
     onAmount: (String) -> Unit,
+    onCommitAmount: () -> Unit,
+    amountInput: AmountInputController,
     onIncluded: (Boolean) -> Unit,
     onPickCategory: () -> Unit,
     onRemove: () -> Unit,
@@ -553,16 +569,19 @@ private fun LineCard(
                     modifier = Modifier.weight(1f),
                 )
                 Spacer(Modifier.width(6.dp))
-                OutlinedTextField(
+                AmountField(
                     value = line.amountText,
                     onValueChange = onAmount,
-                    label = { Text("Amount") },
-                    prefix = { Text(currencySymbol) },
-                    isError = amountError != null,
-                    supportingText = amountError?.let { { Text(it) } },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    onCommit = onCommitAmount,
+                    label = "Amount",
+                    prefix = currencySymbol,
+                    error = amountError,
+                    preview = null,
+                    decimalKeyboard = true,
+                    controller = amountInput,
                     modifier = Modifier.width(116.dp),
+                    testTag = "billLineAmount",
+                    imeAction = ImeAction.Next,
                 )
                 IconButton(onClick = onRemove, modifier = Modifier.padding(top = 4.dp)) {
                     Icon(Icons.Filled.Close, contentDescription = "Remove ${line.description.ifBlank { "line" }}")
@@ -855,3 +874,7 @@ private fun PhotoViewer(imageFile: String, images: BillImageStore, onClose: () -
         }
     }
 }
+
+/** An unfinished sum or a value not above zero yet is not flagged while typing, only on Approve. */
+private fun stillTyping(r: ExpressionResult): Boolean =
+    r is ExpressionResult.Unfinished || r is ExpressionResult.NotPositive
