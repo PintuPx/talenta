@@ -69,6 +69,38 @@ class BillSplitTest {
     }
 
     @Test
+    fun archivedAccountBlocksApproval() {
+        val p = BillSplit.problems(items, accountId = 1, categories = cats, accountArchived = true)
+        assertEquals(listOf("This account is archived. Choose another account"), p)
+    }
+
+    @Test
+    fun retiredCategoryBlocksApprovalUnlessKept() {
+        val retired = cats + (10L to cats.getValue(10).copy(active = false))
+        val one = listOf(item("Veggie", 4_000, 10))
+        assertEquals(listOf("Veggie: this group is no longer used. Choose another"), BillSplit.problems(one, 1, retired))
+        assertTrue(BillSplit.problems(one, 1, retired, keptCategoryIds = setOf(10L)).isEmpty())
+    }
+
+    @Test
+    fun retiredMainGroupMakesItsGroupsRetired() {
+        val retired = cats + (1L to cats.getValue(1).copy(active = false))
+        val p = BillSplit.problems(listOf(item("Veggie", 4_000, 10)), 1, retired)
+        assertEquals(1, p.size)
+        assertTrue(p.single().contains("no longer used"))
+    }
+
+    @Test
+    fun keptCategoryDoesNotHideAmountProblems() {
+        val retired = cats + (10L to cats.getValue(10).copy(active = false))
+        val p = BillSplit.problems(listOf(item("Veggie", 0, 10)), 1, retired, keptCategoryIds = setOf(10L))
+        assertEquals(listOf("Veggie: enter an amount greater than zero"), p)
+        // Amount problem wins over the retired message for the same line.
+        val q = BillSplit.problems(listOf(item("Veggie", 0, 10)), 1, retired)
+        assertEquals(listOf("Veggie: enter an amount greater than zero"), q)
+    }
+
+    @Test
     fun noteIsCappedAt500Characters() {
         val line = SplitLine(10, 1, 200, List(200) { "Item number $it" })
         val note = BillSplit.note(line)

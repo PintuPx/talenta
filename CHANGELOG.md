@@ -1,6 +1,9 @@
 # Changelog
 
 ## 0.3.0 (unreleased)
+**Fixed**
+- **Scan bill** can no longer add expenses to an archived account or a group that is no longer used. A bill that was already added keeps its account and groups, so it can still be edited.
+
 **Improved**
 - **Repeat** now offers **Every 2 months**, for bills such as electricity and water.
 

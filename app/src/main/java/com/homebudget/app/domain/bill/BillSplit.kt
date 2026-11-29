@@ -36,9 +36,16 @@ object BillSplit {
     fun includedTotal(items: List<BillItem>): Long = items.filter { it.included }.sumOf { it.amount }
 
     /** Problems that block approval, as user-readable messages. Empty means the bill can be posted. */
-    fun problems(items: List<BillItem>, accountId: Long?, categories: Map<Long, Category>): List<String> {
+    fun problems(
+        items: List<BillItem>,
+        accountId: Long?,
+        categories: Map<Long, Category>,
+        accountArchived: Boolean = false,
+        keptCategoryIds: Set<Long> = emptySet(),
+    ): List<String> {
         val result = ArrayList<String>()
         if (accountId == null) result += "Choose the account the bill was paid from"
+        else if (accountArchived) result += "This account is archived. Choose another account"
         val included = items.filter { it.included }
         if (included.isEmpty()) result += "Add at least one line item"
         included.forEachIndexed { _, item ->
@@ -48,11 +55,16 @@ object BillSplit {
                 item.amount > Money.MAX_AMOUNT -> result += "$label: amount is too large"
                 item.categoryId == null -> result += "$label: choose a group or main group"
                 categories[item.categoryId]?.kind != CategoryKind.EXPENSE -> result += "$label: choose an expense category"
+                isRetired(categories.getValue(item.categoryId), categories) && item.categoryId !in keptCategoryIds ->
+                    result += "$label: this group is no longer used. Choose another"
             }
         }
         if (included.sumOf { it.amount } > Money.MAX_AMOUNT) result += "The bill total is too large"
         return result
     }
+
+    private fun isRetired(category: Category, categories: Map<Long, Category>): Boolean =
+        !category.active || category.parentId?.let { categories[it]?.active } == false
 
     /** Transaction note for a split line, e.g. "Bill: Veggie, Tomato". Kept within the 500-char note limit. */
     fun note(line: SplitLine): String {

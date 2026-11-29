@@ -25,6 +25,8 @@ import com.homebudget.app.domain.bill.BillTextRecognizer
 import com.homebudget.app.domain.bill.OcrLine
 import com.homebudget.app.domain.finance.DateRange
 import com.homebudget.app.domain.finance.FinanceRules
+import com.homebudget.app.domain.model.Account
+import com.homebudget.app.domain.model.AccountType
 import com.homebudget.app.domain.model.BillItem
 import com.homebudget.app.domain.model.BillStatus
 import com.homebudget.app.domain.model.Category
@@ -323,5 +325,97 @@ class BillRepositoryTest {
         assertNotNull(BackupValidator.validate(snapshot.copy(categories = snapshot.categories.map { if (it.name == "Vegetables") it.copy(parentId = 9_999) else it })))
         // Round-trips through the codec unchanged.
         assertTrue(BackupCodec.decode(BackupCodec.encode(snapshot), BackupValidator::validate) is BackupDecodeResult.Valid)
+    }
+
+    // --- Archived accounts and retired categories ---
+
+    private suspend fun newAccount(name: String) = repos.accounts().save(Account(name = name, type = AccountType.SAVINGS))
+
+    private suspend fun expectRefused(block: suspend () -> Unit) {
+        try {
+            block()
+            fail("expected IntegrityException")
+        } catch (e: IntegrityException) {
+            // expected
+        }
+    }
+
+    private suspend fun draftWith(accountId: Long, category: Long): Pair<Long, List<BillItem>> {
+        val id = bills.createDraft(null, accountId)
+        return id to listOf(BillItem(position = 0, description = "Veggie", amount = 4_000, categoryId = category))
+    }
+
+    @Test
+    fun approvingADraftOnAnArchivedAccountIsRefusedAndWritesNothing() = runTest {
+        val bank = newAccount("Bank")
+        val (id, items) = draftWith(bank, cat("Vegetables"))
+        repos.accounts().setArchived(bank, true)
+
+        expectRefused { bills.approve(bills.get(id)!!.copy(billDate = billDate), items) }
+
+        assertTrue(transactions.getForBill(id).isEmpty())
+        assertEquals(BillStatus.DRAFT, bills.get(id)!!.status)
+    }
+
+    @Test
+    fun approvingADraftWithARetiredCategoryIsRefusedAndWritesNothing() = runTest {
+        val veg = cat("Vegetables")
+        val (id, items) = draftWith(cashId(), veg)
+        categories.setActive(veg, false)
+
+        expectRefused { bills.approve(bills.get(id)!!.copy(billDate = billDate), items) }
+
+        assertTrue(transactions.getForBill(id).isEmpty())
+        assertEquals(BillStatus.DRAFT, bills.get(id)!!.status)
+    }
+
+    @Test
+    fun approvingADraftWithAGroupWhoseMainGroupIsRetiredIsRefused() = runTest {
+        val (id, items) = draftWith(cashId(), cat("Vegetables"))
+        categories.setActive(cat("Groceries"), false)
+
+        expectRefused { bills.approve(bills.get(id)!!.copy(billDate = billDate), items) }
+
+        assertTrue(transactions.getForBill(id).isEmpty())
+    }
+
+    @Test
+    fun aPostedBillKeepsItsAccountAndCategoryAfterTheyAreRetired() = runTest {
+        val bank = newAccount("Bank")
+        val veg = cat("Vegetables")
+        val (id, items) = draftWith(bank, veg)
+        bills.approve(bills.get(id)!!.copy(billDate = billDate), items)
+        repos.accounts().setArchived(bank, true)
+        categories.setActive(veg, false)
+
+        val changed = listOf(items.single().copy(amount = 4_500))
+        assertEquals(1, bills.approve(bills.get(id)!!.copy(billDate = billDate), changed))
+
+        assertEquals(listOf(4_500L), transactions.getForBill(id).map { it.amount })
+    }
+
+    @Test
+    fun aPostedBillCannotMoveToADifferentArchivedAccount() = runTest {
+        val bank = newAccount("Bank")
+        val other = newAccount("Old card")
+        val (id, items) = draftWith(bank, cat("Vegetables"))
+        bills.approve(bills.get(id)!!.copy(billDate = billDate), items)
+        repos.accounts().setArchived(other, true)
+
+        expectRefused { bills.approve(bills.get(id)!!.copy(billDate = billDate, accountId = other), items) }
+
+        assertEquals(listOf(bank), transactions.getForBill(id).map { it.accountId })
+    }
+
+    @Test
+    fun aPostedBillCannotSwitchToADifferentRetiredCategory() = runTest {
+        val (id, items) = draftWith(cashId(), cat("Vegetables"))
+        bills.approve(bills.get(id)!!.copy(billDate = billDate), items)
+        val dairy = cat("Dairy & Eggs")
+        categories.setActive(dairy, false)
+
+        expectRefused { bills.approve(bills.get(id)!!.copy(billDate = billDate), listOf(items.single().copy(categoryId = dairy))) }
+
+        assertEquals(listOf(cat("Vegetables")), transactions.getForBill(id).map { it.categoryId })
     }
 }

@@ -88,6 +88,20 @@ class BillRepository @Inject constructor(
     suspend fun transactionCount(billId: Long): Int =
         db.transactionDao().getForBillInSpace(billId, privateSpace).size
 
+    /** The account and groups a posted bill's entries use now; allowed even if archived or retired later. */
+    data class KeptTargets(val accountId: Long?, val categoryIds: Set<Long>)
+
+    suspend fun keptTargets(billId: Long): KeptTargets {
+        val bill = dao.getByIdInSpace(billId, privateSpace) ?: return KeptTargets(null, emptySet())
+        return keptTargets(bill.id, bill.status, bill.isPrivate)
+    }
+
+    private suspend fun keptTargets(billId: Long, status: BillStatus, isPrivate: Boolean): KeptTargets {
+        if (status != BillStatus.POSTED) return KeptTargets(null, emptySet())
+        val posted = db.transactionDao().getForBillInSpace(billId, isPrivate)
+        return KeptTargets(posted.firstOrNull()?.accountId, posted.mapNotNullTo(HashSet()) { it.categoryId })
+    }
+
     /** Creates a draft bill, optionally with a photo already imported by [BillImageStore.import]. */
     suspend fun createDraft(imageFile: String?, accountId: Long?): Long {
         if (accountId != null && db.accountDao().getByIdInSpace(accountId, privateSpace) == null) {
@@ -427,8 +441,15 @@ class BillRepository @Inject constructor(
     ): Int = db.withTransaction {
         val existing = dao.getByIdInSpace(bill.id, privateSpace) ?: throw IntegrityException("Bill not found")
         val categories = db.categoryDao().getAll().map { it.toDomain() }.associateBy { it.id }
-        val accountId = bill.accountId?.takeIf { db.accountDao().getByIdInSpace(it, privateSpace) != null }
-        BillSplit.problems(items, accountId, categories).firstOrNull()?.let { throw IntegrityException(it) }
+        val accountEntity = bill.accountId?.let { db.accountDao().getByIdInSpace(it, privateSpace) }
+        val accountId = accountEntity?.id
+        // Older rows stay editable: a posted bill keeps the account and groups its current entries use.
+        val kept = keptTargets(existing.id, existing.status, existing.isPrivate)
+        BillSplit.problems(
+            items, accountId, categories,
+            accountArchived = accountEntity != null && accountEntity.archived && accountId != kept.accountId,
+            keptCategoryIds = kept.categoryIds,
+        ).firstOrNull()?.let { throw IntegrityException(it) }
 
         val now = clock.millis()
         writeBill(
