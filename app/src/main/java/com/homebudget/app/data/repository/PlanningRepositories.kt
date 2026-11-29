@@ -40,6 +40,10 @@ class BudgetRepository @Inject constructor(
     private val dao = db.budgetDao()
     private val privateSpace get() = spaceProvider.current.value == Space.PRIVATE
 
+    /** Shared budgets for [month], whatever space is selected (for the widget and launcher icon). */
+    fun observeSharedForMonth(month: YearMonth): Flow<List<BudgetLimit>> =
+        dao.observeForMonthInSpace(month.toStoredMonth(), false).map { l -> l.map { it.toDomain() } }
+
     fun observeForMonth(month: YearMonth): Flow<List<BudgetLimit>> =
         spaceProvider.current.flatMapLatest {
             dao.observeForMonthInSpace(month.toStoredMonth(), it == Space.PRIVATE)
@@ -168,7 +172,13 @@ class RecurringRepository @Inject constructor(
     suspend fun save(rule: RecurringRule): Long {
         val id = db.withTransaction {
             // Validates accounts, category and type exactly like a normal transaction.
-            val checked = transactions.check(Recurrence.toTransaction(rule.copy(id = 0), rule.startAt).copy(recurringId = null))
+            // An edit may keep an account or category that was archived after the rule was made.
+            val previous = if (rule.id != 0L) dao.getByIdInSpace(rule.id, privateSpace) else null
+            val checked = transactions.check(
+                Recurrence.toTransaction(rule.copy(id = 0), rule.startAt).copy(recurringId = null),
+                keepAccountIds = setOfNotNull(previous?.accountId, previous?.toAccountId),
+                keepCategoryId = previous?.categoryId,
+            )
             val clean = rule.copy(
                 amount = checked.amount, toAccountId = checked.toAccountId, categoryId = checked.categoryId,
                 isRefund = checked.isRefund, note = checked.note, payee = checked.payee,
@@ -182,6 +192,7 @@ class RecurringRepository @Inject constructor(
                 dao.getByIdInSpace(clean.id, privateSpace)
                     ?: throw IntegrityException("This repeating transaction no longer exists")
             }
+            requireUsableReferences(clean, existingEntity?.toDomain())
             if (existingEntity == null) {
                 val entity = clean.copy(postedCount = 0, createdAt = now, updatedAt = now)
                     .toEntity().copy(isPrivate = privateSpace)
@@ -208,6 +219,26 @@ class RecurringRepository @Inject constructor(
         }
         postDue()
         return id
+    }
+
+    /**
+     * A new rule may not use an archived account or an inactive category. An edited rule may keep
+     * the account and category it already had (so it can still be edited or paused), but may not
+     * switch to an archived account or an inactive category.
+     */
+    private suspend fun requireUsableReferences(rule: RecurringRule, existing: RecurringRule?) {
+        val accounts = db.accountDao()
+        val accountIds = listOfNotNull(rule.accountId, rule.toAccountId)
+        val keptAccountIds = listOfNotNull(existing?.accountId, existing?.toAccountId).toSet()
+        for (accountId in accountIds) {
+            if (accountId in keptAccountIds) continue
+            val account = accounts.getByIdInSpace(accountId, privateSpace) ?: continue // check() already refused
+            if (account.archived) throw IntegrityException("This account is archived")
+        }
+        val categoryId = rule.categoryId ?: return
+        if (existing != null && categoryId == existing.categoryId) return
+        val category = db.categoryDao().getById(categoryId) ?: return // check() already refused
+        if (!category.active) throw IntegrityException("This category is no longer used")
     }
 
     /**
@@ -260,7 +291,14 @@ class RecurringRepository @Inject constructor(
                 val postable = due.takeWhile { !monthLocks.isClosed(YearMonth.from(it)) }
                 if (postable.isEmpty()) return@withTransaction 0
                 // Check first (no writes), so a failing rule is paused without partial posting.
-                val valid = runCatching { transactions.check(Recurrence.toTransaction(rule, postable.first())) }.isSuccess
+                // A saved rule keeps posting to its own account and category even if they were archived later.
+                val valid = runCatching {
+                    transactions.check(
+                        Recurrence.toTransaction(rule, postable.first()),
+                        keepAccountIds = setOfNotNull(rule.accountId, rule.toAccountId),
+                        keepCategoryId = rule.categoryId,
+                    )
+                }.isSuccess
                 if (!valid) {
                     val paused = rule.copy(active = false, updatedAt = clock.millis()).toEntity()
                         .copy(uid = current.uid, isPrivate = current.isPrivate)

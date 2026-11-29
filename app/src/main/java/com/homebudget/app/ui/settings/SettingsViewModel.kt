@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.io.IOException
@@ -43,9 +44,48 @@ class SettingsViewModel @Inject constructor(
     fun setCurrency(code: String) = viewModelScope.launch { settingsRepository.setCurrency(code) }
     fun setTheme(mode: ThemeMode) = viewModelScope.launch { settingsRepository.setThemeMode(mode) }
     fun setPrivateMode(enabled: Boolean) = viewModelScope.launch { settingsRepository.setPrivateMode(enabled) }
-    fun setAskForDeviceLock(enabled: Boolean) = viewModelScope.launch { settingsRepository.setAskForDeviceLock(enabled) }
 
-    fun export(uri: String) = runBusy {
+    /**
+     * Set by the screen after the phone's lock check passed (or the phone has no lock to check with).
+     * Used once by the next protected action: turning "Ask for device lock" off, or exporting a backup.
+     */
+    private var deviceConfirmed = false
+
+    fun onDeviceConfirmed() {
+        deviceConfirmed = true
+    }
+
+    fun clearDeviceConfirmation() {
+        deviceConfirmed = false
+    }
+
+    fun showMessage(text: String) = messages.show(text)
+
+    private fun consumeDeviceConfirmation(): Boolean = deviceConfirmed.also { deviceConfirmed = false }
+
+    /** Turning the lock off needs device confirmation first; turning it on never does. */
+    fun setAskForDeviceLock(enabled: Boolean) = viewModelScope.launch {
+        if (!enabled && settingsRepository.settings.first().askForDeviceLock && !consumeDeviceConfirmation()) {
+            messages.show("Confirm with your fingerprint or phone PIN to turn this off")
+            return@launch
+        }
+        settingsRepository.setAskForDeviceLock(enabled)
+    }
+
+    /** A backup contains private entries, so with "Ask for device lock" on it needs device confirmation first. */
+    fun export(uri: String) {
+        if (_busy.value) {
+            clearDeviceConfirmation()
+            return
+        }
+        exportNow(uri)
+    }
+
+    private fun exportNow(uri: String) = runBusy {
+        if (settingsRepository.settings.first().askForDeviceLock && !consumeDeviceConfirmation()) {
+            messages.show("Backup not saved: confirm with your fingerprint or phone PIN first")
+            return@runBusy
+        }
         try {
             val count = backupRepository.exportTo(uri)
             messages.show("Backup saved ($count transactions)")

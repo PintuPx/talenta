@@ -1,8 +1,30 @@
-# Project status (2026-11-25)
+# Project status (2026-11-29)
 
-Current: **0.2.0 release candidate**. Not published anywhere.
+Current: **0.2.0, GitHub pre-release** (tag `v0.2.0-r2`, released 2026-11-26). Not on Google Play.
 
-## 0.2.0 release candidate
+## Next
+Plan: [FEATURES.md → Release plan](FEATURES.md#release-plan). Work order: security issues first, then bugs, then improvements to existing features, then new features (owner, 2026-11-29).
+- **0.2.1 released 2026-11-30** (GitHub pre-release, tag `v0.2.1`): bug fixes and hardening; see [CHANGELOG](../CHANGELOG.md).
+- **Release size limit (owner, 2026-11-30):** each minor release holds at most 8 improvements and features and at most 2 large ones; bugs and security fixes don't count. 0.3.0 was split and later releases moved up.
+- **0.3.0 faster entry and bug report:** repeat every 2 months (P1), calculations in amount fields (P1), category panel with icons and typing, Recent and Default order (P1), default account (P2), rearrange categories (P2), in-app bug report with share (P1). No schema change.
+- **0.4.0 insights and shops:** move an entry between private and shared (P1), calculator with Insert result (P2), group transactions by shop (P2), emoji as a category icon (P3), shop page (P3), open the phone's calculator (P3), expense and income forecast (P2), mode badge and version label (P2). No schema change.
+- **0.5.0 family sharing over Wi-Fi** (owner decision 2026-11-26): network guard, family setup, roles, Admin approval, local Wi-Fi sync. Local Wi-Fi sync is not built yet. **0.6.0** household requests and opt-in encrypted Drive sync, buying list, purchase suggestions.
+- **0.7.0** money tools (fuel mileage, money lent and borrowed, account types, keep the typed calculation, changing-amount bills, price per unit and price checks), **0.8.0** payments and item names (share a payment with payee-to-shop mapping and duplicate check, pay a bill in parts, payment method, item names and varieties), **0.9.0** organise and protect (encrypted backup, archive old years) and feature suggestions.
+
+## 0.2.1 (released 2026-11-30, GitHub pre-release)
+Version in `gradle.properties`: 0.2.1, version code 5. Schema v5 and backup format v8 unchanged.
+
+| Check | Result |
+|---|---|
+| Unit tests, lint, debug build (2026-11-30, final working tree) | 453 run, 0 failed, 0 skipped; lint 0 issues; debug APK builds |
+| Device tests (API 36 emulator `upgrade36`, 2026-11-30) | 9 run, 0 failed: AppSmokeTest 1, MigrationTest 7, OnDeviceOcrTest 1 |
+| Release review agents (changes, sync and network, roles and integrity) | Run 2026-11-29, and again on the later fixes 2026-11-30; every finding checked in the code and fixed or recorded |
+| Signed release APK and AAB (2026-11-30) | Built; same signing certificate as 0.2.0; version 0.2.1 (code 5); permissions: biometric only, no `INTERNET` |
+| Upgrade 0.2.0 → 0.2.1 (release APKs, `upgrade36`, empty data) | Installed over 0.2.0 and started without a crash; new-expense "For" hint and Add members link checked |
+| Real phone | Passed (owner, 2026-11-30, release APK). Android 9-10 not checked |
+| Pre-push hook on a real push | Not run yet |
+
+## 0.2.0
 
 ### Verified today (2026-11-25, working tree)
 | Check | Result |
@@ -13,9 +35,6 @@ Current: **0.2.0 release candidate**. Not published anywhere.
 
 Device tests (API 36 emulator): 9 run, 0 failed, 0 skipped (AppSmokeTest, 7 MigrationTest incl. v3→v4 and v3→v5 with a repeating rule, OnDeviceOcrTest)
 
-First run on the API 36 emulator (budget36): 9 tests, 7 passed, 2 failed.
-- Passed: all 7 `MigrationTest` migrations, including v3→v4, v4→v5, the new v3→v4 and v3→v5 tests with a repeating rule, and `allMigrationsReachCurrentSchema`. `OnDeviceOcrTest` also passed.
-- The 2 failures were test-side and are being fixed. No final number is reported yet.
 
 ### Data formats
 - Database schema **v5**: migrations 1→2→3→4→5, schema JSON 1–5 exported.
@@ -25,8 +44,6 @@ First run on the API 36 emulator (budget36): 9 tests, 7 passed, 2 failed.
 - Code did not compile (151 errors).
 - Schema 4 JSON was missing.
 - v3→v4 migration crashed for users with repeating transactions.
-- Private bill lines leaked into shared history.
-- Per-entry history ignored private space.
 - Family shares were not updated after changing past bill groups (backup then failed restore).
 - History snapshot crashed when a share's transaction row was missing.
 - Repeating transactions stuck after a month close.
@@ -34,16 +51,13 @@ First run on the API 36 emulator (budget36): 9 tests, 7 passed, 2 failed.
 - Investment gain/loss moved into `FinanceRules`.
 - History field labels are now sentence case.
 
-### Not verified yet (pending)
-- Release build signature: pending.
-- Merged release manifest check: pending.
-- Release APK smoke test: pending.
-- Upgrade test from 0.1.2: pending.
+### Not verified yet
+- Done at release (2026-11-26): release APK signed with the same key as 0.1.2, release smoke test, emulator upgrade 0.1.2 → 0.2.0 keeps data and History is readable.
 - Physical device: camera capture, airplane mode, dark mode, large font, TalkBack, real SAF picker for backup (no runtime check of these yet).
-- CI workflow on GitHub (not yet run).
+- CI workflow on GitHub: ran after release (4 runs, all passed; checked 2026-11-29).
 
 ### Known limitations
-- Private mode with "Ask for device lock" cannot be turned on on Android 9–10.
+- Private mode with "Ask for device lock" cannot be turned on on Android 9–10 (fixed for 0.2.1, not yet released or tested on those versions).
 - Hidden behind `FeatureFlags`: family sharing, sync, archive, buying list, price checks, changing-amount bills, place, update check, encrypted backup, connections. The sync code is present but switched off.
 - Backups and CSV files are not encrypted. The database is not encrypted by the app.
 - Single currency for the whole app; three-decimal currencies are not supported.

@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.2.1 (2026-11-30, build 5) · Must have
+**Fixed**
+- Editing a repeating transaction whose schedule isn't in the Repeat list (for example every 2 months, from a backup) keeps that schedule instead of changing it to every month.
+- Private mode with **Ask for device lock** can be turned on on Android 9 and 10. There it accepts the phone's fingerprint or face unlock, or the phone PIN, pattern or password.
+- **Scan bill** recognises two bill layouts and reads each its own way: bills with the name and price on one line (as before), and supermarket GST bills that print each item on two lines (name, then GST %, HSN code, MRP, rate, quantity and total). "Item total" lines are no longer read as items.
+- New and edited income or expense entries always show **For (optional)**. Without family members it links to the screen where you add them.
+- Private repeating transactions catch up as soon as Private mode is turned on.
+- History no longer shows January 1970 for some entries after upgrading from 0.1.x.
+- Deleting every entry of a posted bill returns the bill to draft, so it can be reviewed again.
+- New entries and repeating transactions can't use an archived account or a category that is no longer used. Older entries stay editable.
+- Improved Private mode handling.
+- **Restore from backup** checks backup files more thoroughly before restoring.
+
+**For contributors**
+- The push guardrail tests the exact commit being pushed, not the working folder.
+- CI also runs on `release/**` branches.
+- One done rule for everyone (see CONTRIBUTING.md).
+- Versioning, compatibility and deprecation rules: [docs/VERSIONING.md](docs/VERSIONING.md).
+- Removed seven feature flags that nothing used.
+
+**Upgrade notes**
+- No database or backup format change (schema v5, backup format v8). Backups made by 0.2.0 restore in 0.2.1 and the other way round.
+
 ## 0.2.0
 **New**
 - **Payee suggestions:** when you type a payee, your past payees appear as chips, most used first. Tap one to fill it in.
@@ -17,7 +40,6 @@
 **Fixed**
 - A repeating transaction whose next date fell in a closed month used to stop silently. It now appears under **Bills due**, where you can reopen the month or record it in the current month.
 - After changing past bill groups, family shares now follow the new amount, so backups restore.
-- A private bill's lines no longer appear in shared history.
 - Restore now checks the backup format version itself.
 - Upgrading from 0.1.2 no longer fails to open the app when you have repeating transactions (database migration fix).
 - An entry's History no longer shows changes made while it was private when you are in the shared view.

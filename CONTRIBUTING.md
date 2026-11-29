@@ -7,8 +7,33 @@ Please follow our [Code of Conduct](CODE_OF_CONDUCT.md) in all project spaces.
 ## Before you push
 Install the push guardrail once per clone: `git config core.hooksPath scripts/git-hooks`. It blocks pushes that contain secrets, keystores, private notes, personal emails or phone numbers, commits without a GitHub noreply email, and code that fails the unit tests. Do not bypass it with `--no-verify`.
 
+## Release plan and what to work on
+The plan lives in [docs/FEATURES.md → Release plan](docs/FEATURES.md#release-plan). Version numbers, upgrade guarantees and deprecation follow [docs/VERSIONING.md](docs/VERSIONING.md). Every planned item has a **priority** (P1 must, P2 should, P3 could) and a **target release**.
+
+| Release | Focus |
+|---|---|
+| **0.2.1** | Hardening (fixes only), no database change: Android 9-10 Private mode, pre-push hook, real-phone check, CI |
+| **0.3.0** | Faster entry: calculations in amount fields, category panel with icons and typing, rearrange categories, default account, repeat every 2 months, in-app bug report with share; no database change |
+| **0.4.0** | Insights and shops: expense and income forecast, group by shop, shop page, calculator sheet, emoji category icons, move between private and shared, mode badge; no database change |
+| **0.5.0** | Family sharing: encrypted local Wi-Fi sync, roles, Admin approval |
+| **0.6.0** | Optional encrypted Google Drive sync, inventory requests, buying list, purchase suggestions |
+| **0.7.0** | Money tools: fuel mileage, money lent and borrowed, bills with changing amounts, price per unit, price checks |
+| **0.8.0** | Payments and item names: share a payment, payee-to-shop mapping, duplicate check, pay a bill in parts, item names |
+| **0.9.0** | Organise and protect (offline): encrypted backup, archive old years, place, feature suggestions |
+
+How work is ordered:
+- **Security issues first, then bugs, then features.** Security issues are handled privately and never appear in the plan, issues, pull requests, commit messages or release notes. Bugs are marked `Bug:` in the plan.
+- Within a type, P1 before P2 before P3. A release is not cut while a P1 targeted at it is unfinished.
+- Pick an item from the **next** release when you can. Changing an item's priority or target needs the maintainer's OK, so ask in an issue first.
+- Found a security problem? Don't open a public issue, and don't describe it in a pull request or commit message; report it privately as described in [SECURITY.md](SECURITY.md).
+
+## Branches
+- `main` is protected: no direct pushes, changes arrive only by pull request.
+- Work happens on the release branch `release/<version>` (for example `release/0.2.1`), created from `main`. Open your pull request **against the release branch** for the release your change targets, not against `main`.
+- When a release ships, its branch is merged into `main` and tagged.
+
 ## Ground rules
-- **Privacy first.** No network calls, analytics, ads or crash-reporting SDKs. Never log amounts, payees, notes or bill text.
+- **Privacy first.** No analytics, ads or crash-reporting SDKs. Never log amounts, payees, notes or bill text. The app has no network access today. From 0.5.0, the only planned network use is the household's own encrypted family sync (local Wi-Fi, or Google Drive if the user turns it on) and Google sign-in; nothing else.
 - **Money is `Long` minor units.** No floating point in money math. All totals go through `FinanceRules` ([docs/ACCOUNTING_RULES.md](docs/ACCOUNTING_RULES.md)).
 - **Database changes** need a version bump, an exported schema (`app/schemas`), an explicit `Migration` and a `MigrationTest`. Destructive migrations are not accepted.
 - **New dependencies:** check the license first and add it to [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
@@ -20,6 +45,7 @@ These rules are also enforced by `GuardrailTest`. If it fails, read its message:
 ```bash
 ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
 ```
+**Done rule (same for people and every coding assistant):** work is done only after `gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug` has passed on the final code, and the report gives the real numbers (tests run and failed, lint issues). If it could not be run, report "not done: build and tests not run". There is no no-test mode.
 - Add tests for new logic: pure JVM for `domain/`, Robolectric for repositories, Compose UI tests for screens.
 - Update [docs/FEATURES.md](docs/FEATURES.md) if behaviour changes.
 - Describe what you changed and how you tested it.

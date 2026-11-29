@@ -18,8 +18,6 @@ import androidx.core.net.toUri
 import androidx.compose.foundation.layout.Row
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.biometric.BiometricManager
-import androidx.biometric.BiometricPrompt
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -40,6 +38,10 @@ import kotlinx.coroutines.launch
 import com.homebudget.app.data.settings.SettingsRepository
 import com.homebudget.app.data.settings.ThemeMode
 import com.homebudget.app.domain.money.MoneyFormatter
+import com.homebudget.app.ui.common.BiometricDeviceAuthenticator
+import com.homebudget.app.ui.common.DeviceAuthResult
+import com.homebudget.app.ui.common.DeviceAuthenticator
+import com.homebudget.app.ui.common.LocalDeviceAuthenticator
 import com.homebudget.app.ui.common.LocalMoneyFormatter
 import com.homebudget.app.ui.common.LoadingState
 import com.homebudget.app.ui.family.AppModeScreen
@@ -52,71 +54,28 @@ import com.homebudget.app.ui.theme.AppTheme
 import dagger.hilt.android.AndroidEntryPoint
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
-import androidx.core.content.ContextCompat
 import com.homebudget.app.ui.wallet.LauncherIconSwitcher
 import com.homebudget.app.ui.wallet.WalletSnapshotLoader
 import com.homebudget.app.ui.wallet.WalletWidget
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
+import com.homebudget.app.data.settings.Space
+import com.homebudget.app.data.settings.SpaceProvider
 import javax.inject.Inject
-import java.util.concurrent.Executor
 
 @AndroidEntryPoint
 class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        val authenticator = BiometricDeviceAuthenticator(this)
         setContent {
-            MainContent(
-                authenticatePrivateMode = { onAuthenticated, onNoScreenLock, onFailure ->
-                    authenticatePrivateMode(onAuthenticated, onNoScreenLock, onFailure)
-                },
-            )
-        }
-    }
-
-    // REVIEW: Private mode is enabled only after device authentication or explicit confirmation.
-    private fun authenticatePrivateMode(
-        onAuthenticated: () -> Unit,
-        onNoScreenLock: () -> Unit,
-        onFailure: (String) -> Unit,
-    ) {
-        val authenticators = BiometricManager.Authenticators.BIOMETRIC_STRONG or
-            BiometricManager.Authenticators.DEVICE_CREDENTIAL
-        when (BiometricManager.from(this).canAuthenticate(authenticators)) {
-            BiometricManager.BIOMETRIC_SUCCESS -> {
-                val executor: Executor = ContextCompat.getMainExecutor(this)
-                val prompt = BiometricPrompt(this, executor, object : BiometricPrompt.AuthenticationCallback() {
-                    override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                        onAuthenticated()
-                    }
-
-                    override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
-                        if (
-                            errorCode == BiometricPrompt.ERROR_NO_DEVICE_CREDENTIAL ||
-                            errorCode == BiometricPrompt.ERROR_NO_BIOMETRICS
-                        ) {
-                            onNoScreenLock()
-                        } else if (
-                            errorCode != BiometricPrompt.ERROR_USER_CANCELED &&
-                            errorCode != BiometricPrompt.ERROR_NEGATIVE_BUTTON
-                        ) {
-                            onFailure("Device authentication failed. Private mode was not turned on.")
-                        }
-                    }
-                })
-                prompt.authenticate(
-                    BiometricPrompt.PromptInfo.Builder()
-                        .setTitle("Turn on Private mode")
-                        .setSubtitle("Confirm with fingerprint or your phone PIN")
-                        .setAllowedAuthenticators(authenticators)
-                        .build(),
-                )
+            CompositionLocalProvider(LocalDeviceAuthenticator provides authenticator) {
+                MainContent(authenticator = authenticator)
             }
-            // With DEVICE_CREDENTIAL allowed, "no screen lock and no enrolled biometric" is reported as NONE_ENROLLED.
-            BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED -> onNoScreenLock()
-            else -> onFailure("Device authentication is unavailable. Private mode was not turned on.")
         }
     }
 }
@@ -130,6 +89,7 @@ class MainViewModel @Inject constructor(
     private val recurring: RecurringRepository,
     private val walletLoader: WalletSnapshotLoader,
     private val iconSwitcher: LauncherIconSwitcher,
+    private val spaceProvider: SpaceProvider,
     @ApplicationContext private val appContext: Context,
 ) : ViewModel() {
     val settings: StateFlow<AppSettings?> =
@@ -152,7 +112,13 @@ class MainViewModel @Inject constructor(
     }
 
     fun turnOnPrivateMode() {
-        viewModelScope.launch { settingsRepository.setPrivateMode(true) }
+        viewModelScope.launch {
+            settingsRepository.setPrivateMode(true)
+            // Private mode is always off when the app opens, so private repeating transactions catch up
+            // here, once the private space is active (the foreground run only posts the current space).
+            val active = withTimeoutOrNull(5_000) { spaceProvider.current.first { it == Space.PRIVATE } }
+            if (active != null) postDueRecurring()
+        }
     }
 
     fun initializeIndividualModeIfUnset() {
@@ -167,6 +133,11 @@ class MainViewModel @Inject constructor(
             try {
                 val n = recurring.postDue()
                 if (n > 0) userMessages.show("Added $n repeating transaction${if (n == 1) "" else "s"}")
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // E.g. the space changed mid-run (app sent to the background); that rule's database
+                // transaction rolled back and it is posted on the next run. Nothing is logged.
             } finally {
                 posting = false
             }
@@ -176,11 +147,7 @@ class MainViewModel @Inject constructor(
 
 @Composable
 private fun MainContent(
-    authenticatePrivateMode: (
-        onAuthenticated: () -> Unit,
-        onNoScreenLock: () -> Unit,
-        onFailure: (String) -> Unit,
-    ) -> Unit,
+    authenticator: DeviceAuthenticator,
     vm: MainViewModel = hiltViewModel(),
 ) {
     val settings by vm.settings.collectAsStateWithLifecycle()
@@ -215,12 +182,15 @@ private fun MainContent(
         if (!currentSettings.askForDeviceLock) {
             vm.turnOnPrivateMode()
         } else {
-            // Function-type parameters must be called positionally: onAuthenticated, onNoScreenLock, onFailure.
-            authenticatePrivateMode(
-                { vm.turnOnPrivateMode() },
-                { confirmWithoutScreenLock = true },
-                { message -> authenticationError = message },
-            )
+            // Private mode is turned on only after device authentication or explicit confirmation.
+            authenticator.authenticate("Turn on Private mode") { result ->
+                when (result) {
+                    DeviceAuthResult.Success -> vm.turnOnPrivateMode()
+                    DeviceAuthResult.NoScreenLock -> confirmWithoutScreenLock = true
+                    DeviceAuthResult.Cancelled -> Unit
+                    is DeviceAuthResult.Failed -> authenticationError = "${result.message} Private mode was not turned on."
+                }
+            }
         }
     }
     if (currentSettings.appMode == AppMode.UNSET) {

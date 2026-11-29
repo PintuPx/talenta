@@ -1,6 +1,6 @@
 # Talenta user guide
 
-Applies to version 0.2.0.
+Applies to version 0.2.1.
 
 Talenta works offline and keeps your records on your phone. It starts in Individual mode. Family sharing and syncing between phones are not part of this release. Money is entered in the currency chosen in Settings.
 
@@ -20,7 +20,9 @@ To update, install the new APK over the old one; your data is kept when the new 
 
 Home shows your total balance, this month's income and spending, spending by category, recent transactions and your budget status. Use **Income**, **Expense** or **Transfer** to add an entry. Transfers move money between accounts and are not income or spending. **Scan bill** and **Bills** open the bill screens. At the start of a month, a card asking "Close ... now?" may appear (see Month close).
 
-![Home screen with total balance, income and expense buttons, month summary and budget card](images/home.png)
+<p>
+<img src="images/home.png" alt="Home screen with total balance, income and expense buttons, month summary and budget card" width="280">
+</p>
 
 ## Add or edit a transaction
 
@@ -28,13 +30,17 @@ Choose a type, enter the amount, account and category, then save. Turn on **This
 
 **For (optional)** lets you assign an entry to expense members or a tag (see Expense members and tags). **History** in the top bar of an edit screen lists the earlier versions of that entry.
 
-![New transaction form with payee suggestion chips under the payee field](images/transaction-form.png)
+<p>
+<img src="images/transaction-form.png" alt="New transaction form with payee suggestion chips under the payee field" width="280">
+</p>
 
 ## Transactions
 
 Search by note, payee or category. Filter by date, type, account or category, and sort by date or amount. Tap a transaction to edit it.
 
-![Transactions list grouped by day with search box and filter chips](images/transactions.png)
+<p>
+<img src="images/transactions.png" alt="Transactions list grouped by day with search box and filter chips" width="280">
+</p>
 
 ## Accounts
 
@@ -42,7 +48,9 @@ See each account's balance, add an account with **Add account**, or edit one wit
 
 Investment accounts: money you add is recorded by transfer and is not spending. The account shows contributions, and **Update current value** lets you enter its current value, so the account shows a gain or loss.
 
-![Accounts list with cash, savings and credit card balances](images/accounts.png)
+<p>
+<img src="images/accounts.png" alt="Accounts list with cash, savings and credit card balances" width="280">
+</p>
 
 ## Bills
 
@@ -52,18 +60,24 @@ Tap **Scan bill** on Home, then choose **Take a photo**, **Choose a photo** or *
 - If the photo seems to show a card number, PIN, OTP, CVV or card expiry, a warning suggests retaking it without that. It is a best-effort check and may miss things.
 - If you change the group of an item Talenta has learned, it asks **Only this time** or **Always**. After **Always**, **Change past entries too?** can update earlier entries for that item (**Change past entries too** / **Not now**). Changes to past entries offer **Undo**.
 
-![Bill review page with shop, date, total and line items with groups](images/bill-review.png)
-![Bill text sheet listing the recognised lines of the bill](images/bill-text.png)
+<p>
+<img src="images/bill-review.png" alt="Bill review page with shop, date, total and line items with groups" width="280">
+<img src="images/bill-text.png" alt="Bill text sheet listing the recognised lines of the bill" width="280">
+</p>
 
 **Bills** on Home lists all your bills.
 
-![List of bills with shop, date and total](images/bills.png)
+<p>
+<img src="images/bills.png" alt="List of bills with shop, date and total" width="280">
+</p>
 
 ## Budgets
 
 Open Budgets from Settings or from the button on Reports. Add a budget for **All spending** or a **Category**, with a **Monthly limit**. You can copy the previous month's limits, see **Spending without a budget**, get a warning when you near a limit, and see about how much you can spend per day for the rest of the month. When there is enough history and no overall budget, an estimate may be shown.
 
-![Budgets screen with overall budget, category budgets and spending without a budget](images/budgets.png)
+<p>
+<img src="images/budgets.png" alt="Budgets screen with overall budget, category budgets and spending without a budget" width="280">
+</p>
 
 ## Reports
 
@@ -73,14 +87,18 @@ If you have added expense members or tags, a **Family shares** card lets you fil
 
 The download button at the top exports transactions as CSV, for this period or **All transactions**. CSV files are not encrypted.
 
-![Reports summary with savings rate and six-month income and expense chart](images/reports.png)
-![Spending by category list and item price history chart for sugar](images/reports-categories-prices.png)
+<p>
+<img src="images/reports.png" alt="Reports summary with savings rate and six-month income and expense chart" width="280">
+<img src="images/reports-categories-prices.png" alt="Spending by category list and item price history chart for sugar" width="280">
+</p>
 
 ## Repeating transactions
 
 Settings, Planning, **Repeating transactions**. Add rent, salary, subscriptions or EMIs once. Due ones are added when you open the app, and **Bills due** lists items that need you to record a payment. Amounts are fixed. Paused items are not added, and missed dates are skipped when resumed. Deleting a rule keeps transactions it already added.
 
-![Repeating transactions list showing monthly rent](images/repeating.png)
+<p>
+<img src="images/repeating.png" alt="Repeating transactions list showing monthly rent" width="280">
+</p>
 
 ## Expense members and tags
 
@@ -88,7 +106,7 @@ Settings, **Expense members and tags**. Add members by name and create tags. **A
 
 ## Month close
 
-Settings, **Month close**, lets you close the previous month with **Close now** or **Remind me later**. Closing is optional and never automatic. A closed month shows a notice that only the Admin can edit it, and can be reopened with **Reopen month**. There is a single user in this release, so use Reopen month if you need to change a closed month.
+Settings, **Month close**, lets you close the previous month with **Close now** or **Remind me later**. Closing is optional and never automatic. A closed month shows a notice that it is closed, and can be reopened with **Reopen month**. There is a single user in this release, and that user can still edit or delete entries in a closed month: closing marks the month as finished, it does not lock it.
 
 ## History
 
@@ -99,10 +117,10 @@ Settings, **History** shows saved changes to entries. It is titled "Household hi
 Settings, **Private mode** switch.
 
 - When on, only private data is shown, a banner appears at the top (tap **Turn off** to end it), and screenshots and screen recording are blocked.
-- It turns off by itself when the app goes to the background.
-- **Ask for device lock** (on by default) asks for your fingerprint or phone PIN when you turn Private mode on. If your phone has no screen lock, you can continue without confirmation.
+- It turns off by itself when the app goes to the background, and it is always off when the app starts.
+- **Ask for device lock** (on by default) asks for your fingerprint or phone PIN when you turn Private mode on, when you turn **Ask for device lock** off, and before **Export backup** (a backup includes private entries). If your phone has no screen lock, you can continue without confirmation.
+- On Android 9 and 10 the confirmation accepts any fingerprint or face unlock the phone offers, or your phone PIN, pattern or password.
 - This is a view filter plus a confirmation step. It does not encrypt your data.
-- Known limitation: on Android 9 and 10, with **Ask for device lock** on, Private mode cannot be turned on and shows "Device authentication is unavailable."
 
 ## Wallet icon and widget
 
@@ -122,14 +140,42 @@ The launcher icon and the home-screen widget show a wallet that reflects how muc
 
 **Backups and app versions.** A backup restores in the same version of Talenta or any newer one, including backups from older versions. A backup made by a newer version cannot be restored in an older one: the app shows "This backup was created by a newer version of the app. Please update the app first." and leaves your current data unchanged. Update Talenta, then restore again. CSV exports open in any spreadsheet, whatever the version.
 
-![Settings screen with currency, theme, categories, budgets, repeating and backup options](images/settings.png)
+<p>
+<img src="images/settings.png" alt="Settings screen with currency, theme, categories, budgets, repeating and backup options" width="280">
+</p>
 
-## Privacy
+## Privacy and security
 
-- **No internet:** the app has no network permission, so it cannot send anything anywhere.
-- **No ads, analytics or tracking**, and no account to create.
-- **Android cloud backup is turned off**, so your records are not copied off the phone without your action.
-- If the app crashes, it saves a **private crash report on the phone**, with no amounts, notes or other data you entered. You decide whether to share it.
+Your money records are personal. Talenta is built so they stay on your phone and under your control.
+
+**Your data never leaves your phone**
+- **No internet access at all.** Talenta has no network permission. Android itself stops it from connecting to the internet, so it cannot send your records anywhere, even by mistake.
+- **No account, no sign-up, no cloud.** There is no Talenta server. Nobody, including the developer, can see your data.
+- **No ads, analytics or tracking.** There are no third-party trackers and no ad SDKs in the app.
+- **No automatic copies.** Android cloud backup and phone-to-phone transfer are turned off for Talenta. Your records are copied off the phone only when you export a backup or CSV file yourself.
+
+**Bills and photos stay private**
+- Bill text is read **on the phone**. The photo is never uploaded.
+- Talenta needs **no camera, storage or location permission**. You take the photo with your camera app or pick it with the system photo picker.
+- Saved bill photos are stored inside the app and **do not keep location data**.
+- If a bill seems to show a card number, PIN, OTP or CVV, Talenta warns you, and card numbers are masked in the stored text.
+
+**Your numbers are exact**
+- Amounts are stored as whole paise (or cents), never as rounded decimals, so totals don't drift.
+- The dashboard, budgets and reports all use the same calculation rules.
+
+**Private mode**
+- It hides private entries from everyday view, blocks screenshots and screen recording while on, and turns off when you leave the app.
+
+**Open and checkable**
+- Talenta is open source (Apache 2.0). Anyone can read the code on [GitHub](https://github.com/PintuPx/talenta) and check these claims.
+- If the app crashes, it saves a crash report **on the phone only**. The report has no amounts, notes or other data you entered, and you decide whether to share it.
+
+**What Talenta does not protect against (please read)**
+- **Data in the app is not encrypted by Talenta.** Protect your phone with a screen lock: on modern Android phones, the screen lock is what keeps the phone's storage encrypted.
+- **Backup files are plain JSON and are not encrypted.** Anyone who opens the file can read your records. Keep backups somewhere private, and never post them online. Encrypted backups are planned but not built.
+- **Private mode is a view filter, not encryption.** Anyone who has your unlocked phone can reach your data.
+- **Changing phones?** Your data does not move automatically. Export a backup on the old phone and restore it on the new one.
 
 More detail: [privacy policy](privacy-policy.md).
 

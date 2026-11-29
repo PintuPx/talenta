@@ -9,7 +9,8 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import com.homebudget.app.domain.money.MoneyFormatter
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -30,6 +31,9 @@ data class AppSettings(
 /**
  * User preferences live in Preferences DataStore (not Room): they are small, key-value, and must be
  * available before any database work. Nothing sensitive is stored here.
+ *
+ * Private mode is kept in memory only, so every app start begins with it off. A value stored by
+ * 0.2.0 under the old key is ignored and removed on the next change.
  */
 @Singleton
 class SettingsRepository @Inject constructor(
@@ -38,7 +42,8 @@ class SettingsRepository @Inject constructor(
     private object Keys {
         val currency = stringPreferencesKey("currency_code")
         val theme = stringPreferencesKey("theme_mode")
-        val privateMode = booleanPreferencesKey("private_mode")
+        /** Written by 0.2.0 only; never read. */
+        val legacyPrivateMode = booleanPreferencesKey("private_mode")
         val monthCloseReminderUntil = longPreferencesKey("month_close_reminder_until")
         val appMode = stringPreferencesKey("app_mode")
         val currentMemberId = stringPreferencesKey("current_member_id")
@@ -46,11 +51,13 @@ class SettingsRepository @Inject constructor(
         val askForDeviceLock = booleanPreferencesKey("ask_for_device_lock")
     }
 
-    val settings: Flow<AppSettings> = store.data.map { p ->
+    private val privateMode = MutableStateFlow(false)
+
+    val settings: Flow<AppSettings> = combine(store.data, privateMode) { p, privateOn ->
         AppSettings(
             currencyCode = p[Keys.currency]?.takeIf { it in MoneyFormatter.SUPPORTED } ?: MoneyFormatter.DEFAULT_CURRENCY,
             themeMode = p[Keys.theme]?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() } ?: ThemeMode.SYSTEM,
-            privateMode = p[Keys.privateMode] ?: false,
+            privateMode = privateOn,
             monthCloseReminderUntil = p[Keys.monthCloseReminderUntil] ?: 0L,
             appMode = p[Keys.appMode]?.let { runCatching { AppMode.valueOf(it) }.getOrNull() } ?: AppMode.UNSET,
             currentMemberId = p[Keys.currentMemberId],
@@ -69,7 +76,8 @@ class SettingsRepository @Inject constructor(
     }
 
     suspend fun setPrivateMode(enabled: Boolean) {
-        store.edit { it[Keys.privateMode] = enabled }
+        privateMode.value = enabled
+        store.edit { it.remove(Keys.legacyPrivateMode) }
     }
 
     suspend fun setMonthCloseReminderUntil(epochMillis: Long) {

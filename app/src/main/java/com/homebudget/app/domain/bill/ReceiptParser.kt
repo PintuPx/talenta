@@ -27,6 +27,14 @@ data class OcrLine(
 
 data class ParsedItem(val description: String, val amount: Long)
 
+/**
+ * How items are printed. There is no universal bill layout, so each layout keeps its own rules.
+ * - [SINGLE_LINE]: name and amount on one row ("2 APPLE 1.00"); the original rules, unchanged.
+ * - [TWO_LINE]: supermarket GST bills with a name row followed by a numbers row
+ *   (GST %, HSN code, MRP, rate, quantity, total).
+ */
+enum class ReceiptLayout { SINGLE_LINE, TWO_LINE }
+
 data class ParsedReceipt(
     val merchant: String?,
     val date: LocalDate?,
@@ -37,6 +45,7 @@ data class ParsedReceipt(
     val items: List<ParsedItem>,
     /** Reconstructed rows, one per line, kept so the user can see what was read. */
     val text: String,
+    val layout: ReceiptLayout = ReceiptLayout.SINGLE_LINE,
 ) {
     val itemsTotal: Long get() = items.sumOf { it.amount }
 }
@@ -50,9 +59,16 @@ data class ParsedReceipt(
  *   left to right.
  * - A row is an item when it ends in an amount and has a name with letters. Quantity / rate
  *   columns before the amount are dropped from the name.
+ * - The layout is detected first ([ReceiptLayout]). A bill is TWO_LINE when it has an HSN column
+ *   header or at least two numbers rows (3+ numbers, no name) right below a name row. Only then a
+ *   numbers row takes its name from the row directly above (letters, no amount, not a non-item row);
+ *   a skipped row in between breaks the pairing. Single-line bills never pair rows.
  * - Amounts need two decimals (40.00 / 40,00) unless the bill has no decimal amounts at all.
- * - Rows with total / tax / payment words are not items. The bill total is taken from the
- *   strongest total row (grand total > net amount > total); rows after it are ignored.
+ * - Rows with total / tax / payment words are not items; a row containing "total" anywhere
+ *   (ItemTotal, Sub Total, ...) is never an item. The bill total is taken from the strongest
+ *   total row (grand total > net amount > total); rows after the first total row are ignored. On
+ *   TWO_LINE bills only a total row with an amount counts, so the "Gst% HsnCode ... Total" column
+ *   header does not end the item list.
  * - Dates are read as day/month/year (Indian convention) unless that is impossible.
  */
 object ReceiptParser {
@@ -106,7 +122,12 @@ object ReceiptParser {
         }
 
         val items = ArrayList<ParsedItem>()
-        val firstTotalLike = cleaned.indexOfFirst { row -> totalKeys.any { it.containsMatchIn(row.lowercase()) } }
+        val layout = detectLayout(cleaned, money)
+        val twoLine = layout == ReceiptLayout.TWO_LINE
+        // Two-line bills: only a total row with an amount ends the items; the "Gst% ... Qty Total" header does not.
+        val firstTotalLike = cleaned.indexOfFirst { row ->
+            totalKeys.any { it.containsMatchIn(row.lowercase()) } && (!twoLine || lastAmount(row, money) != null)
+        }
         val itemsEnd = when {
             totalRowIndex >= 0 && firstTotalLike >= 0 -> minOf(totalRowIndex, firstTotalLike)
             totalRowIndex >= 0 -> totalRowIndex
@@ -114,11 +135,13 @@ object ReceiptParser {
         }
         for (i in 0 until itemsEnd) {
             val row = cleaned[i]
-            if (nonItemWords.containsMatchIn(row.lowercase())) continue
+            if (isNonItemRow(row)) continue
             val (start, amount) = lastAmount(row, money) ?: continue
             // Far above the bill total means a misread (e.g. a phone number); slightly above can be a discounted item.
             if (amount <= 0 || (total != null && amount > total * 2)) continue
-            val name = cleanDescription(row.substring(0, start)) ?: continue
+            val name = cleanDescription(row.substring(0, start))
+                ?: (if (twoLine) twoLineName(cleaned, i, money) else null)
+                ?: continue
             items += ParsedItem(name, amount)
         }
 
@@ -129,6 +152,7 @@ object ReceiptParser {
             total = total,
             items = items,
             text = rows.joinToString("\n"),
+            layout = layout,
         )
     }
 
@@ -173,6 +197,42 @@ object ReceiptParser {
         if (tail.length > 2 || tail.any { it.isDigit() }) return null
         val minor = toMinor(match.value) ?: return null
         return match.range.first to minor
+    }
+
+    /** Rows with total / tax / payment words, or "total" anywhere (ItemTotal, SubTotal), are never items. */
+    private fun isNonItemRow(row: String): Boolean {
+        val lower = row.lowercase()
+        return nonItemWords.containsMatchIn(lower) || lower.contains("total")
+    }
+
+    private val hsnHeader = Regex("""\bhsn""")
+
+    /** TWO_LINE when the bill has an HSN column header or at least two name-row/numbers-row pairs. */
+    private fun detectLayout(rows: List<String>, money: Regex): ReceiptLayout {
+        if (rows.any { hsnHeader.containsMatchIn(it.lowercase()) }) return ReceiptLayout.TWO_LINE
+        val pairs = rows.indices.count { i ->
+            val amount = lastAmount(rows[i], money) ?: return@count false
+            !isNonItemRow(rows[i]) && cleanDescription(rows[i].substring(0, amount.first)) == null &&
+                twoLineName(rows, i, money) != null
+        }
+        return if (pairs >= 2) ReceiptLayout.TWO_LINE else ReceiptLayout.SINGLE_LINE
+    }
+
+    /**
+     * Name for a numbers-only item row at [index], taken from the row directly above (two-line item
+     * layout). The row above qualifies only when it is not a non-item row, has no amount of its own
+     * and yields a name. Because it has no amount it never becomes an item itself, and only the row
+     * right below it can claim it, so each name row is used at most once.
+     */
+    private fun twoLineName(rows: List<String>, index: Int, money: Regex): String? {
+        if (index == 0) return null
+        // Only a GST-style numbers line (e.g. rate, quantity and total) borrows a name; a lone price does not,
+        // so a shop name or heading above a stray amount is never turned into an item.
+        val numericTokens = rows[index].split(' ').count { token -> token.any(Char::isDigit) && token.all { it.isDigit() || it in ".,:%" } }
+        if (numericTokens < 3) return null
+        val above = rows[index - 1]
+        if (isNonItemRow(above) || lastAmount(above, money) != null) return null
+        return cleanDescription(above)
     }
 
     fun toMinor(token: String): Long? {

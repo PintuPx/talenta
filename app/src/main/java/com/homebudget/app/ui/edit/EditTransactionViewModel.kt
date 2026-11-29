@@ -13,6 +13,7 @@ import com.homebudget.app.data.repository.CategoryRepository
 import com.homebudget.app.data.repository.IntegrityException
 import com.homebudget.app.domain.monthclose.MonthLockRepository
 import com.homebudget.app.data.repository.RecurringRepository
+import com.homebudget.app.domain.model.Frequency
 import com.homebudget.app.domain.model.RecurringRule
 import com.homebudget.app.domain.recurring.Recurrence
 import com.homebudget.app.domain.recurring.RepeatOption
@@ -55,6 +56,9 @@ import javax.inject.Inject
 
 const val ALL_FAMILY_TAG_UID = "all"
 
+/** A repeat schedule given as frequency and interval, for schedules the Repeat list does not offer. */
+data class RepeatSchedule(val frequency: Frequency, val interval: Int)
+
 data class EditFormState(
     val loading: Boolean = true,
     val notFound: Boolean = false,
@@ -90,8 +94,17 @@ data class EditFormState(
     val monthLocked: Boolean = false,
     /** Repeat choice; null = does not repeat. Always set when editing a rule. */
     val repeat: RepeatOption? = null,
+    /**
+     * A rule's own schedule when it is not one of the [RepeatOption]s (e.g. restored from a backup).
+     * Kept and saved unchanged until the user picks another repeat choice.
+     */
+    val customSchedule: RepeatSchedule? = null,
     val amountChanges: Boolean = false,
 ) {
+    /** Label of the schedule that will be saved; null = does not repeat. */
+    val repeatLabel: String?
+        get() = customSchedule?.let { RepeatOption.label(it.frequency, it.interval) } ?: repeat?.label
+
     val isRule: Boolean get() = recurringId != 0L
     val isEdit: Boolean get() = editingId != 0L || isRule
 
@@ -208,6 +221,8 @@ class EditTransactionViewModel @Inject constructor(
                 it.copy(
                     loading = false, fractionDigits = fmt.fractionDigits, currencySymbol = fmt.symbol,
                     recurringId = rule.id, repeat = RepeatOption.of(rule.frequency, rule.interval) ?: RepeatOption.MONTHLY,
+                    customSchedule = RepeatSchedule(rule.frequency, rule.interval)
+                        .takeIf { RepeatOption.of(rule.frequency, rule.interval) == null },
                     type = rule.type, amountText = Money.toEditableText(rule.amount), accountId = rule.accountId,
                     toAccountId = rule.toAccountId, categoryId = rule.categoryId, isRefund = rule.isRefund,
                     date = next.toLocalDate(), time = next.toLocalTime(), note = rule.note, payee = rule.payee,
@@ -313,7 +328,7 @@ class EditTransactionViewModel @Inject constructor(
         state.copy(selectedFamilyMemberUids = selected)
     }
     fun setRepeat(r: RepeatOption?) = _state.update { s ->
-        if (s.isRule && r == null) s else s.copy(repeat = r, amountChanges = r != null && s.amountChanges)
+        if (s.isRule && r == null) s else s.copy(repeat = r, customSchedule = null, amountChanges = r != null && s.amountChanges)
     }
     fun setAmountChanges(value: Boolean) = _state.update {
         it.copy(amountChanges = value && it.repeat != null && it.type == TransactionType.EXPENSE && !it.isRefund)
@@ -340,15 +355,15 @@ class EditTransactionViewModel @Inject constructor(
                             isRefund = s.type == TransactionType.EXPENSE && s.isRefund,
                             note = s.note,
                             payee = s.payee,
-                            frequency = repeat.frequency,
-                            interval = repeat.interval,
+                            frequency = s.customSchedule?.frequency ?: repeat.frequency,
+                            interval = s.customSchedule?.interval ?: repeat.interval,
                             startAt = LocalDateTime.of(s.date, s.time),
                             amountChanges = s.amountChanges,
                         )
                         val id = recurring.save(rule)
                         val next = recurring.get(id)?.let { Recurrence.nextDue(it) }
                         userMessages.show(
-                            (if (s.isRule) "Repeating transaction updated" else "Saved · ${repeat.label.lowercase()}") +
+                            (if (s.isRule) "Repeating transaction updated" else "Saved · ${(s.repeatLabel ?: repeat.label).lowercase()}") +
                                 (next?.let { " · next on ${it.toLocalDate().format(com.homebudget.app.ui.common.DateFormats.date)}" } ?: "")
                         )
                         _done.send(Unit)

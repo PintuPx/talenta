@@ -1,5 +1,6 @@
 package com.homebudget.app.ui.monthclose
 
+import com.homebudget.app.FeatureFlags
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -171,8 +172,9 @@ fun MonthCloseReminderBanner(
 fun LockedMonthNotice(modifier: Modifier = Modifier, monthLabel: String? = null) {
     Card(modifier, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {
         Text(
-            if (monthLabel == null) "This month is closed. Only the Admin can edit."
-            else "$monthLabel is closed. Only the Admin can edit.",
+            // Individual mode has one user, who is the Admin, so a closed month stays editable.
+            (if (monthLabel == null) "This month is closed." else "$monthLabel is closed.") +
+                if (FeatureFlags.FAMILY_SHARING) " Only the Admin can edit." else " Changes here change a closed month.",
             color = MaterialTheme.colorScheme.onErrorContainer,
             modifier = Modifier.padding(16.dp),
         )

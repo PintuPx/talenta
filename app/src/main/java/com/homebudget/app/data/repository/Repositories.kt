@@ -4,6 +4,7 @@ import androidx.room.withTransaction
 import com.homebudget.app.data.bill.BillImageStore
 import com.homebudget.app.data.db.AccountEntity
 import com.homebudget.app.data.db.AppDatabase
+import com.homebudget.app.data.db.BillEntity
 import com.homebudget.app.data.db.CategoryEntity
 import com.homebudget.app.data.db.DefaultData
 import com.homebudget.app.data.db.FloatingTime
@@ -19,6 +20,7 @@ import com.homebudget.app.domain.family.ExpenseFamilyRepository
 import com.homebudget.app.domain.family.ExpenseShare
 import com.homebudget.app.domain.model.Account
 import com.homebudget.app.domain.model.AccountType
+import com.homebudget.app.domain.model.BillStatus
 import com.homebudget.app.domain.model.Category
 import com.homebudget.app.domain.model.CategoryKind
 import com.homebudget.app.domain.model.Transaction
@@ -35,6 +37,13 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /** Thrown when a write would break a financial-integrity rule. Message is user-presentable. */
+
+/**
+ * Longest account or category name the repositories accept. Looser than the screens (60 and 40)
+ * so names saved by older versions can still be edited, and below the backup limit (200).
+ */
+internal const val MAX_REPOSITORY_NAME = 100
+
 class IntegrityException(message: String) : IllegalArgumentException(message)
 
 @Singleton
@@ -72,6 +81,7 @@ class AccountRepository @Inject constructor(
     suspend fun save(account: Account): Long {
         val name = account.name.trim()
         if (name.isEmpty()) throw IntegrityException("Account name is required")
+        if (name.length > MAX_REPOSITORY_NAME) throw IntegrityException("Account name is too long")
         if (kotlin.math.abs(account.openingBalance) > Money.MAX_AMOUNT) throw IntegrityException("Opening balance is too large")
         if (account.type == AccountType.INVESTMENT && account.openingBalance < 0) {
             throw IntegrityException("Investment contributions cannot start below zero.")
@@ -167,6 +177,7 @@ class CategoryRepository @Inject constructor(
     suspend fun save(category: Category): Long = db.withTransaction {
         val name = category.name.trim()
         if (name.isEmpty()) throw IntegrityException("Category name is required")
+        if (name.length > MAX_REPOSITORY_NAME) throw IntegrityException("Category name is too long")
         category.parentId?.let { parentId ->
             if (parentId == category.id) throw IntegrityException("A category cannot be its own main group")
             val parent = dao.getById(parentId) ?: throw IntegrityException("Main group not found")
@@ -246,6 +257,10 @@ class TransactionRepository @Inject constructor(
 ) {
     private val dao = db.transactionDao()
     private val deletedTransactionUids = ConcurrentHashMap<Long, String>()
+
+    /** Bill state seen right after a bill transaction was deleted, so Undo can tell if the bill changed since. */
+    private data class DeletedBillState(val billVersion: Int, val revertedToDraft: Boolean)
+    private val deletedBillStates = ConcurrentHashMap<Long, DeletedBillState>()
     private val privateSpace get() = spaceProvider.current.value == Space.PRIVATE
 
     fun observeAll(): Flow<List<Transaction>> =
@@ -254,6 +269,11 @@ class TransactionRepository @Inject constructor(
 
     fun observePayees(): Flow<List<String>> =
         spaceProvider.current.flatMapLatest { dao.observePayeesInSpace(it == Space.PRIVATE) }
+
+    /** Shared transactions in [range], whatever space is selected (for the widget and launcher icon). */
+    fun observeSharedRange(range: DateRange): Flow<List<Transaction>> =
+        dao.observeBetweenInSpace(FloatingTime.toStored(range.start), FloatingTime.toStored(range.endExclusive), false)
+            .map { l -> l.map { it.toDomain() } }
 
     fun observeRange(range: DateRange): Flow<List<Transaction>> =
         spaceProvider.current.flatMapLatest {
@@ -302,9 +322,12 @@ class TransactionRepository @Inject constructor(
         privateOverride: Boolean? = null,
         memberUids: Set<String> = emptySet(),
     ): Long = db.withTransaction {
-        val normalized = normalize(tx)
+        val previous = if (tx.id == 0L) null else {
+            dao.getByIdInSpace(tx.id, privateSpace) ?: throw IntegrityException("Transaction no longer exists")
+        }
+        val normalized = normalize(tx, previous)
         val now = clock.millis()
-        if (normalized.id == 0L) {
+        if (previous == null) {
             val entity = normalized.copy(createdAt = now, updatedAt = now).toEntity()
                 .copy(isPrivate = privateOverride ?: privateSpace)
             var insertedId = 0L
@@ -325,15 +348,13 @@ class TransactionRepository @Inject constructor(
             )
             if (result == WriteResult.PENDING_APPROVAL) 0L else insertedId
         } else {
-            val existing = dao.getByIdInSpace(normalized.id, privateSpace)
-                ?: throw IntegrityException("Transaction no longer exists")
-            val entity = normalized.copy(createdAt = existing.createdAt, updatedAt = now).toEntity()
-                .copy(uid = existing.uid, isPrivate = privateOverride ?: existing.isPrivate)
+            val entity = normalized.copy(createdAt = previous.createdAt, updatedAt = now).toEntity()
+                .copy(uid = previous.uid, isPrivate = privateOverride ?: previous.isPrivate)
             writer.apply(
                 writer.change(
                     "transaction", entity.uid, entity.isPrivate, "EDIT", entity,
                     month = monthOf(entity),
-                    validate = { normalize(normalized) },
+                    validate = { normalize(normalized, previous) },
                 ) { dao.update(entity) },
             ).requireAccepted()
             expenseFamily.saveTransactionShares(
@@ -356,13 +377,39 @@ class TransactionRepository @Inject constructor(
      * Validates [tx] against the database (without saving) and returns it normalised (trimmed text,
      * irrelevant fields cleared). Throws [IntegrityException] with a user-presentable message.
      */
-    suspend fun check(tx: Transaction): Transaction = normalize(tx)
+    suspend fun check(
+        tx: Transaction,
+        keepAccountIds: Set<Long> = emptySet(),
+        keepCategoryId: Long? = null,
+    ): Transaction = normalize(tx, keepAccountIds, keepCategoryId)
 
-    private suspend fun normalize(tx: Transaction): Transaction {
+    private suspend fun normalize(
+        tx: Transaction,
+        previous: com.homebudget.app.data.db.TransactionEntity?,
+    ): Transaction = normalize(
+        tx,
+        keptAccounts = if (previous == null) emptySet() else setOfNotNull(previous.accountId, previous.toAccountId),
+        keptCategory = previous?.categoryId,
+    )
+
+    /**
+     * Archived accounts and categories that are no longer used cannot receive new entries.
+     * [keptAccounts] and [keptCategory] are what the edited entry already uses: they stay allowed
+     * so old entries remain editable. [restoring] skips the check for Undo of a deleted row.
+     */
+    private suspend fun normalize(
+        tx: Transaction,
+        keptAccounts: Set<Long> = emptySet(),
+        keptCategory: Long? = null,
+        restoring: Boolean = false,
+    ): Transaction {
         if (tx.amount <= 0) throw IntegrityException("Amount must be greater than zero")
         if (tx.amount > Money.MAX_AMOUNT) throw IntegrityException("Amount is too large")
         val sourceAccount = db.accountDao().getByIdInSpace(tx.accountId, privateSpace)
             ?: throw IntegrityException("Account not found")
+        if (sourceAccount.archived && !restoring && tx.accountId !in keptAccounts) {
+            throw IntegrityException("This account is archived")
+        }
         if (tx.type != TransactionType.TRANSFER && sourceAccount.type == AccountType.INVESTMENT) {
             throw IntegrityException("Use a transfer to add or withdraw investment money.")
         }
@@ -377,7 +424,11 @@ class TransactionRepository @Inject constructor(
             TransactionType.TRANSFER -> {
                 val to = tx.toAccountId ?: throw IntegrityException("Destination account is required")
                 if (to == tx.accountId) throw IntegrityException("Source and destination must be different")
-                db.accountDao().getByIdInSpace(to, privateSpace) ?: throw IntegrityException("Destination account not found")
+                val destination = db.accountDao().getByIdInSpace(to, privateSpace)
+                    ?: throw IntegrityException("Destination account not found")
+                if (destination.archived && !restoring && to !in keptAccounts) {
+                    throw IntegrityException("This account is archived")
+                }
                 tx.copy(categoryId = null, isRefund = false, note = tx.note.trim(), payee = tx.payee.trim())
             }
             TransactionType.INCOME, TransactionType.EXPENSE -> {
@@ -385,6 +436,11 @@ class TransactionRepository @Inject constructor(
                 val cat = db.categoryDao().getById(catId) ?: throw IntegrityException("Category not found")
                 val expected = if (tx.type == TransactionType.INCOME) CategoryKind.INCOME else CategoryKind.EXPENSE
                 if (cat.kind != expected) throw IntegrityException("Category does not match the transaction type")
+                // A group under a main group that is no longer used is hidden from pickers too.
+                val retired = !cat.active || cat.parentId?.let { db.categoryDao().getById(it)?.active == false } == true
+                if (retired && !restoring && catId != keptCategory) {
+                    throw IntegrityException("This category is no longer used")
+                }
                 tx.copy(
                     toAccountId = null,
                     isRefund = tx.type == TransactionType.EXPENSE && tx.isRefund,
@@ -398,38 +454,102 @@ class TransactionRepository @Inject constructor(
     private fun monthOf(entity: com.homebudget.app.data.db.TransactionEntity): Int =
         YearMonth.from(FloatingTime.fromStored(entity.occurredAt)).toStoredMonth()
 
-    /** Deletes and returns the removed transaction so the UI can offer Undo via [restore]. */
+    /**
+     * Deletes and returns the removed transaction so the UI can offer Undo via [restore]. When it was
+     * the last transaction of a posted bill, the bill goes back to draft so it is not shown as counted.
+     */
     suspend fun delete(id: Long): Transaction? = db.withTransaction {
         val existing = dao.getByIdInSpace(id, privateSpace) ?: return@withTransaction null
-        writer.apply(
+        val result = writer.apply(
             writer.change(
                 "transaction", existing.uid, existing.isPrivate, "DELETE", existing,
                 deleted = true,
                 month = monthOf(existing),
             ) { dao.delete(id) },
-        ).requireAccepted()
+        )
+        result.requireAccepted()
         deletedTransactionUids[id] = existing.uid
+        deletedBillStates.remove(id)
+        // A pending (not yet approved) delete leaves the row in place, so the bill keeps its state.
+        if (result == WriteResult.APPLIED) {
+            existing.billId?.let { billId ->
+                db.billDao().getByIdInSpace(billId, existing.isPrivate)?.let { bill ->
+                    val reverted = bill.status == BillStatus.POSTED &&
+                        dao.getForBillInSpace(billId, existing.isPrivate).isEmpty()
+                    if (reverted) writeBillStatus(bill, BillStatus.DRAFT)
+                    deletedBillStates[id] = DeletedBillState(billVersion(bill), revertedToDraft = reverted)
+                }
+            }
+        }
         existing.toDomain()
     }
 
-    /** Re-inserts a previously deleted transaction with its original id and timestamps. */
+    /**
+     * Re-inserts a previously deleted transaction with its original id and timestamps. A bill that
+     * went back to draft on delete is marked posted again; if the bill was posted or changed again
+     * in the meantime, Undo is refused so the bill is not counted twice.
+     */
     suspend fun restore(tx: Transaction, privateOverride: Boolean = privateSpace) {
         db.withTransaction {
-            normalize(tx)
+            normalize(tx, restoring = true)
             if (dao.getByIdInSpace(tx.id, privateSpace) == null) {
+                val billToRepost = tx.billId?.let { billId -> checkBillRestorable(tx, billId, privateOverride) }
                 val restored = tx.toEntity()
                 val entity = restored.copy(uid = deletedTransactionUids[tx.id] ?: restored.uid, isPrivate = privateOverride)
                 writer.apply(
                     writer.change(
                         "transaction", entity.uid, entity.isPrivate, "RESTORE", entity,
                         month = monthOf(entity),
-                        validate = { normalize(tx) },
+                        validate = { normalize(tx, restoring = true) },
                     ) { dao.insert(entity) },
                 ).requireAccepted()
+                billToRepost?.let { writeBillStatus(it, BillStatus.POSTED) }
                 deletedTransactionUids.remove(tx.id)
+                deletedBillStates.remove(tx.id)
             }
         }
     }
+
+    /**
+     * Returns the bill to mark posted again after restoring [tx], or null when the bill keeps its
+     * status. Throws when restoring would count the bill twice or no longer matches the bill.
+     */
+    private suspend fun checkBillRestorable(tx: Transaction, billId: Long, isPrivate: Boolean): BillEntity? {
+        val bill = db.billDao().getByIdInSpace(billId, isPrivate) ?: throw IntegrityException("Bill not found")
+        val remaining = dao.getForBillInSpace(billId, isPrivate)
+        val seen = deletedBillStates[tx.id]
+        val changedSince = seen != null && seen.billVersion != billVersion(bill)
+        return when (bill.status) {
+            BillStatus.POSTED -> {
+                // Posting again replaces every line, so a line for the same category means it is counted already.
+                val counted = tx.categoryId != null && remaining.any { it.categoryId == tx.categoryId }
+                if (changedSince || seen?.revertedToDraft == true || counted) {
+                    throw IntegrityException("This bill was posted again, so undo is no longer possible.")
+                }
+                null
+            }
+            BillStatus.DRAFT -> {
+                if (changedSince || remaining.isNotEmpty()) {
+                    throw IntegrityException("This bill was changed, so undo is no longer possible.")
+                }
+                bill
+            }
+        }
+    }
+
+    /** Changes only the bill status, recording a bill EDIT in history like the bill screen does. */
+    private suspend fun writeBillStatus(bill: BillEntity, status: BillStatus) {
+        val updated = bill.copy(status = status, updatedAt = clock.millis())
+        val month = YearMonth.from(FloatingTime.fromStored(updated.billDate)).toStoredMonth()
+        writer.apply(
+            writer.change("bill", updated.uid, updated.isPrivate, "EDIT", updated, month = month) {
+                db.billDao().update(updated)
+            },
+        ).requireAccepted()
+    }
+
+    private suspend fun billVersion(bill: BillEntity): Int =
+        db.entityVersionDao().latestApprovedForSpace("bill", bill.uid, bill.isPrivate)?.version ?: 0
 }
 
 /** Data maintenance operations that touch several tables. */

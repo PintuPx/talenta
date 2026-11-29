@@ -16,7 +16,10 @@ import java.time.YearMonth
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/** The current month's budget state, used by the launcher icon and the home-screen widget. */
+/**
+ * The current month's budget state, used by the launcher icon and the home-screen widget.
+ * Always built from shared data: the widget and icon are visible outside the app.
+ */
 data class WalletSnapshot(
     val budget: EffectiveBudget?,
     val spent: Long,
@@ -34,14 +37,14 @@ class WalletSnapshotLoader @Inject constructor(
     suspend fun load(): WalletSnapshot {
         val month = YearMonth.now(clock)
         val currency = settings.settings.first().currencyCode
-        val overall = budgets.observeForMonth(month).first().firstOrNull { it.categoryId == null }
-        val monthTxns = transactions.observeRange(DateRange.month(month)).first()
+        val overall = budgets.observeSharedForMonth(month).first().firstOrNull { it.categoryId == null }
+        val monthTxns = transactions.observeSharedRange(DateRange.month(month)).first()
         val suggestion = if (overall == null) {
             val history = DateRange(
                 month.minusMonths(BudgetSuggestion.MAX_MONTHS.toLong()).atDay(1).atStartOfDay(),
                 month.atDay(1).atStartOfDay(),
             )
-            BudgetSuggestion.suggestFor(transactions.observeRange(history).first(), month)
+            BudgetSuggestion.suggestFor(transactions.observeSharedRange(history).first(), month)
         } else {
             null
         }
