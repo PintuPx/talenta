@@ -177,7 +177,7 @@ data class PendingPastCategoryChange(
 class BillReviewViewModel @Inject constructor(
     private val savedStateHandle: SavedStateHandle,
     private val bills: BillRepository,
-    accounts: AccountRepository,
+    private val accounts: AccountRepository,
     private val categories: CategoryRepository,
     private val settings: SettingsRepository,
     val images: BillImageStore,
@@ -234,6 +234,7 @@ class BillReviewViewModel @Inject constructor(
         val learnedCategories = bills.learnedRules()
         val txCount = if (bill.status == BillStatus.POSTED) bills.transactionCount(billId) else 0
         val kept = bills.keptTargets(billId)
+        val startAccountId = bill.accountId ?: accounts.defaultAccountId().first()
         _state.update {
             it.copy(
                 loading = false,
@@ -244,7 +245,7 @@ class BillReviewViewModel @Inject constructor(
                 merchant = bill.merchant,
                 date = bill.billDate.toLocalDate(),
                 time = bill.billDate.toLocalTime(),
-                accountId = bill.accountId,
+                accountId = startAccountId,
                 totalText = bill.total?.let(Money::toEditableText) ?: "",
                 lines = items.map { item -> item.toLine() },
                 ocrText = bill.ocrText?.let(SensitiveInfo::mask),

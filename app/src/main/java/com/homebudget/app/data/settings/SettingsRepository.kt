@@ -11,6 +11,7 @@ import com.homebudget.app.domain.money.MoneyFormatter
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -38,7 +39,7 @@ data class AppSettings(
 @Singleton
 class SettingsRepository @Inject constructor(
     private val store: DataStore<Preferences>,
-) {
+) : DefaultAccountStore {
     private object Keys {
         val currency = stringPreferencesKey("currency_code")
         val theme = stringPreferencesKey("theme_mode")
@@ -49,6 +50,26 @@ class SettingsRepository @Inject constructor(
         val currentMemberId = stringPreferencesKey("current_member_id")
         val dismissedFamilyUpdateVersionCode = intPreferencesKey("dismissed_family_update_version_code")
         val askForDeviceLock = booleanPreferencesKey("ask_for_device_lock")
+        val defaultAccountShared = stringPreferencesKey("default_account_uid_shared")
+        val defaultAccountPrivate = stringPreferencesKey("default_account_uid_private")
+
+        fun defaultAccount(space: Space) = if (space == Space.PRIVATE) defaultAccountPrivate else defaultAccountShared
+    }
+
+    override fun uid(space: Space): Flow<String?> = store.data.map { it[Keys.defaultAccount(space)] }
+
+    override suspend fun setUid(space: Space, uid: String?) {
+        store.edit {
+            if (uid == null) it.remove(Keys.defaultAccount(space)) else it[Keys.defaultAccount(space)] = uid
+        }
+    }
+
+    /** Forgets the default account of both spaces (used by "Clear all data"). */
+    suspend fun clearDefaultAccounts() {
+        store.edit {
+            it.remove(Keys.defaultAccountShared)
+            it.remove(Keys.defaultAccountPrivate)
+        }
     }
 
     private val privateMode = MutableStateFlow(false)

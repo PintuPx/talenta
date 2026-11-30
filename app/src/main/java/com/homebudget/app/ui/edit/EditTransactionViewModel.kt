@@ -232,10 +232,7 @@ class EditTransactionViewModel @Inject constructor(
 
     private suspend fun load(accounts: AccountRepository) {
         val fmt = MoneyFormatter(settings.settings.first().currencyCode)
-        val accountList = accounts.observeAccounts().first()
-        val defaultAccount = accountList.firstOrNull {
-            !it.archived && it.type != AccountType.INVESTMENT
-        }?.id
+        val defaultAccount = accounts.defaultAccountId().first()
         if (route.recurringId > 0) {
             val rule = recurring.get(route.recurringId)
             if (rule == null) {

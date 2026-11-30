@@ -40,6 +40,8 @@ data class AccountsUiState(
     val active: List<AccountWithBalance> = emptyList(),
     val archived: List<AccountWithBalance> = emptyList(),
     val total: Long = 0,
+    /** The account chosen with "Set as default"; null while the first-active-account fallback applies. */
+    val defaultAccountId: Long? = null,
 )
 
 /**
@@ -71,7 +73,8 @@ class AccountsViewModel @Inject constructor(
         repository.observeBalances(),
         repository.observeLedgerBalances(),
         investments.observeLatestValues(),
-    ) { accounts, balances, ledgerBalances, values ->
+        repository.storedDefaultAccountId(),
+    ) { accounts, balances, ledgerBalances, values, defaultId ->
         val latestValues = values.associateBy { it.accountId }
         val rows = accounts.map { account ->
             AccountWithBalance(
@@ -86,6 +89,7 @@ class AccountsViewModel @Inject constructor(
             active = rows.filter { !it.account.archived },
             archived = rows.filter { it.account.archived },
             total = FinanceRules.totalBalance(accounts, balances),
+            defaultAccountId = defaultId,
         )
     }
         .catch { emit(AccountsUiState(loading = false, error = "Could not load accounts")) }
@@ -93,6 +97,28 @@ class AccountsViewModel @Inject constructor(
 
     private val _editor = MutableStateFlow<AccountEditorState?>(null)
     val editor: StateFlow<AccountEditorState?> = _editor.asStateFlow()
+
+    /** True while the "Choose a new default account" dialog is showing after the default was archived. */
+    private val _choosingNewDefault = MutableStateFlow(false)
+    val choosingNewDefault: StateFlow<Boolean> = _choosingNewDefault.asStateFlow()
+
+    fun setDefault(accountId: Long) {
+        viewModelScope.launch {
+            try {
+                repository.setDefaultAccount(accountId)
+                _choosingNewDefault.value = false
+                userMessages.show("Default account updated")
+            } catch (ex: IntegrityException) {
+                userMessages.show(ex.message ?: "Could not set the default account")
+            }
+        }
+    }
+
+    /** Skip: forget the archived default so the first active account is preselected again. */
+    fun skipNewDefault() {
+        _choosingNewDefault.value = false
+        viewModelScope.launch { repository.clearDefaultAccount() }
+    }
 
     fun startCreate() { _editor.value = AccountEditorState() }
 
@@ -139,11 +165,13 @@ class AccountsViewModel @Inject constructor(
             return
         }
         val opening = if (e.type == AccountType.CREDIT_CARD) -entered else entered
+        val archivingDefault = e.archived && !e.isNew && state.value.defaultAccountId == e.id
         viewModelScope.launch {
             try {
                 repository.save(Account(e.id, e.name, e.type, opening, e.includeInTotal, e.archived))
                 _editor.value = null
                 userMessages.show(if (e.isNew) "Account added" else "Account updated")
+                if (archivingDefault) _choosingNewDefault.value = true
             } catch (ex: IntegrityException) {
                 _editor.value = e.copy(nameError = ex.message)
             }

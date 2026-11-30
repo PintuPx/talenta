@@ -94,6 +94,9 @@ abstract class BindingsModule {
     abstract fun bindSpaceProvider(impl: SettingsSpaceProvider): SpaceProvider
 
     @Binds
+    abstract fun bindDefaultAccountStore(impl: com.homebudget.app.data.settings.SettingsRepository): com.homebudget.app.data.settings.DefaultAccountStore
+
+    @Binds
     abstract fun bindCurrencyProvider(impl: SettingsCurrencyProvider): CurrencyProvider
 
     /** Swap this binding to plug in a different backup destination (e.g. a cloud provider). */
