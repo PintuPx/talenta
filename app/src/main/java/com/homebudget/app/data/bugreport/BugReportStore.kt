@@ -59,12 +59,13 @@ class BugReportStore(private val dir: File, private val clock: Clock) {
             val now = clock.millis()
             val existing = if (draft.id.isEmpty()) null else read(fileFor(draft.id))
             if (existing == null) {
-                val current = readAll()
-                if (current.size >= BugReportFormatter.MAX_SAVED) {
+                val files = reportFiles()
+                if (files.size >= BugReportFormatter.MAX_SAVED) {
                     if (!removeOldestIfFull) throw IntegrityException("Too many saved bug reports")
-                    current.sortedBy { it.updatedAt }
-                        .take(current.size - BugReportFormatter.MAX_SAVED + 1)
-                        .forEach { fileFor(it.id).delete() }
+                    // Unreadable files count as the oldest; readable ones go by stored time.
+                    files.sortedBy { f -> read(f)?.updatedAt ?: Long.MIN_VALUE }
+                        .take(files.size - BugReportFormatter.MAX_SAVED + 1)
+                        .forEach { it.delete() }
                 }
             }
             val id = draft.id.ifEmpty { UUID.randomUUID().toString() }
@@ -91,8 +92,11 @@ class BugReportStore(private val dir: File, private val clock: Clock) {
 
     private suspend fun refresh() = lock.withLock { withContext(Dispatchers.IO) { all.value = readAll() } }
 
+    private fun reportFiles(): List<File> =
+        (dir.listFiles { f -> f.isFile && f.name.endsWith(EXT) } ?: emptyArray()).toList()
+
     private fun readAll(): List<BugReportDraft> =
-        (dir.listFiles { f -> f.isFile && f.name.endsWith(EXT) } ?: emptyArray())
+        reportFiles()
             .mapNotNull { read(it) }
             .sortedByDescending { it.updatedAt }
 
