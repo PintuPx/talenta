@@ -121,6 +121,7 @@ class SettingsViewModel @Inject constructor(
 
     fun clearAllData() = runBusy {
         maintenance.clearAllData()
+        settingsRepository.clearDefaultAccounts()
         messages.show("All data deleted")
     }
 

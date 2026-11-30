@@ -69,6 +69,7 @@ import com.homebudget.app.ui.theme.LocalFinanceColors
 fun AccountsScreen(onOpenAccount: (Long) -> Unit, vm: AccountsViewModel = hiltViewModel()) {
     val state by vm.state.collectAsStateWithLifecycle()
     val editor by vm.editor.collectAsStateWithLifecycle()
+    val choosingNewDefault by vm.choosingNewDefault.collectAsStateWithLifecycle()
     val fmt = LocalMoneyFormatter.current
     var valueTarget by remember { mutableStateOf<AccountWithBalance?>(null) }
 
@@ -116,6 +117,8 @@ fun AccountsScreen(onOpenAccount: (Long) -> Unit, vm: AccountsViewModel = hiltVi
                         onOpen = { onOpenAccount(row.account.id) },
                         onEdit = { vm.startEdit(row.account) },
                         onUpdateValue = { valueTarget = row },
+                        isDefault = row.account.id == state.defaultAccountId,
+                        onSetDefault = { vm.setDefault(row.account.id) },
                     )
                 }
                 if (state.archived.isNotEmpty()) {
@@ -141,6 +144,24 @@ fun AccountsScreen(onOpenAccount: (Long) -> Unit, vm: AccountsViewModel = hiltVi
     }
 
     editor?.let { e -> AccountEditorDialog(e, vm) }
+    if (choosingNewDefault) {
+        val options = state.active.filter { it.account.type != AccountType.INVESTMENT }
+        AlertDialog(
+            onDismissRequest = vm::skipNewDefault,
+            title = { Text("Choose a new default account") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text("The default account is preselected for new transactions and bills.")
+                    options.forEach { row ->
+                        TextButton(onClick = { vm.setDefault(row.account.id) }, modifier = Modifier.fillMaxWidth()) {
+                            Text(row.account.name)
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = vm::skipNewDefault) { Text("Skip") } },
+        )
+    }
     valueTarget?.let { target ->
         if (FeatureFlags.INVESTMENTS) {
             InvestmentValueDialog(
@@ -156,7 +177,14 @@ fun AccountsScreen(onOpenAccount: (Long) -> Unit, vm: AccountsViewModel = hiltVi
 }
 
 @Composable
-private fun AccountRow(row: AccountWithBalance, onOpen: () -> Unit, onEdit: () -> Unit, onUpdateValue: () -> Unit) {
+private fun AccountRow(
+    row: AccountWithBalance,
+    onOpen: () -> Unit,
+    onEdit: () -> Unit,
+    onUpdateValue: () -> Unit,
+    isDefault: Boolean = false,
+    onSetDefault: (() -> Unit)? = null,
+) {
     val fmt = LocalMoneyFormatter.current
     val fc = LocalFinanceColors.current
     val a = row.account
@@ -172,8 +200,15 @@ private fun AccountRow(row: AccountWithBalance, onOpen: () -> Unit, onEdit: () -
                     buildString {
                         append(a.type.label())
                         if (!a.includeInTotal) append(" · not in total")
+                        if (isDefault) append(" · Default")
                     },
                 )
+                if (onSetDefault != null && !isDefault && !a.archived && !investment) {
+                    TextButton(
+                        onClick = onSetDefault,
+                        modifier = Modifier.semantics { contentDescription = "Set ${a.name} as default account" },
+                    ) { Text("Set as default") }
+                }
                 if (FeatureFlags.INVESTMENTS && investment) {
                     Text("Contributions: ${fmt.format(row.contributionsBalance)}")
                     row.currentValueMinor?.let { value ->

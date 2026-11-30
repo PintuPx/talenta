@@ -11,6 +11,8 @@ import com.homebudget.app.data.db.FloatingTime
 import com.homebudget.app.data.db.toDomain
 import com.homebudget.app.data.db.toEntity
 import com.homebudget.app.data.db.toStoredMonth
+import com.homebudget.app.data.settings.DefaultAccountStore
+import com.homebudget.app.data.settings.InMemoryDefaultAccountStore
 import com.homebudget.app.data.settings.SharedSpaceProvider
 import com.homebudget.app.data.settings.Space
 import com.homebudget.app.data.settings.SpaceProvider
@@ -53,9 +55,43 @@ class AccountRepository @Inject constructor(
     private val clock: Clock,
     private val writer: VersionedWriter,
     private val spaceProvider: SpaceProvider = SharedSpaceProvider,
+    private val defaults: DefaultAccountStore = InMemoryDefaultAccountStore(),
 ) {
     private val dao = db.accountDao()
     private val privateSpace get() = spaceProvider.current.value == Space.PRIVATE
+
+    private fun usableAsDefault(e: AccountEntity) = !e.archived && e.type != AccountType.INVESTMENT
+
+    private fun observeStoredDefault(): Flow<Long?> =
+        spaceProvider.current.flatMapLatest { space ->
+            combine(dao.observeInSpace(space == Space.PRIVATE), defaults.uid(space)) { list, uid ->
+                uid?.let { u -> list.firstOrNull { it.uid == u && usableAsDefault(it) }?.id }
+            }
+        }
+
+    /** The account chosen with "Set as default", only while it is still active and in this space. */
+    fun storedDefaultAccountId(): Flow<Long?> = observeStoredDefault()
+
+    /**
+     * The account to preselect for new entries: the chosen default, else the first active
+     * non-investment account in list order, else null.
+     */
+    fun defaultAccountId(): Flow<Long?> =
+        combine(
+            observeStoredDefault(),
+            spaceProvider.current.flatMapLatest { dao.observeInSpace(it == Space.PRIVATE) },
+        ) { stored, list -> stored ?: list.firstOrNull { usableAsDefault(it) }?.id }
+
+    suspend fun setDefaultAccount(id: Long) {
+        val e = dao.getByIdInSpace(id, privateSpace) ?: throw IntegrityException("Account no longer exists")
+        if (e.archived) throw IntegrityException("An archived account cannot be the default")
+        if (e.type == AccountType.INVESTMENT) throw IntegrityException("An investment account cannot be the default")
+        defaults.setUid(spaceProvider.current.value, e.uid)
+    }
+
+    suspend fun clearDefaultAccount() {
+        defaults.setUid(spaceProvider.current.value, null)
+    }
 
     fun observeAccounts(): Flow<List<Account>> =
         spaceProvider.current.flatMapLatest { dao.observeInSpace(it == Space.PRIVATE) }
