@@ -126,7 +126,7 @@ class BillsViewModel @Inject constructor(
 
     fun showMessage(text: String) = messages.show(text)
 
-    private suspend fun defaultAccountId(): Long? = accounts.observeAccounts().first().firstOrNull { !it.archived }?.id
+    private suspend fun defaultAccountId(): Long? = accounts.defaultAccountId().first()
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
