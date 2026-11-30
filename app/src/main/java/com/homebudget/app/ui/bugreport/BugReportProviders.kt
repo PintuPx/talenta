@@ -15,6 +15,9 @@ import javax.inject.Inject
 /** The privacy-filtered text of the last crash, if there is one. */
 interface CrashReportProvider {
     fun pending(): String?
+
+    /** Deletes the saved crash text. */
+    fun clear()
 }
 
 /** Facts about the app and the phone. */
@@ -24,6 +27,7 @@ interface DeviceInfoProvider {
 
 class AndroidCrashReportProvider @Inject constructor(@ApplicationContext private val context: Context) : CrashReportProvider {
     override fun pending(): String? = CrashReporter.pending(context)
+    override fun clear() = CrashReporter.clear(context)
 }
 
 class AndroidDeviceInfoProvider @Inject constructor() : DeviceInfoProvider {

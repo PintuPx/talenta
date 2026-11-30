@@ -54,7 +54,7 @@ class BugReportEditViewModelTest {
 
     private fun vm(crash: String? = null, handle: SavedStateHandle = SavedStateHandle()) = BugReportEditViewModel(
         handle, store,
-        object : CrashReportProvider { override fun pending() = crash },
+        object : CrashReportProvider { override fun pending() = crash; override fun clear() {} },
         object : DeviceInfoProvider { override fun info() = info },
         messages,
     )

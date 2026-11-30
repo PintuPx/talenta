@@ -5,6 +5,8 @@ import androidx.lifecycle.viewModelScope
 import com.homebudget.app.data.backup.BackupRepository
 import com.homebudget.app.data.bugreport.BugReportStore
 import com.homebudget.app.data.repository.DataMaintenanceRepository
+import com.homebudget.app.data.repository.IntegrityException
+import com.homebudget.app.ui.bugreport.CrashReportProvider
 import com.homebudget.app.data.settings.AppSettings
 import com.homebudget.app.data.settings.SettingsRepository
 import com.homebudget.app.data.settings.ThemeMode
@@ -32,6 +34,7 @@ class SettingsViewModel @Inject constructor(
     private val maintenance: DataMaintenanceRepository,
     private val messages: UserMessages,
     private val bugReportStore: BugReportStore,
+    private val crashReports: CrashReportProvider,
 ) : ViewModel() {
 
     val settings: StateFlow<AppSettings?> =
@@ -122,9 +125,15 @@ class SettingsViewModel @Inject constructor(
     }
 
     fun clearAllData() = runBusy {
-        maintenance.clearAllData()
+        try {
+            maintenance.clearAllData()
+        } catch (e: IntegrityException) {
+            messages.show(e.message ?: "Could not delete the data")
+            return@runBusy
+        }
         settingsRepository.clearDefaultAccounts()
         bugReportStore.deleteAll()
+        crashReports.clear()
         messages.show("All data deleted")
     }
 
