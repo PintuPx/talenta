@@ -11,6 +11,9 @@
 - **Default account:** Accounts → **Set as default** picks the account that new income, expenses and scanned bills start with. Shared and private spaces each have their own default. If you archive the default, the app asks you to choose a new one.
 - **Rearrange categories:** Settings → Categories → **Rearrange**. Drag main groups, or the groups inside a main group, into the order you want; TalkBack users get **Move up** and **Move down**. The order is used everywhere categories are listed, including the category panel's Default tab.
 
+**New**
+- **Report a bug:** Settings → Privacy & about → **Report a bug**. Write what happened, the steps and what you expected, and save the report to edit later. **Preview** shows exactly what will be sent, and **Share** sends it as plain text through any app you pick. It includes only your text, the app version, the Android version and the phone model, plus the last crash report if you tick it. Reports stay in the app's private storage, and Clear all data deletes them.
+
 ## 0.2.1 (2026-11-30, build 5) · Must have
 **Fixed**
 - Editing a repeating transaction whose schedule isn't in the Repeat list (for example every 2 months, from a backup) keeps that schedule instead of changing it to every month.

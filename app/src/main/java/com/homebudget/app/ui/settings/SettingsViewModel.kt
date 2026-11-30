@@ -3,6 +3,7 @@ package com.homebudget.app.ui.settings
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.homebudget.app.data.backup.BackupRepository
+import com.homebudget.app.data.bugreport.BugReportStore
 import com.homebudget.app.data.repository.DataMaintenanceRepository
 import com.homebudget.app.data.settings.AppSettings
 import com.homebudget.app.data.settings.SettingsRepository
@@ -30,6 +31,7 @@ class SettingsViewModel @Inject constructor(
     private val backupRepository: BackupRepository,
     private val maintenance: DataMaintenanceRepository,
     private val messages: UserMessages,
+    private val bugReportStore: BugReportStore,
 ) : ViewModel() {
 
     val settings: StateFlow<AppSettings?> =
@@ -122,6 +124,7 @@ class SettingsViewModel @Inject constructor(
     fun clearAllData() = runBusy {
         maintenance.clearAllData()
         settingsRepository.clearDefaultAccounts()
+        bugReportStore.deleteAll()
         messages.show("All data deleted")
     }
 

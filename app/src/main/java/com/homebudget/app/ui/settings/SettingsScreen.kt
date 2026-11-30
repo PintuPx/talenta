@@ -20,11 +20,8 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Paid
 import androidx.compose.material.icons.filled.PrivacyTip
-import android.content.Intent
-import androidx.core.net.toUri
 import androidx.compose.material.icons.filled.BugReport
 import com.homebudget.app.crash.BugReport
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.material.icons.filled.CalendarToday
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.Savings
@@ -75,6 +72,7 @@ private enum class SettingsDialog { CURRENCY, THEME, EXPORT_WARNING, CLEAR, PRIV
 fun SettingsScreen(
     onManageCategories: () -> Unit,
     onOpenPrivacy: () -> Unit,
+    onOpenBugReports: () -> Unit = {},
     onOpenBudgets: () -> Unit = {},
     onOpenRecurring: () -> Unit = {},
     onOpenHistory: () -> Unit = {},
@@ -196,12 +194,7 @@ fun SettingsScreen(
                 leadingContent = { Icon(Icons.Filled.Info, contentDescription = null) },
                 supportingContent = { Text("${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})") },
             ) { Text("Version") }
-            val context = LocalContext.current
-            BugReport.issueUrl(BuildConfig.ISSUES_URL, "Bug in ${BuildConfig.VERSION_NAME}", BugReport.body(BuildConfig.VERSION_NAME, null))?.let { url ->
-                SettingRow(Icons.Filled.BugReport, "Report a bug", "Opens the project's GitHub issues page") {
-                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri())) }
-                }
-            }
+            SettingRow(Icons.Filled.BugReport, "Report a bug", "Write, save and share a bug report", onOpenBugReports)
 
             Section("Danger zone")
             SettingRow(Icons.Filled.DeleteForever, "Clear all data", "Delete every transaction, account, category and bill") {
