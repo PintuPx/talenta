@@ -9,6 +9,7 @@
 - **Repeat** now offers **Every 2 months**, for bills such as electricity and water.
 - **Category panel:** tapping Category opens a grid of category icons with **Recent** and **Default** tabs. A keyboard button switches to typing, which finds a main group or group by part of its name. When nothing matches, **Create "…"** opens the category editor with the name filled in. Also used for groups on bill review.
 - **Default account:** Accounts → **Set as default** picks the account that new income, expenses and scanned bills start with. Shared and private spaces each have their own default. If you archive the default, the app asks you to choose a new one.
+- **Rearrange categories:** Settings → Categories → **Rearrange**. Drag main groups, or the groups inside a main group, into the order you want; TalkBack users get **Move up** and **Move down**. The order is used everywhere categories are listed, including the category panel's Default tab.
 
 ## 0.2.1 (2026-11-30, build 5) · Must have
 **Fixed**

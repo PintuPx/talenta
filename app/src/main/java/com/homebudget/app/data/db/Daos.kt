@@ -126,6 +126,10 @@ interface CategoryDao {
     @Query("SELECT COUNT(*) FROM categories WHERE parent_id = :id")
     suspend fun countChildren(id: Long): Int
 
+    /** Active and inactive categories of one kind under one main group (null = the main groups). */
+    @Query("SELECT * FROM categories WHERE kind = :kind AND parent_id IS :parentId ORDER BY sort_order ASC, id ASC")
+    suspend fun getSiblings(kind: String, parentId: Long?): List<CategoryEntity>
+
     /** Groups first: deleting a main group that still has groups would violate the foreign key. */
     @Query("DELETE FROM categories WHERE parent_id IS NOT NULL")
     suspend fun deleteGroups()

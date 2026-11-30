@@ -1,5 +1,16 @@
 package com.homebudget.app.ui.categories
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DragHandle
+import androidx.compose.material3.ListItemDefaults
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import sh.calvin.reorderable.ReorderableItem
+import sh.calvin.reorderable.rememberReorderableLazyListState
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -89,6 +100,24 @@ data class CategoryEditor(
     val hasGroups: Boolean = false,
 )
 
+/** Rearrange mode: draft orders by list key (see [rearrangeKey]) and the main group whose groups are open. */
+data class RearrangeState(
+    val drafts: Map<String, List<Long>> = emptyMap(),
+    val openParent: Long? = null,
+)
+
+internal fun rearrangeKey(kind: CategoryKind, parentId: Long?) = "${kind.name}:${parentId ?: "main"}"
+
+/** Ids of the categories of [kind] under [parentId] (null = main groups), active and archived, in saved order. */
+internal fun originalOrder(all: List<Category>, kind: CategoryKind, parentId: Long?): List<Long> =
+    all.filter { it.kind == kind && it.parentId == parentId }.sortedWith(compareBy({ it.sortOrder }, { it.id })).map { it.id }
+
+/** Moves the item at [from] to [to]; out-of-range positions leave the list unchanged. */
+internal fun <T> List<T>.movedItem(from: Int, to: Int): List<T> {
+    if (from !in indices || to !in indices || from == to) return this
+    return toMutableList().also { it.add(to, it.removeAt(from)) }
+}
+
 @HiltViewModel
 class CategoriesViewModel @Inject constructor(
     private val savedStateHandle: SavedStateHandle,
@@ -100,6 +129,83 @@ class CategoriesViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     val editor = MutableStateFlow<CategoryEditor?>(null)
+
+    private val _rearrange = MutableStateFlow(restoreRearrange())
+
+    /** Null when not rearranging. The drafts survive rotation and process death through the saved state. */
+    val rearrange: StateFlow<RearrangeState?> = _rearrange
+
+    private fun restoreRearrange(): RearrangeState? {
+        if (savedStateHandle.get<Boolean>(REARRANGE_KEY) != true) return null
+        val keys = savedStateHandle.get<String>(REARRANGE_KEYS).orEmpty().split(';').filter { it.isNotEmpty() }
+        val drafts = keys.mapNotNull { k -> savedStateHandle.get<LongArray>(DRAFT_PREFIX + k)?.let { k to it.toList() } }.toMap()
+        val parent = savedStateHandle.get<Long>(REARRANGE_PARENT)?.takeIf { it > 0 }
+        return RearrangeState(drafts, parent)
+    }
+
+    private fun setRearrange(state: RearrangeState?) {
+        _rearrange.value?.drafts?.keys?.forEach { savedStateHandle.remove<LongArray>(DRAFT_PREFIX + it) }
+        _rearrange.value = state
+        savedStateHandle[REARRANGE_KEY] = state != null
+        savedStateHandle[REARRANGE_KEYS] = state?.drafts?.keys?.joinToString(";").orEmpty()
+        savedStateHandle[REARRANGE_PARENT] = state?.openParent ?: -1L
+        state?.drafts?.forEach { (k, v) -> savedStateHandle[DRAFT_PREFIX + k] = v.toLongArray() }
+    }
+
+    fun startRearrange() = setRearrange(RearrangeState())
+
+    fun cancelRearrange() = setRearrange(null)
+
+    fun openGroups(parentId: Long) {
+        val s = _rearrange.value ?: return
+        setRearrange(s.copy(openParent = parentId))
+    }
+
+    fun closeGroups() {
+        val s = _rearrange.value ?: return
+        setRearrange(s.copy(openParent = null))
+    }
+
+    private fun currentOrder(s: RearrangeState, kind: CategoryKind, parentId: Long?): List<Long> =
+        s.drafts[rearrangeKey(kind, parentId)] ?: originalOrder(categories.value.orEmpty(), kind, parentId)
+
+    /** Moves one row of the list for [kind] and [parentId] (null = main groups) in the draft. */
+    fun moveInDraft(kind: CategoryKind, parentId: Long?, from: Int, to: Int) {
+        val s = _rearrange.value ?: return
+        val moved = currentOrder(s, kind, parentId).movedItem(from, to)
+        setRearrange(s.copy(drafts = s.drafts + (rearrangeKey(kind, parentId) to moved)))
+    }
+
+    fun moveUp(kind: CategoryKind, parentId: Long?, id: Long) {
+        val i = currentOrder(_rearrange.value ?: return, kind, parentId).indexOf(id)
+        moveInDraft(kind, parentId, i, i - 1)
+    }
+
+    fun moveDown(kind: CategoryKind, parentId: Long?, id: Long) {
+        val i = currentOrder(_rearrange.value ?: return, kind, parentId).indexOf(id)
+        moveInDraft(kind, parentId, i, i + 1)
+    }
+
+    /** Saves every list whose draft differs from the saved order, then leaves rearrange mode. */
+    fun doneRearrange() {
+        val s = _rearrange.value ?: return
+        val all = categories.value ?: return
+        viewModelScope.launch {
+            try {
+                val changed = s.drafts.mapNotNull { (key, ids) ->
+                    val kind = CategoryKind.valueOf(key.substringBefore(':'))
+                    val parent = key.substringAfter(':').toLongOrNull()
+                    if (ids != originalOrder(all, kind, parent)) Triple(kind, parent, ids) else null
+                }
+                if (changed.isNotEmpty()) repository.reorderAll(changed)
+                messages.show("Order saved")
+            } catch (ex: IntegrityException) {
+                messages.show(ex.message ?: "The order could not be saved.")
+            } finally {
+                setRearrange(null)
+            }
+        }
+    }
 
     /** True while the editor was opened by the category panel's Create row (leaving the screen follows). */
     private var fromPanel = savedStateHandle.get<Boolean>(FROM_PANEL_KEY) ?: false
@@ -168,6 +274,10 @@ class CategoriesViewModel @Inject constructor(
         const val FROM_PANEL_KEY = "createFromPanel"
         const val PREFILLED_KEY = "createPrefilled"
         const val MAX_NAME = 40
+        const val REARRANGE_KEY = "rearrange"
+        const val REARRANGE_KEYS = "rearrangeKeys"
+        const val REARRANGE_PARENT = "rearrangeParent"
+        const val DRAFT_PREFIX = "rearrangeDraft:"
     }
 }
 
@@ -181,17 +291,43 @@ fun CategoriesScreen(
     LaunchedEffect(vm) { vm.created.collect { id -> if (id != null) onCreated(id) else onBack() } }
     val all by vm.categories.collectAsStateWithLifecycle()
     val editor by vm.editor.collectAsStateWithLifecycle()
+    val rearrange by vm.rearrange.collectAsStateWithLifecycle()
     var tab by remember { mutableStateOf(CategoryKind.EXPENSE) }
+    val openParent = rearrange?.openParent
+    val parentName = all?.firstOrNull { it.id == openParent }?.name
+
+    BackHandler(enabled = rearrange != null) {
+        if (openParent != null) vm.closeGroups() else vm.cancelRearrange()
+    }
 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Categories") },
-                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") } },
+                title = { Text(if (rearrange == null) "Categories" else if (parentName != null) "Rearrange $parentName" else "Rearrange") },
+                navigationIcon = {
+                    when {
+                        openParent != null -> IconButton(onClick = vm::closeGroups) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to main groups")
+                        }
+                        rearrange != null -> IconButton(onClick = vm::cancelRearrange) {
+                            Icon(Icons.Filled.Close, contentDescription = "Cancel rearranging")
+                        }
+                        else -> IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
+                    }
+                },
+                actions = {
+                    if (rearrange == null) {
+                        TextButton(onClick = vm::startRearrange, enabled = all != null) { Text("Rearrange") }
+                    } else {
+                        TextButton(onClick = vm::doneRearrange) { Text("Done") }
+                    }
+                },
             )
         },
         floatingActionButton = {
-            FloatingActionButton(onClick = { vm.create(tab) }) { Icon(Icons.Filled.Add, contentDescription = "Add category") }
+            if (rearrange == null) {
+                FloatingActionButton(onClick = { vm.create(tab) }) { Icon(Icons.Filled.Add, contentDescription = "Add category") }
+            }
         },
     ) { padding ->
         Column(Modifier.padding(padding)) {
@@ -205,8 +341,21 @@ fun CategoriesScreen(
                 }
             }
             val list = all
+            val rState = rearrange
             if (list == null) {
                 LoadingState()
+            } else if (rState != null) {
+                val parent = rState.openParent
+                val byId = list.associateBy { it.id }
+                val order = rState.drafts[rearrangeKey(tab, parent)] ?: originalOrder(list, tab, parent)
+                RearrangeList(
+                    items = order.mapNotNull { byId[it] },
+                    groupCounts = list.filter { it.parentId != null }.groupingBy { it.parentId!! }.eachCount(),
+                    onMove = { from, to -> vm.moveInDraft(tab, parent, from, to) },
+                    onMoveUp = { vm.moveUp(tab, parent, it) },
+                    onMoveDown = { vm.moveDown(tab, parent, it) },
+                    onOpenGroups = if (parent == null) ({ vm.openGroups(it) }) else null,
+                )
             } else {
                 val ofKind = list.filter { it.kind == tab }
                 val groups = ofKind.filter { it.parentId != null }.groupBy { it.parentId!! }
@@ -234,6 +383,53 @@ fun CategoriesScreen(
     }
 
     editor?.let { e -> CategoryEditorDialog(e, all.orEmpty(), vm) }
+}
+
+/**
+ * One reorderable list: the main groups, or the groups of one main group ([onOpenGroups] null).
+ * Drag the handle (or long-press the row), or use the Move up / Move down actions for TalkBack.
+ */
+@Composable
+internal fun RearrangeList(
+    items: List<Category>,
+    groupCounts: Map<Long, Int>,
+    onMove: (from: Int, to: Int) -> Unit,
+    onMoveUp: (Long) -> Unit,
+    onMoveDown: (Long) -> Unit,
+    onOpenGroups: ((Long) -> Unit)?,
+) {
+    val listState = rememberLazyListState()
+    val reorderState = rememberReorderableLazyListState(listState) { from, to -> onMove(from.index, to.index) }
+    LazyColumn(state = listState) {
+        itemsIndexed(items, key = { _, c -> c.id }) { index, c ->
+            ReorderableItem(reorderState, key = c.id) { dragging ->
+                val actions = buildList {
+                    if (index > 0) add(CustomAccessibilityAction("Move up") { onMoveUp(c.id); true })
+                    if (index < items.lastIndex) add(CustomAccessibilityAction("Move down") { onMoveDown(c.id); true })
+                }
+                ListItem(
+                    modifier = Modifier
+                        .longPressDraggableHandle()
+                        .semantics { customActions = actions },
+                    colors = ListItemDefaults.colors(
+                        containerColor = if (dragging) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.surface,
+                    ),
+                    leadingContent = { CategoryBadge(CategoryIcons.of(c.iconKey), Color(c.colorArgb), null, size = 40) },
+                    trailingContent = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            val groups = groupCounts[c.id] ?: 0
+                            if (onOpenGroups != null && groups > 0) {
+                                TextButton(onClick = { onOpenGroups(c.id) }) { Text("Groups ($groups)") }
+                            }
+                            IconButton(onClick = {}, modifier = Modifier.draggableHandle()) {
+                                Icon(Icons.Filled.DragHandle, contentDescription = "Drag to move ${c.name}")
+                            }
+                        }
+                    },
+                ) { Text(if (c.active) c.name else "${c.name} (archived)") }
+            }
+        }
+    }
 }
 
 @Composable

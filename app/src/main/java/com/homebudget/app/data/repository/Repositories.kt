@@ -271,6 +271,35 @@ class CategoryRepository @Inject constructor(
         writer.apply(writer.change("category", updated.uid, false, "EDIT", updated) { dao.update(updated) })
             .requireAccepted()
     }
+
+    /**
+     * Saves a new order for the categories of one kind under one main group ([parentId] null = the main
+     * groups). [orderedIds] must be exactly the current siblings, active and inactive. Only rows whose
+     * sort order changes are written.
+     */
+    /** Saves several [reorder] lists in one transaction: either all of them are saved or none. */
+    suspend fun reorderAll(lists: List<Triple<CategoryKind, Long?, List<Long>>>) {
+        db.withTransaction { lists.forEach { (kind, parentId, ids) -> reorder(kind, parentId, ids) } }
+    }
+
+    suspend fun reorder(kind: CategoryKind, parentId: Long?, orderedIds: List<Long>) {
+        db.withTransaction {
+            val siblings = dao.getSiblings(kind.name, parentId)
+            if (orderedIds.size != siblings.size || orderedIds.toSet() != siblings.map { it.id }.toSet()) {
+                throw IntegrityException("The category list changed. Open Rearrange again.")
+            }
+            val byId = siblings.associateBy { it.id }
+            val now = clock.millis()
+            orderedIds.forEachIndexed { index, id ->
+                val existing = byId.getValue(id)
+                if (existing.sortOrder != index) {
+                    val updated = existing.copy(sortOrder = index, updatedAt = now)
+                    writer.apply(writer.change("category", updated.uid, false, "EDIT", updated) { dao.update(updated) })
+                        .requireAccepted()
+                }
+            }
+        }
+    }
 }
 
 /** Filter for the transaction list. Null fields mean "any". */

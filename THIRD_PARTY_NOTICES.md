@@ -23,6 +23,7 @@ Talenta uses the libraries below. Every library in `gradle/libs.versions.toml` m
 | `androidx.hilt:hilt-lifecycle-viewmodel-compose` | Apache-2.0 | AndroidX |
 | `androidx.room:room-runtime` | Apache-2.0 | Database |
 | `androidx.room:room-ktx` | Apache-2.0 | Database |
+| `sh.calvin.reorderable:reorderable` | Apache-2.0 | Drag to rearrange categories (Calvin Liang, github.com/Calvin-LL/Reorderable); added in 0.3.0, no permissions |
 | `org.jetbrains.kotlinx:kotlinx-serialization-json` | Apache-2.0 | Backup files |
 | `org.jetbrains.kotlinx:kotlinx-coroutines-android` | Apache-2.0 | |
 | `androidx.biometric:biometric` | Apache-2.0 | AndroidX. Fingerprint / phone PIN prompt for Private mode. |
