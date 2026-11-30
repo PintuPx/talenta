@@ -1,6 +1,6 @@
 # Talenta user guide
 
-Applies to version 0.2.1.
+Applies to version 0.3.0.
 
 Talenta works offline and keeps your records on your phone. It starts in Individual mode. Family sharing and syncing between phones are not part of this release. Money is entered in the currency chosen in Settings.
 
@@ -26,7 +26,15 @@ Home shows your total balance, this month's income and spending, spending by cat
 
 ## Add or edit a transaction
 
-Choose a type, enter the amount, account and category, then save. Turn on **This is a refund** for money returned for a purchase. Payee suggestions appear as you type. You can add a note, pick a date and time, and set it to repeat (see Repeating transactions). Open a saved transaction to edit, duplicate or delete it. After a delete, **Undo** is offered.
+Choose a type, enter the amount, account and category, then save. New entries start with your default account (see Accounts). Turn on **This is a refund** for money returned for a purchase. Payee suggestions appear as you type. You can add a note, pick a date and time, and set it to repeat (see Repeating transactions).
+
+**Sums in amount fields.** Type a sum such as `150+50*2` in an amount and the app works it out (here = 250). Use + − × ÷ and brackets. While an amount field has focus, a row of keys above the keyboard gives the signs your keyboard may not show. The result replaces the sum when you leave the field or save. Sums also work for account opening balances, budget limits and amounts on bill review. If the sum is unfinished or can't be worked out, a warning appears under the field and saving is blocked until you fix it.
+
+**Category panel.** Tap **Category** to open a panel of category icons.
+- The **Recent** tab lists the categories you used last; the **Default** tab uses the order set in Settings → Categories.
+- Tap the keyboard button (**Type to search**) to type. The list finds a main group or group by part of its name. Tap the grid button (**Show category grid**) to go back to icons.
+- If nothing matches, tap **Create "…"** to open the category editor with your text filled in.
+- Bill review uses the same panel for each line's group. Open a saved transaction to edit, duplicate or delete it. After a delete, **Undo** is offered.
 
 **For (optional)** lets you assign an entry to expense members or a tag (see Expense members and tags). **History** in the top bar of an edit screen lists the earlier versions of that entry.
 
@@ -46,6 +54,8 @@ Search by note, payee or category. Filter by date, type, account or category, an
 
 See each account's balance, add an account with **Add account**, or edit one with its pencil button. In the edit form, **Archived (hidden from pickers)** hides an account you no longer use; its history is kept and it is listed under **Archived**. **Delete account** works only for accounts with no records. A payment to a credit card is a transfer, not a second expense.
 
+**Default account.** Tap **Set as default** on an account to make it the one new income, expenses and scanned bills start with; you can still change it on each entry. The default is marked "Default" in the list. Shared and private spaces each have their own default. If you archive the default account, the app asks **Choose a new default account**; pick one or tap **Skip**.
+
 Investment accounts: money you add is recorded by transfer and is not spending. The account shows contributions, and **Update current value** lets you enter its current value, so the account shows a gain or loss.
 
 <p>
@@ -54,7 +64,7 @@ Investment accounts: money you add is recorded by transfer and is not spending. 
 
 ## Bills
 
-Tap **Scan bill** on Home, then choose **Take a photo**, **Choose a photo** or **Enter manually**. Text is read on the phone; the photo is not uploaded. On the review screen, check the shop, date, total and item lines. Correct descriptions and amounts, choose groups, and exclude or add lines. Tap **Approve & add** when ready. The bill becomes expenses by group.
+Tap **Scan bill** on Home (new bills start with your default account), then choose **Take a photo**, **Choose a photo** or **Enter manually**. Text is read on the phone; the photo is not uploaded. On the review screen, check the shop, date, total and item lines. Correct descriptions and amounts, choose groups, and exclude or add lines. Tap **Approve & add** when ready. The bill becomes expenses by group.
 
 - **Bill text** opens the recognised lines. Pick a line to fill the shop name, or the selected item's name or amount. These are suggestions for you to check.
 - If the photo seems to show a card number, PIN, OTP, CVV or card expiry, a warning suggests retaking it without that. It is a best-effort check and may miss things.
@@ -94,7 +104,7 @@ The download button at the top exports transactions as CSV, for this period or *
 
 ## Repeating transactions
 
-Settings, Planning, **Repeating transactions**. Add rent, salary, subscriptions or EMIs once. Due ones are added when you open the app, and **Bills due** lists items that need you to record a payment. Amounts are fixed. Paused items are not added, and missed dates are skipped when resumed. Deleting a rule keeps transactions it already added.
+Settings, Planning, **Repeating transactions**. Add rent, salary, subscriptions or EMIs once. In **Repeat**, choose how often, including **Every 2 months** for bills such as electricity and water. Due ones are added when you open the app, and **Bills due** lists items that need you to record a payment. Amounts are fixed. Paused items are not added, and missed dates are skipped when resumed. Deleting a rule keeps transactions it already added.
 
 <p>
 <img src="images/repeating.png" alt="Repeating transactions list showing monthly rent" width="280">
@@ -133,8 +143,19 @@ The launcher icon and the home-screen widget show a wallet that reflects how muc
 | General | **Currency**, **Theme**, **Categories**, **Private mode**, **Ask for device lock**, **Expense members and tags** |
 | Planning | **Budgets**, **Repeating transactions**, **Month close** |
 | Backup & restore | **Export backup**, **Restore from backup** |
-| Privacy & about | **Privacy**, **History**, **Version**, **Report a bug** (opens the project's GitHub issues page in your browser) |
+| Privacy & about | **Privacy**, **History**, **Version**, **Report a bug** |
 | Danger zone | **Clear all data** |
+
+**Rearrange categories.** Settings → **Categories** → **Rearrange**. Drag a main group, or a group inside a main group, into the order you want, then tap **Done**. With TalkBack, use **Move up** and **Move down**. The order is used wherever categories are listed, including the **Default** tab of the category panel.
+
+**Report a bug.** Settings → Privacy & about → **Report a bug**.
+1. The list shows your saved reports. Tap **New report** (the + button), or tap a saved report to edit it. **Open GitHub issues** opens the project's issues page in your browser.
+2. Fill in **What happened**, **Steps to reproduce** and **What you expected**. Don't include amounts, account numbers or personal details.
+3. Tap **Save** to keep it on the phone and finish later. You can keep up to 50 reports; saving one more asks before removing the oldest.
+4. If a crash report exists, tick **Attach the last crash report** to include it.
+5. Tap **Preview what will be shared** to see exactly the text that **Share** sends.
+6. Tap **Share** and pick any app. It is sent as plain text: your words, the app version, the Android version and the phone model, plus the crash report if ticked. The app itself sends nothing.
+7. **Delete** removes a saved report. **Clear all data** also deletes all saved bug reports.
 
 **Backups are plain JSON and are not encrypted.** Anyone who can open the file can read your records. Store it privately. Bill photos are not included. **Restore from backup** replaces all current data on the phone. **Clear all data** cannot be undone.
 

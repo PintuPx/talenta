@@ -1,8 +1,9 @@
 # Changelog
 
-## 0.3.0 (unreleased)
+## 0.3.0 (2026-11-30, build 6)
 **Fixed**
 - **Scan bill** can no longer add expenses to an archived account or a group that is no longer used. A bill that was already added keeps its account and groups, so it can still be edited.
+- Improved Private mode handling.
 
 **Improved**
 - **Sums in amount fields:** type `150+50*2` in an amount and the app works it out (= ₹250), with + − × ÷ and brackets. A key row above the keyboard has the signs your keyboard may not show. Works for income, expense and transfer amounts, account opening balances, budget limits and bill review amounts.

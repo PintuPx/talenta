@@ -2,7 +2,7 @@
 
 **A free, private household budget app for Android.** Track income, expenses and account balances, scan shop bills into grouped expenses, set budgets and see clear reports. It works **fully offline**: no ads, no account, no internet access. Your records stay on your phone.
 
-**[⬇ Download the latest APK](https://github.com/PintuPx/talenta/releases/latest)** · **[📖 User guide](docs/USER_GUIDE.md)** · Android 8.0 or newer · Current version 0.2.1 (pre-release, not on Google Play yet)
+**[⬇ Download the latest APK](https://github.com/PintuPx/talenta/releases/latest)** · **[📖 User guide](docs/USER_GUIDE.md)** · Android 8.0 or newer · Current version 0.3.0 (pre-release, not on Google Play yet)
 
 <p>
 <img src="docs/images/home.png" alt="Home screen with balance and budget" width="200">
@@ -20,6 +20,8 @@
 - **Categories with groups** (for example Groceries › Vegetables). Payee suggestions as you type.
 - **Search, filter and sort** your transactions by text, type, account, category or date.
 - **Family members and tags:** mark who an expense was for and split it equally. This is local to your phone.
+- **Sums in amount fields** (`150+50*2`), a **category panel** with Recent and Default tabs and search, a **default account**, and **rearranging categories**.
+- **Report a bug** in the app: write, save, preview and share it as plain text.
 
 ### Scan shop bills
 - Take a photo or pick one, and Talenta **reads the bill on your phone**: shop, date, total and item lines.
@@ -38,7 +40,7 @@
 - **Smart budget suggestion** based on your recent spending.
 - **Reports** by month or year: income, expenses, savings rate, trend chart and category drill-down.
 - **Item price history** from your bills, for example how the price of sugar changed.
-- **Repeating transactions:** daily, weekly, monthly, yearly and more.
+- **Repeating transactions:** daily, weekly, monthly, every 2 months, yearly and more.
 - **Month close:** lock a finished month so it can't change by accident.
 - **History:** see every earlier version of an entry.
 - **Wallet widget and app icon** that empty as you use your monthly budget.
@@ -72,7 +74,7 @@
 
 To update, install the new APK over the old one; don't uninstall first, because that deletes your data. Export a backup before updating.
 
-Version 0.2.1 has passed unit tests, emulator tests, an upgrade test from 0.2.0 and a check on the owner's phone.
+The 0.3.0 features were checked by the owner on a real phone (2026-11-30).
 
 ## Release plan
 
@@ -81,8 +83,8 @@ A plan, not a promise; details and priorities are in [docs/FEATURES.md → Relea
 | Release | Focus |
 |---|---|
 | **0.2.0** | Investments, family members and tags, Private mode, change history, month close |
-| **0.2.1** (current) | Fixes: Scan bill reads two-line GST bills, "For" people field, Android 9-10 Private mode, History dates, posted bills after deleting entries |
-| **0.3.0** | Faster entry: sums in amount fields, a category panel with icons and typing (Recent and Default order), rearrange categories, default account, repeat every 2 months, in-app bug report you can share by email or WhatsApp |
+| **0.2.1** | Fixes: Scan bill reads two-line GST bills, "For" people field, Android 9-10 Private mode, History dates, posted bills after deleting entries |
+| **0.3.0** (current) | Faster entry: sums in amount fields, a category panel with icons and typing (Recent and Default order), rearrange categories, default account, repeat every 2 months, in-app bug report you can share by email or WhatsApp |
 | **0.4.0** | Insights and shops: expected spending and income for the month, expected savings, transactions grouped by shop, a calculator, emoji category icons, move an entry between private and shared, a mode badge with the app version |
 | **0.5.0** | Family sharing between phones over local Wi-Fi, roles and approvals |
 | **0.6.0** | Optional encrypted Google Drive sync, inventory requests and buying list, "likely to buy tomorrow" suggestions |
