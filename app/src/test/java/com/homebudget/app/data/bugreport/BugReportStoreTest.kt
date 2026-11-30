@@ -117,6 +117,26 @@ class BugReportStoreTest {
     }
 
     @Test
+    fun damagedFilesCountTowardTheLimitAndGoFirst() {
+        repeat(BugReportFormatter.MAX_SAVED - 2) { save("$it") }
+        val bad1 = File(dir, "broken-1.json").apply { writeText("{ not json") }
+        val bad2 = File(dir, "broken-2.json").apply { writeText("{ not json") }
+        try {
+            save("extra")
+            fail("expected IntegrityException")
+        } catch (e: IntegrityException) {
+            // expected
+        }
+        assertTrue(bad1.exists() && bad2.exists())
+
+        val newest = save("newest", removeOldest = true)
+
+        assertTrue(bad1.exists() != bad2.exists())
+        assertEquals(BugReportFormatter.MAX_SAVED, dir.listFiles()!!.size)
+        runBlocking { assertEquals(newest.id, store.observeAll().first().first().id) }
+    }
+
+    @Test
     fun damagedFileIsSkippedAndLeftAlone() = runBlocking {
         val good = save("good")
         val bad = File(dir, "broken.json").apply { writeText("{ not json") }
