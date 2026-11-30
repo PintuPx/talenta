@@ -104,6 +104,10 @@ class CategoriesRearrangeViewModelTest {
             repos.categories().save(Category(0, "Fake B", expense, "misc", 0xFF336699, parentId = main))
         }
         val groups = runBlocking { db.categoryDao().getSiblings("EXPENSE", main).map { it.id } }
+        // Wait until the screen's list holds the new groups, so the drafts start from the current order.
+        runBlocking {
+            withTimeout(10_000) { v.categories.first { list -> list.orEmpty().count { it.parentId == main } == groups.size } }
+        }
         v.startRearrange()
         v.moveDown(expense, null, before[0])
         // Open the groups list and move a row away and back: that list ends up unchanged.
