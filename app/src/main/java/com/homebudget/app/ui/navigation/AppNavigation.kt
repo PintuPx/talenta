@@ -61,6 +61,8 @@ import com.homebudget.app.ui.family.FamilyUpdateBanner
 import com.homebudget.app.ui.history.AdminHistoryScreen
 import com.homebudget.app.ui.history.EntryHistoryScreen
 import com.homebudget.app.ui.monthclose.MonthCloseScreen
+import com.homebudget.app.ui.bugreport.BugReportEditScreen
+import com.homebudget.app.ui.bugreport.BugReportListScreen
 import com.homebudget.app.ui.settings.PrivacyScreen
 import com.homebudget.app.ui.settings.SettingsScreen
 import com.homebudget.app.ui.transactions.TransactionListScreen
@@ -79,6 +81,8 @@ import kotlin.reflect.KClass
 /** Saved-state key the Categories screen uses to hand a just-created category id back to the previous screen. */
 const val CREATED_CATEGORY_KEY = "createdCategoryId"
 @Serializable object PrivacyRoute
+@Serializable object BugReportsRoute
+@Serializable data class BugReportEditRoute(val id: String = "")
 @Serializable object ReportsRoute
 @Serializable object BudgetsRoute
 @Serializable object RecurringRoute
@@ -221,6 +225,7 @@ fun AppRoot(
                 SettingsScreen(
                     onManageCategories = { nav.navigate(CategoriesRoute()) },
                     onOpenPrivacy = { nav.navigate(PrivacyRoute) },
+                    onOpenBugReports = { nav.navigate(BugReportsRoute) },
                     onOpenBudgets = { nav.navigate(BudgetsRoute) },
                     onOpenRecurring = { nav.navigate(RecurringRoute) },
                     onOpenHistory = { nav.navigate(AdminHistoryRoute) },
@@ -284,6 +289,14 @@ fun AppRoot(
                 )
             }
             composable<PrivacyRoute> { PrivacyScreen(onBack = { nav.popBackStack() }) }
+            composable<BugReportsRoute> {
+                BugReportListScreen(
+                    onBack = { nav.popBackStack() },
+                    onOpen = { id -> nav.navigate(BugReportEditRoute(id)) },
+                    onNew = { nav.navigate(BugReportEditRoute()) },
+                )
+            }
+            composable<BugReportEditRoute> { BugReportEditScreen(onBack = { nav.popBackStack() }) }
             composable<EditTransactionRoute> { entry ->
                 val createdId by entry.savedStateHandle.getStateFlow<Long?>(CREATED_CATEGORY_KEY, null).collectAsStateWithLifecycle()
                 EditTransactionScreen(

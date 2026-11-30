@@ -33,6 +33,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
+import com.homebudget.app.data.bugreport.BugReportStore
 import java.io.File
 import java.time.Clock
 import java.time.Instant
@@ -64,6 +65,7 @@ class SettingsViewModelDeviceLockTest {
     private lateinit var db: AppDatabase
     private lateinit var settings: SettingsRepository
     private lateinit var viewModel: SettingsViewModel
+    private lateinit var bugReports: BugReportStore
 
     @Before
     fun setUp() {
@@ -76,11 +78,12 @@ class SettingsViewModelDeviceLockTest {
         val images = BillImageStore(context)
         val repos = TestRepositories(db, clock)
         settings = SettingsRepository(PreferenceDataStoreFactory.create(scope = dsScope) { File(tmp.root, "s.preferences_pb") })
+        bugReports = BugReportStore(File(tmp.root, "bug_reports"), clock)
         val messages = UserMessages()
         collectScope.launch(start = CoroutineStart.UNDISPATCHED) {
             messages.messages.collect { received.add(it.text) }
         }
-        viewModel = SettingsViewModel(settings, repos.backup(storage, settings, images), repos.maintenance(images), messages)
+        viewModel = SettingsViewModel(settings, repos.backup(storage, settings, images), repos.maintenance(images), messages, bugReports)
     }
 
     @After
@@ -100,6 +103,16 @@ class SettingsViewModelDeviceLockTest {
     private fun lockSetting() = runBlocking { settings.settings.first().askForDeviceLock }
 
     private fun turnLock(enabled: Boolean) = runBlocking<Unit> { viewModel.setAskForDeviceLock(enabled).join() }
+
+    @Test
+    fun clearAllDataAlsoDeletesSavedBugReports() {
+        runBlocking { bugReports.save(com.homebudget.app.domain.bugreport.BugReportDraft(whatHappened = "made up")) }
+
+        viewModel.clearAllData()
+
+        awaitMessages(1)
+        assertEquals(0, runBlocking { bugReports.count() })
+    }
 
     @Test
     fun lockIsOnByDefault() {
