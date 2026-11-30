@@ -143,6 +143,12 @@ interface TransactionDao {
     fun observeInSpace(privateSpace: Boolean): Flow<List<TransactionEntity>>
 
     @Query(
+        "SELECT category_id AS categoryId, MAX(occurred_at) AS lastUsed, COUNT(*) AS uses FROM transactions " +
+            "WHERE is_private = :isPrivate AND category_id IS NOT NULL GROUP BY category_id",
+    )
+    fun observeCategoryUsage(isPrivate: Boolean): Flow<List<CategoryUsageRow>>
+
+    @Query(
         """
         SELECT (
             SELECT TRIM(t2.payee)
@@ -419,6 +425,8 @@ interface BillDao {
     )
     fun observePurchasedLinesInSpace(privateSpace: Boolean): Flow<List<PurchasedLineRow>>
 }
+
+data class CategoryUsageRow(val categoryId: Long, val lastUsed: Long, val uses: Int)
 
 data class PurchasedLineRow(
     val description: String,
