@@ -14,6 +14,7 @@ import com.homebudget.app.data.db.toStoredMonth
 import com.homebudget.app.data.settings.SharedSpaceProvider
 import com.homebudget.app.data.settings.Space
 import com.homebudget.app.data.settings.SpaceProvider
+import com.homebudget.app.domain.category.CategoryUsage
 import com.homebudget.app.domain.finance.DateRange
 import com.homebudget.app.domain.finance.FinanceRules
 import com.homebudget.app.domain.family.ExpenseFamilyRepository
@@ -165,10 +166,16 @@ class CategoryRepository @Inject constructor(
     private val db: AppDatabase,
     private val clock: Clock,
     private val writer: VersionedWriter,
+    private val spaceProvider: SpaceProvider = SharedSpaceProvider,
 ) {
     private val dao = db.categoryDao()
 
     fun observeCategories(): Flow<List<Category>> = dao.observeAll().map { list -> list.map { it.toDomain() } }
+
+    /** Last-used time and use count per category, for the current space only. */
+    fun observeUsage(): Flow<Map<Long, CategoryUsage>> =
+        spaceProvider.current.flatMapLatest { db.transactionDao().observeCategoryUsage(it == Space.PRIVATE) }
+            .map { rows -> rows.associate { it.categoryId to CategoryUsage(it.lastUsed, it.uses) } }
 
     /**
      * Inserts or updates a category. A group ([Category.parentId] set) must belong to an existing

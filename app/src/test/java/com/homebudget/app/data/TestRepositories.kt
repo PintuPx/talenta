@@ -32,7 +32,8 @@ class TestRepositories(val db: AppDatabase, val clock: Clock) {
     val monthLocks = RoomMonthLockRepository(db, clock, writer)
 
     fun accounts() = AccountRepository(db, clock, writer)
-    fun categories() = CategoryRepository(db, clock, writer)
+    fun categories(space: com.homebudget.app.data.settings.SpaceProvider = SharedSpaceProvider) =
+        CategoryRepository(db, clock, writer, space)
     fun transactions() = TransactionRepository(db, clock, writer, expenseFamily)
     fun maintenance(images: BillImageStore) = DataMaintenanceRepository(db, clock, images, writer)
     fun backup(storage: com.homebudget.app.domain.backup.BackupStorage, settings: SettingsRepository, images: BillImageStore) =
