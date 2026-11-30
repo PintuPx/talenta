@@ -108,7 +108,7 @@ class BugReportEditComposeTest {
         val vm = BugReportEditViewModel(
             SavedStateHandle(),
             BugReportStore(File(tmp.root, "bug_reports"), clock),
-            object : CrashReportProvider { override fun pending() = "crash text" },
+            object : CrashReportProvider { override fun pending() = "crash text"; override fun clear() {} },
             object : DeviceInfoProvider { override fun info() = info },
             UserMessages(),
         )

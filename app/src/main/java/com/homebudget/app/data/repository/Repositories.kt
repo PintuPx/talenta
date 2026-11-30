@@ -637,6 +637,7 @@ class DataMaintenanceRepository @Inject constructor(
      * groups) and Cash account. The database part is atomic.
      */
     suspend fun clearAllData() {
+        writer.requireAdmin()
         writer.applySystem {
             db.withTransaction {
                 deleteAllRows(db)

@@ -62,10 +62,16 @@ class SettingsViewModelDeviceLockTest {
     private val storage = MemoryStorage()
     private val received = Collections.synchronizedList(mutableListOf<String>())
 
+    private val messages = UserMessages()
     private lateinit var db: AppDatabase
     private lateinit var settings: SettingsRepository
     private lateinit var viewModel: SettingsViewModel
     private lateinit var bugReports: BugReportStore
+    private var crashCleared = 0
+    private val crashProvider = object : com.homebudget.app.ui.bugreport.CrashReportProvider {
+        override fun pending(): String? = null
+        override fun clear() { crashCleared++ }
+    }
 
     @Before
     fun setUp() {
@@ -79,11 +85,10 @@ class SettingsViewModelDeviceLockTest {
         val repos = TestRepositories(db, clock)
         settings = SettingsRepository(PreferenceDataStoreFactory.create(scope = dsScope) { File(tmp.root, "s.preferences_pb") })
         bugReports = BugReportStore(File(tmp.root, "bug_reports"), clock)
-        val messages = UserMessages()
         collectScope.launch(start = CoroutineStart.UNDISPATCHED) {
             messages.messages.collect { received.add(it.text) }
         }
-        viewModel = SettingsViewModel(settings, repos.backup(storage, settings, images), repos.maintenance(images), messages, bugReports)
+        viewModel = SettingsViewModel(settings, repos.backup(storage, settings, images), repos.maintenance(images), messages, bugReports, crashProvider)
     }
 
     @After
@@ -112,6 +117,43 @@ class SettingsViewModelDeviceLockTest {
 
         awaitMessages(1)
         assertEquals(0, runBlocking { bugReports.count() })
+    }
+
+    @Test
+    fun clearAllDataAlsoDeletesSavedCrashReport() {
+        viewModel.clearAllData()
+
+        awaitMessages(1)
+        assertEquals(1, crashCleared)
+    }
+
+    @Test
+    fun clearAllDataByNonAdminShowsMessageAndKeepsEverything() {
+        val identity = object : com.homebudget.app.data.repository.IdentityProvider {
+            override suspend fun current() = com.homebudget.app.data.repository.WriteIdentity(
+                "reader", "Reader", com.homebudget.app.domain.family.FamilyRole.REVIEWER, com.homebudget.app.data.settings.AppMode.SHARED,
+            )
+        }
+        val writer = com.homebudget.app.data.repository.VersionedWriter(
+            db, clock, identity, com.homebudget.app.data.settings.SharedSpaceProvider,
+            com.homebudget.app.data.repository.SnapshotJsonCodec(db),
+        )
+        val vm = SettingsViewModel(
+            settings,
+            TestRepositories(db, clock).backup(storage, settings, BillImageStore(ApplicationProvider.getApplicationContext())),
+            com.homebudget.app.data.repository.DataMaintenanceRepository(db, clock, BillImageStore(ApplicationProvider.getApplicationContext()), writer),
+            messages, bugReports, crashProvider,
+        )
+        runBlocking { bugReports.save(com.homebudget.app.domain.bugreport.BugReportDraft(whatHappened = "made up")) }
+        val accountsBefore = runBlocking { db.accountDao().getAll().size }
+
+        vm.clearAllData()
+
+        awaitMessages(1)
+        assertEquals("Only the Family Admin can do this.", received[0])
+        assertEquals(0, crashCleared)
+        assertEquals(1, runBlocking { bugReports.count() })
+        assertEquals(accountsBefore, runBlocking { db.accountDao().getAll().size })
     }
 
     @Test
