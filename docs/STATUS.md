@@ -1,15 +1,29 @@
-# Project status (2026-11-29)
+# Project status (2026-11-30)
 
-Current: **0.2.0, GitHub pre-release** (tag `v0.2.0-r2`, released 2026-11-26). Not on Google Play.
+Current: **0.3.0, GitHub pre-release** (tag `v0.3.0`, 2026-11-30). Not on Google Play.
 
 ## Next
 Plan: [FEATURES.md → Release plan](FEATURES.md#release-plan). Work order: security issues first, then bugs, then improvements to existing features, then new features (owner, 2026-11-29).
 - **0.2.1 released 2026-11-30** (GitHub pre-release, tag `v0.2.1`): bug fixes and hardening; see [CHANGELOG](../CHANGELOG.md).
 - **Release size limit (owner, 2026-11-30):** each minor release holds at most 8 improvements and features and at most 2 large ones; bugs and security fixes don't count. 0.3.0 was split and later releases moved up.
-- **0.3.0 faster entry and bug report:** repeat every 2 months (P1), calculations in amount fields (P1), category panel with icons and typing, Recent and Default order (P1), default account (P2), rearrange categories (P2), in-app bug report with share (P1). No schema change.
+- **0.3.0 released 2026-11-30** (GitHub pre-release, tag `v0.3.0`), faster entry and bug report: repeat every 2 months (P1), calculations in amount fields (P1), category panel with icons and typing, Recent and Default order (P1), default account (P2), rearrange categories (P2), in-app bug report with share (P1). No schema change.
 - **0.4.0 insights and shops:** move an entry between private and shared (P1), calculator with Insert result (P2), group transactions by shop (P2), emoji as a category icon (P3), shop page (P3), open the phone's calculator (P3), expense and income forecast (P2), mode badge and version label (P2). No schema change.
 - **0.5.0 family sharing over Wi-Fi** (owner decision 2026-11-26): network guard, family setup, roles, Admin approval, local Wi-Fi sync. Local Wi-Fi sync is not built yet. **0.6.0** household requests and opt-in encrypted Drive sync, buying list, purchase suggestions.
 - **0.7.0** money tools (fuel mileage, money lent and borrowed, account types, keep the typed calculation, changing-amount bills, price per unit and price checks), **0.8.0** payments and item names (share a payment with payee-to-shop mapping and duplicate check, pay a bill in parts, payment method, item names and varieties), **0.9.0** organise and protect (encrypted backup, archive old years) and feature suggestions.
+
+## 0.3.0 (2026-11-30, GitHub pre-release)
+Version in `gradle.properties`: 0.3.0, version code 6. Schema v5 and backup format v8 unchanged.
+
+| Check | Result |
+|---|---|
+| Unit tests, lint, debug build (2026-11-30, final code) | 631 run, 0 failed, 0 skipped; lint 0 issues; debug APK builds |
+| Device tests (API 36 emulator `upgrade36`, 2026-11-30) | 9 run, 0 failed: AppSmokeTest 1, MigrationTest 7, OnDeviceOcrTest 1 |
+| Release review agents (changes, sync and network, roles and integrity) and public-repo check | Run 2026-11-30; every finding checked in the code and fixed before release |
+| Signed release APK and AAB (2026-11-30) | Built; same signing certificate as 0.2.1; version 0.3.0 (code 6); permissions: biometric only, no `INTERNET` |
+| Upgrade 0.2.1 → 0.3.0 (release APKs, `upgrade36`) | A monthly repeating expense added in 0.2.1 kept its entry, balance and rule after installing 0.3.0 over it |
+| Release APK smoke test (`upgrade36`) | Sum in amount with key row and preview, category panel (Recent, Default, search), Set as default, drag to rearrange, bug report saved and kept after restart; no crash |
+| Real phone | Passed (owner, 2026-11-30): every 0.3.0 item. Android 8-10 not checked |
+| CI runs once per commit | Push run: one run. Pull request run: check on the first 0.3.0 pull request |
 
 ## 0.2.1 (released 2026-11-30, GitHub pre-release)
 Version in `gradle.properties`: 0.2.1, version code 5. Schema v5 and backup format v8 unchanged.
