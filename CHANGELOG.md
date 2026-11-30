@@ -7,6 +7,7 @@
 **Improved**
 - **Sums in amount fields:** type `150+50*2` in an amount and the app works it out (= ₹250), with + − × ÷ and brackets. A key row above the keyboard has the signs your keyboard may not show. Works for income, expense and transfer amounts, account opening balances, budget limits and bill review amounts.
 - **Repeat** now offers **Every 2 months**, for bills such as electricity and water.
+- **Category panel:** tapping Category opens a grid of category icons with **Recent** and **Default** tabs. A keyboard button switches to typing, which finds a main group or group by part of its name. When nothing matches, **Create "…"** opens the category editor with the name filled in. Also used for groups on bill review.
 
 ## 0.2.1 (2026-11-30, build 5) · Must have
 **Fixed**

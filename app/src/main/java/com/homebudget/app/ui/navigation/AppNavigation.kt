@@ -26,6 +26,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -72,7 +73,11 @@ import kotlin.reflect.KClass
 @Serializable data class TransactionsRoute(val accountId: Long = 0)
 @Serializable object AccountsRoute
 @Serializable object SettingsRoute
-@Serializable object CategoriesRoute
+/** [createName] and [createKind] open the editor for a new category with that name, used by the category panel's Create row. */
+@Serializable data class CategoriesRoute(val createName: String? = null, val createKind: String? = null)
+
+/** Saved-state key the Categories screen uses to hand a just-created category id back to the previous screen. */
+const val CREATED_CATEGORY_KEY = "createdCategoryId"
 @Serializable object PrivacyRoute
 @Serializable object ReportsRoute
 @Serializable object BudgetsRoute
@@ -214,7 +219,7 @@ fun AppRoot(
             }
             composable<SettingsRoute> {
                 SettingsScreen(
-                    onManageCategories = { nav.navigate(CategoriesRoute) },
+                    onManageCategories = { nav.navigate(CategoriesRoute()) },
                     onOpenPrivacy = { nav.navigate(PrivacyRoute) },
                     onOpenBudgets = { nav.navigate(BudgetsRoute) },
                     onOpenRecurring = { nav.navigate(RecurringRoute) },
@@ -269,9 +274,18 @@ fun AppRoot(
                     onScanBill = { nav.navigate(BillsRoute(startWithAdd = true)) },
                 )
             }
-            composable<CategoriesRoute> { CategoriesScreen(onBack = { nav.popBackStack() }) }
+            composable<CategoriesRoute> {
+                CategoriesScreen(
+                    onBack = { nav.popBackStack() },
+                    onCreated = { id ->
+                        nav.previousBackStackEntry?.savedStateHandle?.set(CREATED_CATEGORY_KEY, id)
+                        nav.popBackStack()
+                    },
+                )
+            }
             composable<PrivacyRoute> { PrivacyScreen(onBack = { nav.popBackStack() }) }
-            composable<EditTransactionRoute> {
+            composable<EditTransactionRoute> { entry ->
+                val createdId by entry.savedStateHandle.getStateFlow<Long?>(CREATED_CATEGORY_KEY, null).collectAsStateWithLifecycle()
                 EditTransactionScreen(
                     onDone = { nav.popBackStack() },
                     onDuplicate = { id ->
@@ -279,7 +293,10 @@ fun AppRoot(
                             popUpTo<EditTransactionRoute> { inclusive = true }
                         }
                     },
-                    onManageCategories = { nav.navigate(CategoriesRoute) },
+                    onManageCategories = { nav.navigate(CategoriesRoute()) },
+                    onCreateCategory = { name, kind -> nav.navigate(CategoriesRoute(createName = name, createKind = kind)) },
+                    createdCategoryId = createdId,
+                    onCreatedCategoryHandled = { entry.savedStateHandle.remove<Long>(CREATED_CATEGORY_KEY) },
                     onOpenBill = { id -> nav.navigate(BillRoute(id)) },
                     onOpenRecurring = { id -> nav.navigate(EditTransactionRoute(recurringId = id)) },
                     onOpenHistory = { uid -> nav.navigate(EntryHistoryRoute("transaction", uid)) },
@@ -293,10 +310,14 @@ fun AppRoot(
                     startWithAdd = it.toRoute<BillsRoute>().startWithAdd,
                 )
             }
-            composable<BillRoute> {
+            composable<BillRoute> { entry ->
+                val createdId by entry.savedStateHandle.getStateFlow<Long?>(CREATED_CATEGORY_KEY, null).collectAsStateWithLifecycle()
                 BillReviewScreen(
                     onDone = { nav.popBackStack() },
-                    onManageCategories = { nav.navigate(CategoriesRoute) },
+                    onManageCategories = { nav.navigate(CategoriesRoute()) },
+                    onCreateCategory = { name, kind -> nav.navigate(CategoriesRoute(createName = name, createKind = kind)) },
+                    createdCategoryId = createdId,
+                    onCreatedCategoryHandled = { entry.savedStateHandle.remove<Long>(CREATED_CATEGORY_KEY) },
                 )
             }
             }

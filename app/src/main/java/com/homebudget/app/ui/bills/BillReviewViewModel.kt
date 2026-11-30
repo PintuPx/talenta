@@ -13,6 +13,7 @@ import com.homebudget.app.data.settings.SettingsRepository
 import com.homebudget.app.domain.bill.BillSplit
 import com.homebudget.app.domain.bill.CategorySuggester
 import com.homebudget.app.domain.bill.SplitGroup
+import com.homebudget.app.domain.category.CategoryUsage
 import com.homebudget.app.domain.model.Account
 import com.homebudget.app.domain.model.Bill
 import com.homebudget.app.domain.model.BillItem
@@ -43,6 +44,10 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
 import javax.inject.Inject
+
+private const val CATEGORY_QUERY_KEY = "categoryQuery"
+private const val CREATE_LINE_KEY = "createCategoryLine"
+internal const val MAX_CATEGORY_QUERY = 60
 
 /** One editable line on the review page. [key] is a local id that stays stable while editing. */
 data class BillLineUi(
@@ -86,6 +91,10 @@ data class BillReviewState(
     /** Account and groups the posted entries already use; allowed even if archived or retired since. */
     val keptAccountId: Long? = null,
     val keptCategoryIds: Set<Long> = emptySet(),
+    /** How recently and how often each category is used in the current space, for the category panel. */
+    val categoryUsage: Map<Long, CategoryUsage> = emptyMap(),
+    /** Text typed in the category panel's search field. */
+    val categoryQuery: String = "",
 ) {
     val categoriesById: Map<Long, Category> get() = allCategories.associateBy { it.id }
     val account: Account? get() = allAccounts.firstOrNull { it.id == accountId }
@@ -166,17 +175,19 @@ data class PendingPastCategoryChange(
 
 @HiltViewModel
 class BillReviewViewModel @Inject constructor(
-    savedStateHandle: SavedStateHandle,
+    private val savedStateHandle: SavedStateHandle,
     private val bills: BillRepository,
     accounts: AccountRepository,
-    categories: CategoryRepository,
+    private val categories: CategoryRepository,
     private val settings: SettingsRepository,
     val images: BillImageStore,
     private val messages: UserMessages,
 ) : ViewModel() {
 
     private val billId = savedStateHandle.toRoute<BillRoute>().id
-    private val _state = MutableStateFlow(BillReviewState(billId = billId))
+    private val _state = MutableStateFlow(
+        BillReviewState(billId = billId, categoryQuery = savedStateHandle.get<String>(CATEGORY_QUERY_KEY).orEmpty()),
+    )
     val state: StateFlow<BillReviewState> = _state.asStateFlow()
 
     private val _done = Channel<Unit>(Channel.CONFLATED)
@@ -189,7 +200,27 @@ class BillReviewViewModel @Inject constructor(
             combine(accounts.observeAccounts(), categories.observeCategories()) { a, c -> a to c }
                 .collect { (a, c) -> _state.update { it.copy(allAccounts = a, allCategories = c) } }
         }
+        viewModelScope.launch {
+            categories.observeUsage().collect { u -> _state.update { it.copy(categoryUsage = u) } }
+        }
         viewModelScope.launch { load() }
+    }
+
+    /** Text of the category panel's search field; kept across process death, cleared when the panel closes. */
+    fun setCategoryQuery(text: String) {
+        val q = text.take(MAX_CATEGORY_QUERY)
+        savedStateHandle[CATEGORY_QUERY_KEY] = q
+        _state.update { it.copy(categoryQuery = q) }
+    }
+
+    /** Remembers which line asked to create a category, so the new one can be given to it on return. */
+    fun rememberCategoryLine(key: Long) { savedStateHandle[CREATE_LINE_KEY] = key }
+
+    /** Gives the just-created category to the line that asked for it. */
+    fun onCategoryCreated(id: Long) {
+        val key = savedStateHandle.get<Long>(CREATE_LINE_KEY) ?: return
+        savedStateHandle.remove<Long>(CREATE_LINE_KEY)
+        setCategory(key, id)
     }
 
     private suspend fun load() {

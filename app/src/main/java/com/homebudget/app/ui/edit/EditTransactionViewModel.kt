@@ -21,6 +21,7 @@ import com.homebudget.app.data.repository.TransactionRepository
 import com.homebudget.app.data.settings.SettingsRepository
 import com.homebudget.app.domain.model.Account
 import com.homebudget.app.domain.model.AccountType
+import com.homebudget.app.domain.category.CategoryUsage
 import com.homebudget.app.domain.model.Category
 import com.homebudget.app.domain.model.CategoryKind
 import com.homebudget.app.domain.model.Transaction
@@ -58,6 +59,8 @@ import java.time.temporal.ChronoUnit
 import javax.inject.Inject
 
 const val ALL_FAMILY_TAG_UID = "all"
+private const val CATEGORY_QUERY_KEY = "categoryQuery"
+internal const val MAX_CATEGORY_QUERY = 60
 
 /** A repeat schedule given as frequency and interval, for schedules the Repeat list does not offer. */
 data class RepeatSchedule(val frequency: Frequency, val interval: Int)
@@ -103,6 +106,10 @@ data class EditFormState(
      */
     val customSchedule: RepeatSchedule? = null,
     val amountChanges: Boolean = false,
+    /** How recently and how often each category is used in the current space, for the category panel. */
+    val categoryUsage: Map<Long, CategoryUsage> = emptyMap(),
+    /** Text typed in the category panel's search field. */
+    val categoryQuery: String = "",
 ) {
     /** Label of the schedule that will be saved; null = does not repeat. */
     val repeatLabel: String?
@@ -172,11 +179,11 @@ internal fun suggestPayees(payees: List<String>, query: String): List<String> {
 
 @HiltViewModel
 class EditTransactionViewModel @Inject constructor(
-    savedStateHandle: SavedStateHandle,
+    private val savedStateHandle: SavedStateHandle,
     private val transactions: TransactionRepository,
     private val recurring: RecurringRepository,
     accounts: AccountRepository,
-    categories: CategoryRepository,
+    private val categories: CategoryRepository,
     private val settings: SettingsRepository,
     private val userMessages: UserMessages,
     private val monthLocks: MonthLockRepository,
@@ -184,7 +191,7 @@ class EditTransactionViewModel @Inject constructor(
 ) : ViewModel() {
 
     private val route = savedStateHandle.toRoute<EditTransactionRoute>()
-    private val _state = MutableStateFlow(EditFormState())
+    private val _state = MutableStateFlow(EditFormState(categoryQuery = savedStateHandle.get<String>(CATEGORY_QUERY_KEY).orEmpty()))
     val state: StateFlow<EditFormState> = _state.asStateFlow()
     private var allPayees: List<String> = emptyList()
 
@@ -201,6 +208,9 @@ class EditTransactionViewModel @Inject constructor(
         viewModelScope.launch {
             combine(accounts.observeAccounts(), categories.observeCategories()) { a, c -> a to c }
                 .collect { (a, c) -> _state.update { it.copy(allAccounts = a, allCategories = c) } }
+        }
+        viewModelScope.launch {
+            categories.observeUsage().collect { u -> _state.update { it.copy(categoryUsage = u) } }
         }
         viewModelScope.launch {
             combine(expenseFamily.observeActivePeople(), expenseFamily.observeActiveTags()) { people, tags ->
@@ -319,7 +329,17 @@ class EditTransactionViewModel @Inject constructor(
 
     fun setAccount(id: Long) = _state.update { it.copy(accountId = id, errors = it.errors - TxField.ACCOUNT - TxField.TO_ACCOUNT) }
     fun setToAccount(id: Long) = _state.update { it.copy(toAccountId = id, errors = it.errors - TxField.TO_ACCOUNT) }
-    fun setCategory(id: Long) = _state.update { it.copy(categoryId = id, errors = it.errors - TxField.CATEGORY) }
+    fun setCategory(id: Long) {
+        _state.update { it.copy(categoryId = id, errors = it.errors - TxField.CATEGORY) }
+        setCategoryQuery("")
+    }
+
+    /** Text of the category panel's search field; kept across process death, cleared when the panel closes. */
+    fun setCategoryQuery(text: String) {
+        val q = text.take(MAX_CATEGORY_QUERY)
+        savedStateHandle[CATEGORY_QUERY_KEY] = q
+        _state.update { it.copy(categoryQuery = q) }
+    }
     fun setRefund(r: Boolean) = _state.update {
         it.copy(isRefund = r, amountChanges = if (r) false else it.amountChanges)
     }

@@ -95,12 +95,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.homebudget.app.data.bill.BillImageStore
 import com.homebudget.app.domain.money.ExpressionResult
 import com.homebudget.app.domain.model.Category
+import com.homebudget.app.domain.model.CategoryKind
 import com.homebudget.app.domain.bill.BillTextSelection
 import com.homebudget.app.domain.money.Money
 import com.homebudget.app.domain.bill.SensitiveInfo
 import com.homebudget.app.ui.common.CategoryBadge
 import com.homebudget.app.ui.common.CategoryIcons
-import com.homebudget.app.ui.common.CategorySheet
+import com.homebudget.app.ui.common.CategoryPanel
 import com.homebudget.app.ui.common.ChoiceDialog
 import com.homebudget.app.ui.common.ConfirmDialog
 import com.homebudget.app.ui.common.DateFormats
@@ -132,11 +133,17 @@ private sealed interface ReviewDialog {
 fun BillReviewScreen(
     onDone: () -> Unit,
     onManageCategories: () -> Unit,
+    onCreateCategory: (name: String, kind: String) -> Unit = { _, _ -> },
+    createdCategoryId: Long? = null,
+    onCreatedCategoryHandled: () -> Unit = {},
     vm: BillReviewViewModel = hiltViewModel(),
 ) {
     val state by vm.state.collectAsStateWithLifecycle()
     var dialog by remember { mutableStateOf<ReviewDialog?>(null) }
     LaunchedEffect(vm) { vm.done.collect { onDone() } }
+    LaunchedEffect(createdCategoryId) {
+        createdCategoryId?.let { vm.onCategoryCreated(it); onCreatedCategoryHandled() }
+    }
     BackHandler(enabled = state.dirty) { dialog = ReviewDialog.Discard }
 
     Scaffold(
@@ -163,7 +170,10 @@ fun BillReviewScreen(
                 Icons.Filled.ErrorOutline, "Bill not found", "It may have been deleted.", Modifier.padding(padding),
                 action = { TextButton(onClick = onDone) { Text("Go back") } },
             )
-            else -> ReviewContent(state, vm, onDialog = { dialog = it }, modifier = Modifier.padding(padding))
+            else -> ReviewContent(state, vm, onDialog = {
+                if (it is ReviewDialog.Category || it is ReviewDialog.ApplyToUnassigned) vm.setCategoryQuery("")
+                dialog = it
+            }, modifier = Modifier.padding(padding))
         }
     }
 
@@ -199,20 +209,35 @@ fun BillReviewScreen(
                 dismissButton = { TextButton(onClick = { dialog = null }) { Text("Cancel") } },
             )
         }
-        is ReviewDialog.Category -> CategorySheet(
+        is ReviewDialog.Category -> CategoryPanel(
             categories = state.selectableCategories,
+            kind = CategoryKind.EXPENSE,
+            usage = state.categoryUsage,
             selectedId = state.lines.firstOrNull { it.key == d.lineKey }?.categoryId,
-            onSelect = { vm.setCategory(d.lineKey, it.id); dialog = null },
-            onManage = { dialog = null; onManageCategories() },
-            onDismiss = { dialog = null },
+            query = state.categoryQuery,
+            onQueryChange = vm::setCategoryQuery,
+            onSelect = { vm.setCategoryQuery(""); vm.setCategory(d.lineKey, it.id); dialog = null },
+            onCreate = { name ->
+                vm.setCategoryQuery("")
+                vm.rememberCategoryLine(d.lineKey)
+                dialog = null
+                onCreateCategory(name, CategoryKind.EXPENSE.name)
+            },
+            onManage = { vm.setCategoryQuery(""); dialog = null; onManageCategories() },
+            onDismiss = { vm.setCategoryQuery(""); dialog = null },
             title = "Choose group or main group",
         )
-        ReviewDialog.ApplyToUnassigned -> CategorySheet(
+        ReviewDialog.ApplyToUnassigned -> CategoryPanel(
             categories = state.selectableCategories,
+            kind = CategoryKind.EXPENSE,
+            usage = state.categoryUsage,
             selectedId = null,
-            onSelect = { vm.applyToUnassigned(it.id); dialog = null },
+            query = state.categoryQuery,
+            onQueryChange = vm::setCategoryQuery,
+            onSelect = { vm.setCategoryQuery(""); vm.applyToUnassigned(it.id); dialog = null },
+            onCreate = null,
             onManage = null,
-            onDismiss = { dialog = null },
+            onDismiss = { vm.setCategoryQuery(""); dialog = null },
             title = "Group for all unassigned lines",
         )
         ReviewDialog.Delete -> ConfirmDialog(

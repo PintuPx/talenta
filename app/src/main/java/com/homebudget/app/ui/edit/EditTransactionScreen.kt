@@ -73,12 +73,13 @@ import com.homebudget.app.ui.common.AmountField
 import com.homebudget.app.ui.common.AmountOperatorRow
 import com.homebudget.app.ui.common.amountPreview
 import com.homebudget.app.ui.common.rememberAmountInputController
+import com.homebudget.app.domain.model.CategoryKind
 import com.homebudget.app.domain.model.TransactionType
 import com.homebudget.app.FeatureFlags
 import com.homebudget.app.domain.validation.TxField
 import com.homebudget.app.ui.common.CategoryBadge
 import com.homebudget.app.ui.common.CategoryIcons
-import com.homebudget.app.ui.common.CategorySheet
+import com.homebudget.app.ui.common.CategoryPanel
 import com.homebudget.app.ui.common.ChoiceDialog
 import com.homebudget.app.ui.common.ConfirmDialog
 import com.homebudget.app.ui.common.DateFormats
@@ -101,6 +102,9 @@ fun EditTransactionScreen(
     onDuplicate: (Long) -> Unit,
     onManageCategories: () -> Unit,
     onOpenBill: (Long) -> Unit,
+    onCreateCategory: (name: String, kind: String) -> Unit = { _, _ -> },
+    createdCategoryId: Long? = null,
+    onCreatedCategoryHandled: () -> Unit = {},
     onOpenRecurring: (Long) -> Unit = {},
     onOpenHistory: (String) -> Unit = {},
     onManageMembers: () -> Unit = {},
@@ -110,6 +114,9 @@ fun EditTransactionScreen(
     val scope = rememberCoroutineScope()
     var confirmDelete by remember { mutableStateOf(false) }
     LaunchedEffect(vm) { vm.done.collect { onDone() } }
+    LaunchedEffect(createdCategoryId) {
+        createdCategoryId?.let { vm.setCategory(it); onCreatedCategoryHandled() }
+    }
 
     Scaffold(
         topBar = {
@@ -157,7 +164,8 @@ fun EditTransactionScreen(
                 state = state,
                 actions = EditFormActions(
                     onType = vm::setType, onAmount = vm::setAmount, onCommitAmount = vm::commitAmount, onAccount = vm::setAccount,
-                    onToAccount = vm::setToAccount, onCategory = vm::setCategory, onRefund = vm::setRefund,
+                    onToAccount = vm::setToAccount, onCategory = vm::setCategory, onCategoryQuery = vm::setCategoryQuery,
+                    onCreateCategory = onCreateCategory, onRefund = vm::setRefund,
                     onDate = vm::setDate, onTime = vm::setTime, onNote = vm::setNote, onPayee = vm::setPayee,
                     onToggleFamilyMember = vm::toggleFamilyMember, onToggleFamilyTag = vm::toggleFamilyTag,
                     onSave = vm::save, onManageCategories = onManageCategories, onOpenBill = onOpenBill,
@@ -188,6 +196,8 @@ data class EditFormActions(
     val onAccount: (Long) -> Unit = {},
     val onToAccount: (Long) -> Unit = {},
     val onCategory: (Long) -> Unit = {},
+    val onCategoryQuery: (String) -> Unit = {},
+    val onCreateCategory: (name: String, kind: String) -> Unit = { _, _ -> },
     val onRefund: (Boolean) -> Unit = {},
     val onDate: (java.time.LocalDate) -> Unit = {},
     val onTime: (LocalTime) -> Unit = {},
@@ -256,7 +266,7 @@ fun EditTransactionForm(state: EditFormState, actions: EditFormActions, modifier
             SelectField(
                 label = "Category",
                 value = state.categoryLabel,
-                onClick = { dialog = FormDialog.CATEGORY },
+                onClick = { actions.onCategoryQuery(""); dialog = FormDialog.CATEGORY },
                 error = state.errors[TxField.CATEGORY],
                 leading = cat?.let { { CategoryBadge(CategoryIcons.of(it.iconKey), Color(it.colorArgb), null, size = 28) } },
                 modifier = Modifier.testTag("category"),
@@ -528,13 +538,21 @@ fun EditTransactionForm(state: EditFormState, actions: EditFormActions, modifier
             onSelect = { actions.onToAccount(it.id); dialog = null },
             onDismiss = { dialog = null },
         )
-        FormDialog.CATEGORY -> CategorySheet(
-            categories = state.selectableCategories,
-            selectedId = state.categoryId,
-            onSelect = { actions.onCategory(it.id); dialog = null },
-            onManage = { dialog = null; actions.onManageCategories() },
-            onDismiss = { dialog = null },
-        )
+        FormDialog.CATEGORY -> {
+            val kind = if (state.type == TransactionType.INCOME) CategoryKind.INCOME else CategoryKind.EXPENSE
+            CategoryPanel(
+                categories = state.selectableCategories,
+                kind = kind,
+                usage = state.categoryUsage,
+                selectedId = state.categoryId,
+                query = state.categoryQuery,
+                onQueryChange = actions.onCategoryQuery,
+                onSelect = { actions.onCategory(it.id); dialog = null },
+                onCreate = { name -> actions.onCategoryQuery(""); dialog = null; actions.onCreateCategory(name, kind.name) },
+                onManage = { actions.onCategoryQuery(""); dialog = null; actions.onManageCategories() },
+                onDismiss = { actions.onCategoryQuery(""); dialog = null },
+            )
+        }
         FormDialog.DATE -> {
             val pickerState = rememberDatePickerState(
                 initialSelectedDateMillis = state.date.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli(),
