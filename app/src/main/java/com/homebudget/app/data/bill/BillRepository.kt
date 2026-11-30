@@ -404,6 +404,8 @@ class BillRepository @Inject constructor(
         if (key.length < 2) throw IntegrityException("Item name is too short to learn a group")
         val category = db.categoryDao().getById(categoryId) ?: throw IntegrityException("Category not found")
         if (category.kind != CategoryKind.EXPENSE) throw IntegrityException("Category is not an expense group")
+        // Item rules are shared with the household; the Private space learns none.
+        if (privateSpace) return@withTransaction
         val rules = db.itemRuleDao()
         val existing = rules.get(key)
         val updated = ItemRuleEntity(
@@ -491,7 +493,7 @@ class BillRepository @Inject constructor(
         }
 
         val rules = db.itemRuleDao()
-        items.filter { it.included && it.categoryId != null }.forEach { item ->
+        if (!existing.isPrivate) items.filter { it.included && it.categoryId != null }.forEach { item ->
             val key = CategorySuggester.key(item.description)
             if (key.length >= 2 && key !in preserveLearnedKeys) {
                 val previous = rules.get(key)
