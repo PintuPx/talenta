@@ -36,6 +36,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -49,6 +50,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
@@ -63,10 +65,12 @@ import com.homebudget.app.ui.common.LoadingState
 import com.homebudget.app.ui.common.SelectField
 import com.homebudget.app.ui.common.UserMessages
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -87,6 +91,7 @@ data class CategoryEditor(
 
 @HiltViewModel
 class CategoriesViewModel @Inject constructor(
+    private val savedStateHandle: SavedStateHandle,
     private val repository: CategoryRepository,
     private val messages: UserMessages,
 ) : ViewModel() {
@@ -95,6 +100,28 @@ class CategoriesViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     val editor = MutableStateFlow<CategoryEditor?>(null)
+
+    /** True while the editor was opened by the category panel's Create row (leaving the screen follows). */
+    private var fromPanel = savedStateHandle.get<Boolean>(FROM_PANEL_KEY) ?: false
+
+    private val _created = Channel<Long?>(Channel.BUFFERED)
+
+    /** The new category's id after a save that came from the panel, or null when that was cancelled. */
+    val created = _created.receiveAsFlow()
+
+    init {
+        val name = savedStateHandle.get<String>("createName")
+        // Open the prefilled editor once; after rotation or process death the flag stops a second opening.
+        // Process death keeps the handle but not the editor: while the panel flow is still open, reopen it.
+        if (name != null && (savedStateHandle.get<Boolean>(PREFILLED_KEY) != true || fromPanel)) {
+            savedStateHandle[PREFILLED_KEY] = true
+            val kind = runCatching { CategoryKind.valueOf(savedStateHandle.get<String>("createKind").orEmpty()) }
+                .getOrDefault(CategoryKind.EXPENSE)
+            fromPanel = true
+            savedStateHandle[FROM_PANEL_KEY] = true
+            editor.value = CategoryEditor(name = name.trim().take(MAX_NAME), kind = kind)
+        }
+    }
 
     fun create(kind: CategoryKind) { editor.value = CategoryEditor(kind = kind) }
 
@@ -107,7 +134,16 @@ class CategoriesViewModel @Inject constructor(
         val hasGroups = categories.value.orEmpty().any { it.parentId == c.id }
         editor.value = CategoryEditor(c.id, c.name, c.kind, c.iconKey, c.colorArgb, c.active, parentId = c.parentId, hasGroups = hasGroups)
     }
-    fun dismiss() { editor.value = null }
+    fun dismiss() {
+        editor.value = null
+        if (fromPanel) endPanelFlow(null)
+    }
+
+    private fun endPanelFlow(id: Long?) {
+        fromPanel = false
+        savedStateHandle[FROM_PANEL_KEY] = false
+        _created.trySend(id)
+    }
 
     fun setActive(c: Category, active: Boolean) = viewModelScope.launch {
         repository.setActive(c.id, active)
@@ -119,18 +155,30 @@ class CategoriesViewModel @Inject constructor(
         if (e.name.isBlank()) { editor.value = e.copy(error = "Enter a name"); return }
         viewModelScope.launch {
             try {
-                repository.save(Category(e.id, e.name, e.kind, e.iconKey, e.colorArgb, active = e.active, parentId = e.parentId))
+                val id = repository.save(Category(e.id, e.name, e.kind, e.iconKey, e.colorArgb, active = e.active, parentId = e.parentId))
                 editor.value = null
+                if (fromPanel) endPanelFlow(id)
             } catch (ex: IntegrityException) {
                 editor.value = e.copy(error = ex.message)
             }
         }
     }
+
+    private companion object {
+        const val FROM_PANEL_KEY = "createFromPanel"
+        const val PREFILLED_KEY = "createPrefilled"
+        const val MAX_NAME = 40
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun CategoriesScreen(onBack: () -> Unit, vm: CategoriesViewModel = hiltViewModel()) {
+fun CategoriesScreen(
+    onBack: () -> Unit,
+    onCreated: (Long) -> Unit = {},
+    vm: CategoriesViewModel = hiltViewModel(),
+) {
+    LaunchedEffect(vm) { vm.created.collect { id -> if (id != null) onCreated(id) else onBack() } }
     val all by vm.categories.collectAsStateWithLifecycle()
     val editor by vm.editor.collectAsStateWithLifecycle()
     var tab by remember { mutableStateOf(CategoryKind.EXPENSE) }
