@@ -86,18 +86,19 @@ A plan, not a promise; details and priorities are in [docs/FEATURES.md → Relea
 | **0.2.1** | Fixes: Scan bill reads two-line GST bills, "For" people field, Android 9-10 Private mode, History dates, posted bills after deleting entries |
 | **0.3.0** (current) | Faster entry: sums in amount fields, a category panel with icons and typing (Recent and Default order), rearrange categories, default account, repeat every 2 months, in-app bug report you can share by email or WhatsApp |
 | **0.3.1, 0.3.2** | Fixes only, no database change |
-| **0.4.0** | Everyday entry: quick drafts and planned entries you confirm, repeating entries that ask first, transactions grouped by shop, a fixed Add button, a better month close, add items to a new expense, quantities like 5 × ₹30 (also read from bill photos) with price per unit and the bill behind each price, move an entry between private and shared, link an expense to a tag |
+| **0.4.0** | Everyday entry: quick drafts and planned entries you confirm, repeating entries that ask first, transactions grouped by shop, a better month close, add items to a new expense, quantities like 5 × ₹30 (also read from bill photos) with price per unit and the bill behind each price, move an entry between private and shared, link an expense to a tag, household stock items with units, pack sizes and item prices per 100 g or per litre |
 | **0.4.1** | Fixes only, no database change |
-| **0.5.0** | Settings and app actions in History; the rest is planned after 0.4.0 ships |
-| **0.6.0** | Money planning: prepaid cards with reloads you confirm, expected spending, income and savings for the month, a mode badge with the app version, a page per shop, a What's new note after each update, password-protected backup |
-| **0.7.0** | Family sharing between phones over local Wi-Fi, roles and approvals |
-| **0.8.0** | Optional encrypted Google Drive sync, inventory requests and buying list, "likely to buy tomorrow" suggestions |
-| **0.9.0** | Money tools: fuel mileage per vehicle, money lent and borrowed, more account types including your own, credit card statement and due day, a calculator in amount fields |
+| **0.5.0** | Settings and app actions in History, a fixed Add button on Home; the rest is planned after 0.4.0 ships |
+| **0.6.0** | Money planning: prepaid cards with reloads you confirm, expected spending, income and savings for the month, a mode badge with the app version, a page per shop, a What's new note after each update, password-protected backup, Home cards you choose (with upcoming bills) |
+| **0.7.0** | Family sharing between phones over local Wi-Fi, roles and approvals (swipe to approve or reject, an optional amount below which members' entries count straight away) |
+| **0.8.0** | Optional encrypted Google Drive sync, inventory requests and buying list, "likely to buy tomorrow" suggestions, deleting bill photos after approval, an optional app lock |
+| **0.9.0** | Money tools: fuel mileage per vehicle, money lent and borrowed, more account types including your own, fixed deposits and loans, credit card statement and due day, a calculator in amount fields, balance corrections with a reason, tax paid on bills with a totals check before saving, reminders before bills are due |
 | **0.10.0** | Payments and item names: share a payment into the app, pay a bill in parts, item names in English and Malayalam |
-| **0.11.0** | Organise and tidy: archive old years, price checks |
+| **0.11.0** | Organise and tidy: archive old years, price checks, number and date format, export and import the category list |
 | **0.12.0** | People on entries: "For" starts with All, people on transfers, split by amount or percent, @name in notes, who paid and settling up, people on bill lines, an emoji or your own picture as a category icon |
 | **0.13.0** | Performance: faster totals, lists and start-up, measured on large made-up data |
-| **0.14.0** | Fast search |
+| **0.14.0** | Fast search; bills with several pages, bills kept for warranty, photos on any entry |
+| **0.15.0** | Budgets and goals: weekly and custom budgets, warning levels, carry forward, month comparison, savings goals |
 | **Before 1.0** | App name decision, Google Play beta |
 
 Work order for every release: **security issues first, then bugs, then features.** Want to help? See [CONTRIBUTING.md](CONTRIBUTING.md).
