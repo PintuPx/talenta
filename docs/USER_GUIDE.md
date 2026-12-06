@@ -1,6 +1,6 @@
 # Talenta user guide
 
-Applies to version 0.3.0.
+Applies to version 0.3.1.
 
 Talenta works offline and keeps your records on your phone. It starts in Individual mode. Family sharing and syncing between phones are not part of this release. Money is entered in the currency chosen in Settings.
 
@@ -26,12 +26,13 @@ Home shows your total balance, this month's income and spending, spending by cat
 
 ## Add or edit a transaction
 
-Choose a type, enter the amount, account and category, then save. New entries start with your default account (see Accounts). Turn on **This is a refund** for money returned for a purchase. Payee suggestions appear as you type. You can add a note, pick a date and time, and set it to repeat (see Repeating transactions).
+Choose a type, enter the amount, account and category, then save. **Save** sits right under the required fields (amount, category, account and date); the optional fields come after it. New entries start with your default account (see Accounts). Turn on **This is a refund** for money returned for a purchase. Payee suggestions appear as you type. You can add a note, pick a date and time, and set it to repeat (see Repeating transactions).
 
 **Sums in amount fields.** Type a sum such as `150+50*2` in an amount and the app works it out (here = 250). Use + − × ÷ and brackets. While an amount field has focus, a row of keys above the keyboard gives the signs your keyboard may not show. The result replaces the sum when you leave the field or save. Sums also work for account opening balances, budget limits and amounts on bill review. If the sum is unfinished or can't be worked out, a warning appears under the field and saving is blocked until you fix it.
 
 **Category panel.** Tap **Category** to open a panel of category icons.
 - The **Recent** tab lists the categories you used last; the **Default** tab uses the order set in Settings → Categories.
+- On the **Default** tab the main groups show first. Tap one to see its groups, with "All <main group>" first. **Back** goes up to the main groups, and **Back** again closes the panel.
 - Tap the keyboard button (**Type to search**) to type. The list finds a main group or group by part of its name. Tap the grid button (**Show category grid**) to go back to icons.
 - If nothing matches, tap **Create "…"** to open the category editor with your text filled in.
 - Bill review uses the same panel for each line's group. Open a saved transaction to edit, duplicate or delete it. After a delete, **Undo** is offered.
@@ -44,7 +45,7 @@ Choose a type, enter the amount, account and category, then save. New entries st
 
 ## Transactions
 
-Search by note, payee or category. Filter by date, type, account or category, and sort by date or amount. Tap a transaction to edit it.
+Search by note, payee or category. Filter by date, type, account or category, and sort by date or amount. Each day heading shows that day's spending and income. Tap a transaction to edit it.
 
 <p>
 <img src="images/transactions.png" alt="Transactions list grouped by day with search box and filter chips" width="280">
@@ -91,7 +92,7 @@ Open Budgets from Settings or from the button on Reports. Add a budget for **All
 
 ## Reports
 
-Switch between **Month** and **Year** and move between periods. The Summary shows income, expenses and saved or overspent amounts. If you have an investment account, it also shows **Invested this month** or **Invested this year**. Charts and category breakdowns open for details; item price history comes from approved bill lines.
+Switch between **Month** and **Year** and move between periods. The Summary shows income, expenses and saved or overspent amounts. If you have an investment account, it also shows **Invested this month** or **Invested this year**. Charts and category breakdowns open for details; **Item prices** comes from approved bill lines, including lines written in any script (for example Malayalam).
 
 If you have added expense members or tags, a **Family shares** card lets you filter the report by **All transactions**, **Not assigned**, a member or a tag.
 
@@ -112,11 +113,11 @@ Settings, Planning, **Repeating transactions**. Add rent, salary, subscriptions 
 
 ## Expense members and tags
 
-Settings, **Expense members and tags**. Add members by name and create tags. **All** is built in and includes every active member. Removing a member keeps their share on past entries. This is for tracking who an entry is for on this phone; it does not share data with anyone.
+Settings, **Expense members and tags**. Add members by name and create tags. **All** is built in and includes every active member. Tap **Make inactive** on a member or tag (the app asks first): the name stays on past entries and in reports, but is not offered for new entries. Inactive ones are listed under **Inactive**, each with **Make active**. If you add the name of an inactive member, the app offers to make it active again. This is for tracking who an entry is for on this phone; it does not share data with anyone.
 
 ## Month close
 
-Settings, **Month close**, lets you close the previous month with **Close now** or **Remind me later**. Closing is optional and never automatic. A closed month shows a notice that it is closed, and can be reopened with **Reopen month**. There is a single user in this release, and that user can still edit or delete entries in a closed month: closing marks the month as finished, it does not lock it.
+Settings, **Month close**, lets you close the previous month with **Close now** or **Remind me later**. Closing is optional and never automatic. Closing or reopening a month asks first and shows the month's entries, income, spending and net; afterwards a message offers **Undo**. The reminder card on Home uses the same question. A closed month shows a notice that it is closed, and can be reopened with **Reopen month**. There is a single user in this release, and that user can still edit or delete entries in a closed month: closing marks the month as finished, it does not lock it.
 
 ## History
 

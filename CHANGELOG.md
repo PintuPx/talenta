@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.1 (unreleased)
+## 0.3.1 (2026-12-06, build 7)
 **Fixed**
 - **Category** panel: the Default tab shows main groups first again; tap one to see its groups, with "All ‹main group›" first. Back goes up to the main groups, then closes the panel. (Changed in 0.3.0.)
 - **New/edit transaction**: Save sits right under the required fields (amount, category, account, date), so you no longer scroll past the optional fields to reach it. On a small screen or with a large font the whole form scrolls as one list.
@@ -9,6 +9,8 @@
 - **Month close**: closing or reopening a month asks first, showing the month's entries, income, spending and net, and what closing means. A message offers **Undo**, a failure is explained instead of ignored, and the screen has a back arrow. The Home reminder uses the same dialog.
 - **Reports → Item prices** includes bill lines written in Malayalam or other scripts, and finds them when you search in that script.
 - **Reports → Item prices** search keeps every letter you type; the list updates once you pause.
+
+The two Reports → Item prices fixes are covered by tests but were not checked on a device for this release.
 - **Transactions**: each day heading shows that day's spending and income, adding up exactly the entries shown (filters, search and Private mode included).
 - **Transactions** search keeps every letter you type and the cursor stays at the end; the list updates once you pause.
 
