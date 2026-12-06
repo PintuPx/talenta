@@ -257,7 +257,7 @@ fun AppRoot(
                 composable<FamilyRecoveryRoute> { FamilyRecoveryScreen(onBack = { nav.popBackStack() }) }
                 composable<FamilyHandOverRoute> { FamilyHandOverScreen(onBack = { nav.popBackStack() }) }
             }
-            composable<MonthCloseRoute> { MonthCloseScreen() }
+            composable<MonthCloseRoute> { MonthCloseScreen(onBack = { nav.popBackStack() }) }
             if (FeatureFlags.FAMILY_EXPENSES) {
                 composable<ExpenseFamilyRoute> { ExpenseFamilyMembersScreen(onBack = { nav.popBackStack() }) }
             }
