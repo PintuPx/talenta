@@ -19,12 +19,13 @@ The plan lives in [docs/FEATURES.md → Release plan](docs/FEATURES.md#release-p
 | **0.5.0** | Settings in History (one database change); the rest is planned after 0.4.0 ships |
 | **0.6.0** | Money planning: prepaid card with reloads you confirm, expense and income forecast, mode badge, shop page, What's new, encrypted backup; no database change |
 | **0.7.0** | Family sharing: encrypted local Wi-Fi sync, roles, Admin approval |
-| **0.8.0** | Optional encrypted Google Drive sync, inventory requests, buying list, purchase suggestions, emoji category icons |
-| **0.9.0** | Money tools: fuel mileage, money lent and borrowed, account types, card statement and due day, keep the typed calculation |
+| **0.8.0** | Optional encrypted Google Drive sync, inventory requests, buying list, purchase suggestions |
+| **0.9.0** | Money tools: fuel mileage, money lent and borrowed, account types (built-in and your own), card statement and due day, calculations and calculator |
 | **0.10.0** | Payments and item names: share a payment, payee-to-shop mapping, duplicate check, pay a bill in parts, item names |
-| **0.11.0** | Organise and tidy (offline): archive old years, place, price checks, feature suggestions, calculator |
-| **0.12.0** | People on entries: default All, people on transfers, unequal split, recent chips, @name in notes, default per category, who paid and settling up, people on bill lines; one database change |
-| **0.13.0** | Your own picture as a category icon; one database change |
+| **0.11.0** | Organise and tidy (offline): archive old years, place, price checks, feature suggestions |
+| **0.12.0** | People on entries: default All with recent chips, people on transfers, unequal split, @name in notes, default per category, who paid and settling up, people on bill lines; category icon with an emoji or your own picture; one database change |
+| **0.13.0** | Performance: test data and benchmarks, baseline profile, totals and lists read only what they show, smoother lists; no database change |
+| **0.14.0** | Fast search with a full-text index; one database change |
 
 How work is ordered:
 - **Security issues first, then bugs, then features.** Security issues are handled privately and never appear in the plan, issues, pull requests, commit messages or release notes. Bugs are marked `Bug:` in the plan.
