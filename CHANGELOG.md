@@ -8,6 +8,7 @@
 - **Expense members and tags**: "Remove" is now **Make inactive** and asks first (the name stays on past entries and in reports). A new **Inactive** section lists inactive members and tags with **Make active**.
 - **Month close**: closing or reopening a month asks first, showing the month's entries, income, spending and net, and what closing means. A message offers **Undo**, a failure is explained instead of ignored, and the screen has a back arrow. The Home reminder uses the same dialog.
 - **Reports → Item prices** includes bill lines written in Malayalam or other scripts, and finds them when you search in that script.
+- **Reports → Item prices** search keeps every letter you type; the list updates once you pause.
 - **Transactions**: each day heading shows that day's spending and income, adding up exactly the entries shown (filters, search and Private mode included).
 - **Transactions** search keeps every letter you type and the cursor stays at the end; the list updates once you pause.
 

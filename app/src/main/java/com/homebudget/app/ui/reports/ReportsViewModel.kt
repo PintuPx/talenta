@@ -1,5 +1,9 @@
 package com.homebudget.app.ui.reports
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.homebudget.app.data.repository.AccountRepository
@@ -30,11 +34,14 @@ import com.homebudget.app.domain.report.PriceHistory
 import com.homebudget.app.domain.report.Reports
 import com.homebudget.app.ui.common.UserMessages
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
@@ -94,9 +101,29 @@ class ReportsViewModel @Inject constructor(
     private val messages: UserMessages,
     private val expenseFamily: ExpenseFamilyRepository,
     private val spaceProvider: SpaceProvider,
+    private val savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
 
     private val selection = MutableStateFlow(ReportSelection())
+
+    /**
+     * The text shown in the item search box. Compose state, so each key press is in the box in the
+     * same frame and never comes back through the report (a slow rebuild can't put an older text back).
+     */
+    var itemSearchText by mutableStateOf(savedStateHandle.get<String>(ITEM_QUERY_KEY) ?: "")
+        private set
+
+    /** The same text as saved state: survives process death and feeds the item search. */
+    private val itemQuery: StateFlow<String> = savedStateHandle.getStateFlow(ITEM_QUERY_KEY, "")
+
+    /** The text the item list filters on: typing settles for [SEARCH_DEBOUNCE_MS], clearing applies at once. */
+    @OptIn(FlowPreview::class)
+    private val itemSearchQuery = itemQuery
+        .debounce { if (it.isEmpty()) 0L else SEARCH_DEBOUNCE_MS }
+        .distinctUntilChanged()
+
+    /** The selection with the settled item query; the item query is the only part that waits for typing. */
+    private val effectiveSelection = combine(selection, itemSearchQuery) { sel, q -> sel.copy(itemQuery = q) }
 
     private data class ReportInputs(
         val selection: ReportSelection,
@@ -108,7 +135,7 @@ class ReportsViewModel @Inject constructor(
     )
 
     private val baseInputs = combine(
-        selection,
+        effectiveSelection,
         transactionRepository.observeAll(),
         categoryRepository.observeCategories(),
         purchases.observePurchasedLines(),
@@ -232,11 +259,21 @@ class ReportsViewModel @Inject constructor(
     }
     fun selectTrend(i: Int) = selection.update { it.copy(trendSelected = if (it.trendSelected == i) null else i) }
     fun drillInto(mainGroupId: Long?) = selection.update { it.copy(drillMainGroupId = mainGroupId) }
-    fun setItemQuery(q: String) = selection.update { it.copy(itemQuery = q.take(50)) }
+    fun setItemQuery(q: String) {
+        val capped = q.take(MAX_ITEM_QUERY)
+        itemSearchText = capped
+        savedStateHandle[ITEM_QUERY_KEY] = capped
+    }
     fun selectItem(key: String?) = selection.update { it.copy(selectedItemKey = key, pricePointSelected = null) }
     fun selectPricePoint(i: Int) = selection.update { it.copy(pricePointSelected = i) }
     fun setFamilyFilter(filter: FamilyReportFilter) =
         selection.update { it.copy(familyFilter = filter, drillMainGroupId = null, trendSelected = null) }
+
+    private companion object {
+        const val ITEM_QUERY_KEY = "reports_item_query"
+        const val SEARCH_DEBOUNCE_MS = 250L
+        const val MAX_ITEM_QUERY = 50
+    }
 
     /** Writes transactions as CSV to [uri]. [allTime] false = only the selected period. */
     fun exportCsv(uri: String, allTime: Boolean) {
