@@ -6,7 +6,7 @@ Optional. Personal mode has no sync, no sign-in and no network use.
 | Role | Can do |
 |---|---|
 | Admin (exactly one) | Everything. Adds members, approves or rejects requests. Owns the household data. |
-| Reviewer | Proposes new, changed or deleted transactions and purchase requests. Nothing counts until the Admin approves, except money entries at or below the Admin's approval limit (default 0, so none), which the Admin's phone approves automatically (planned for 0.7.0, owner 2026-12-02). |
+| Reviewer | Proposes new, changed or deleted transactions and purchase requests. Nothing counts until the Admin approves, except money entries at or below the Admin's approval limit (default 0, so none), which the Admin's phone approves automatically (planned for 0.8.0, owner 2026-12-02). |
 | Read-only | Views data and reports. |
 
 ## Where data lives
