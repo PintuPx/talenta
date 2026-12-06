@@ -1,6 +1,9 @@
 # Changelog
 
 ## 0.3.1 (unreleased)
+**Fixed**
+- **Transactions** search keeps every letter you type and the cursor stays at the end; the list updates once you pause.
+
 **For contributors**
 - CI builds each commit once: on pushes to `main` and on every pull request (release branches through their pull request).
 - CI uses current GitHub Actions versions (checkout v7, setup-java v6, upload-artifact v7, setup-gradle v6 with the open-source basic cache).
