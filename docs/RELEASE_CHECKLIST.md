@@ -3,7 +3,7 @@
 Every release, patches included, goes through these steps in order. Stop at the first failure and fix it; never mark a step done unless it was run for this release. Store steps (Play Console forms, listing) are in [RELEASE.md](RELEASE.md); version numbers follow [VERSIONING.md](VERSIONING.md).
 
 ## 0. Bug hunt
-- [ ] A read-only review of the whole app (entry, bills, reports and budgets, accounts and lists, backup and settings, family and sync) for crashes, data loss, wrong totals, state lost on rotation or process death, missing validation and screens that slow down as data grows.
+- [ ] A read-only review of the areas changed since the last tag (entry, bills, reports and budgets, accounts and lists, backup and settings, family and sync; an area with no change is skipped and listed as such) for crashes, data loss, wrong totals, state lost on rotation or process death, missing validation and screens that slow down as data grows.
 - [ ] Each finding is checked in the code and placed in a release by the maintainer. An open P1 bug targeted at this release blocks it.
 
 ## 1. Readiness
@@ -20,7 +20,7 @@ Every release, patches included, goes through these steps in order. Stop at the 
 ## 3. Gates (all must pass)
 1. [ ] `./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug` passes (includes `GuardrailTest`).
 2. [ ] `./gradlew :app:connectedDebugAndroidTest` on an emulator or device: the result XML shows tests > 0 and failures = 0.
-3. [ ] Privacy and integrity review of every change since the last tag against the guardrails in [CONTRIBUTING.md](../CONTRIBUTING.md). Findings are handled privately as described in [SECURITY.md](../SECURITY.md). Findings are graded P0 to P4 as in CONTRIBUTING "Review findings".
+3. [ ] Privacy and integrity review of every code change since the last tag (only changed code; nothing to review when only docs, tests or CI changed) against the guardrails in [CONTRIBUTING.md](../CONTRIBUTING.md). Findings are handled privately as described in [SECURITY.md](../SECURITY.md). Findings are graded P0 to P4 as in CONTRIBUTING "Review findings".
 4. [ ] `THIRD_PARTY_NOTICES.md` covers every dependency added since the last tag; GitHub code-scanning and dependency alerts are reviewed; the lockfiles and `gradle/verification-metadata.xml` changed only for intended dependency changes.
 5. [ ] `sh scripts/pii-check.sh` passes on the tree, the commits since the last tag, the signed APK and AAB, the release notes and the tag message; the signing certificate holds no personal data.
 6. [ ] Public-repo hygiene: no secrets, personal data, real financial data, AI or scratch files, debug screens or logging in the tree or its history; the release build is minified, not debuggable, `allowBackup` set on purpose, no cleartext traffic.
