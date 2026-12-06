@@ -1,0 +1,20 @@
+# Weekly version-update proposals for Gradle libraries and pinned GitHub Actions (owner, 2026-12-03).
+# They are proposals only: each update is checked (license, changelog, merged manifest) and applied on
+# the release branch like any change; never merge one just because a bot opened it. Security update
+# pull requests stay off in the repository settings (security issues are handled privately).
+version: 2
+updates:
+  - package-ecosystem: gradle
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "Process work:"
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "Process work:"
