@@ -379,7 +379,7 @@ private fun PriceCard(state: ReportsUiState, vm: ReportsViewModel) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         OutlinedTextField(
-            value = state.selection.itemQuery,
+            value = vm.itemSearchText,
             onValueChange = vm::setItemQuery,
             leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
             label = { Text("Search items") },
