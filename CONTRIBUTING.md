@@ -14,10 +14,10 @@ The plan lives in [docs/FEATURES.md → Release plan](docs/FEATURES.md#release-p
 |---|---|
 | **0.2.1** | Hardening (fixes only), no database change: Android 9-10 Private mode, pre-push hook, real-phone check, CI |
 | **0.3.0** | Faster entry: calculations in amount fields, category panel with icons and typing, rearrange categories, default account, repeat every 2 months, in-app bug report with share; no database change |
-| **0.3.1** | Fixes, with a database update for member order and people on repeating entries |
-| **0.4.0** | Add items to a new expense: one expense from a bill with many lines (a blocking item, released on its own) |
-| **0.4.1** | Fixes only, no database change |
-| **0.4.2** | Fixes only, no database change |
+| **0.3.1** | Fixes, with a database update for member order and people on repeating entries; module step 1 (no visible change) |
+| **0.4.0** | Add items to a new expense: one expense from a bill with many lines (a blocking item, released on its own); module step 2 |
+| **0.4.1** | Fixes only, no database change; module step 3 |
+| **0.4.2** | Fixes only, no database change; module step 4 |
 | **0.5.0** | Everyday entry: drafts and planned entries, repeating "Ask me first", group by shop, month close review, quantity and price per unit, move between private and shared, link an expense to a tag, stock items with Track stock and price per base quantity; one database change |
 | **0.6.0** | Settings in History (one database change), fixed Add button; the rest is planned after 0.5.0 ships |
 | **0.7.0** | Money planning: prepaid card with reloads you confirm, expense and income forecast, mode badge, shop page, What's new, encrypted backup, choose Home cards, accessibility and code style checks in tests; no database change |
@@ -58,6 +58,7 @@ How work is ordered:
 - **Forms survive rotation and process death (owner, 2026-12-03).** A screen where you type or pick values keeps them when the phone rotates or Android stops the app in the background, with a test that recreates the screen (`StateRestorationTester`) or its ViewModel (`SavedStateHandle`).
 - **Check outside facts (owner, 2026-12-03).** Library versions, API behaviour and Android or Google Play rules are checked in the official documentation or release notes before relying on them; name the source in the plan row or pull request.
 - **Review findings (owner, 2026-12-03).** Every finding from a review, by a person or a coding assistant, names the code or behaviour it affects, the reasoning, and a severity on the same scale as plan priorities: **P0** confirmed or highly likely money data corruption, irreversible data loss, serious security exposure or a release-blocking failure; **P1** wrong money calculation, broken core workflow, unsafe migration or material security weakness; **P2** limited-impact defect, important missing test, accessibility or privacy problem; **P3** minor defect; **P4** nice to have. P0 and P1 are fixed before the change is accepted; P2 is fixed, or assessed with a written reason, before release; P3 and P4 may wait with a reason. Confirmed defects, possible risks and style preferences are reported apart. Never downgrade a finding, or weaken, skip or delete a test, to get a green build; a finding that can't be reproduced is recorded with what was tried, not marked fixed. Security findings are reported privately (SECURITY.md).
+- **Where new code goes (owner, 2026-12-03).** The app is moving to core and feature modules step by step ([docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) "Module plan"). Put new code in the package that becomes its module: a screen area in its own `ui/<area>` package, anything two areas share in `ui/common`, money rules in `domain/`. Never import another screen area's package; `GuardrailTest` checks it.
 - **Recorded design choices.** [docs/DECISIONS.md](docs/DECISIONS.md) lists the choices that shape the app (owner, 2026-12-03). Changing one needs the maintainer's OK and a new entry that replaces the old one.
 - **New dependencies:** check the license first and add it to [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 - **No secrets** in commits (keystores, passwords, API keys).
