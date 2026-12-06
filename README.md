@@ -86,8 +86,8 @@ A plan, not a promise; details and priorities are in [docs/FEATURES.md → Relea
 | **0.2.1** | Fixes: Scan bill reads two-line GST bills, "For" people field, Android 9-10 Private mode, History dates, posted bills after deleting entries |
 | **0.3.0** | Faster entry: sums in amount fields, a category panel with icons and typing (Recent and Default order), rearrange categories, default account, repeat every 2 months, in-app bug report you can share by email or WhatsApp |
 | **0.3.1** (current) | Fixes: category panel steps, Save under the required fields, search boxes keep every letter, day totals in Transactions, family members made active or inactive, month close asks first; no database change |
-| **0.4.0** | Add items to a new expense: one expense from a bill with many lines (a blocking item, released on its own); module steps 1 and 2 |
-| **0.4.1** | Fixes, with a database update for member order and people on repeating entries; module step 3 |
+| **0.4.0** | Add items to a new expense: one expense from a bill with many lines (a blocking item, released on its own); module step 1 |
+| **0.4.1** | Fixes, with a database update for member order and people on repeating entries; module steps 2 and 3 |
 | **0.4.2** | Fixes only, no database change; module step 4 |
 | **0.5.0** | Everyday entry: quick drafts and planned entries you confirm, repeating entries that ask first, transactions grouped by shop, a better month close, quantities like 5 × ₹30 (also read from bill photos) with price per unit and the bill behind each price, move an entry between private and shared, link an expense to a tag, household stock items with units, pack sizes and item prices per 100 g or per litre |
 | **0.6.0** | Settings and app actions in History, a fixed Add button on Home; the rest is planned after 0.5.0 ships |
