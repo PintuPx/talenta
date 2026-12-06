@@ -3,6 +3,7 @@
 ## 0.3.1 (unreleased)
 **Fixed**
 - **Category** panel: the Default tab shows main groups first again; tap one to see its groups, with "All ‹main group›" first. Back goes up to the main groups, then closes the panel. (Changed in 0.3.0.)
+- **New/edit transaction**: Save sits right under the required fields (amount, category, account, date), so you no longer scroll past the optional fields to reach it. On a small screen or with a large font the whole form scrolls as one list.
 - **Transactions** search keeps every letter you type and the cursor stays at the end; the list updates once you pause.
 
 **For contributors**

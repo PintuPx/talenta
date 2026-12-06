@@ -2,7 +2,10 @@ package com.homebudget.app.ui.edit
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -51,6 +54,7 @@ import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -58,6 +62,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
@@ -214,6 +220,8 @@ data class EditFormActions(
     val onManageMembers: () -> Unit = {},
 )
 
+private const val FIXED_PART_MAX_SHARE = 0.6f
+
 private enum class FormDialog { ACCOUNT, TO_ACCOUNT, CATEGORY, DATE, TIME, REPEAT }
 
 /** Stateless form, so it can be UI-tested without Hilt or a database. */
@@ -222,16 +230,7 @@ private enum class FormDialog { ACCOUNT, TO_ACCOUNT, CATEGORY, DATE, TIME, REPEA
 fun EditTransactionForm(state: EditFormState, actions: EditFormActions, modifier: Modifier = Modifier) {
     var dialog by remember { mutableStateOf<FormDialog?>(null) }
     val amountInput = rememberAmountInputController()
-    // The operator row sits under the scrolling form, so it ends up directly above the keyboard.
-    Column(modifier.fillMaxSize().imePadding()) {
-    Column(
-        Modifier
-            .weight(1f)
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
+    val requiredFields: @Composable ColumnScope.() -> Unit = {
         if (state.monthLocked) {
             LockedMonthNotice(monthLabel = state.date.month.name.lowercase().replaceFirstChar { it.uppercase() })
         }
@@ -297,25 +296,6 @@ fun EditTransactionForm(state: EditFormState, actions: EditFormActions, modifier
             Text(hint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
 
-        if (state.type == TransactionType.EXPENSE && !state.isRefund) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .clickable(role = Role.Switch) { actions.onRefund(!state.isRefund) },
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text("This is a refund", style = MaterialTheme.typography.bodyLarge)
-                    Text(
-                        "Money returned to you for a purchase. It increases the account balance and reduces spending in this category.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Switch(checked = state.isRefund, onCheckedChange = null)
-            }
-        }
-
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             SelectField(
                 label = if (state.repeat != null) (if (state.isRule) "Next date" else "First date") else "Date",
@@ -333,6 +313,57 @@ fun EditTransactionForm(state: EditFormState, actions: EditFormActions, modifier
                 showArrow = false,
                 modifier = Modifier.weight(1f),
             )
+        }
+    }
+    val saveBlock: @Composable ColumnScope.() -> Unit = {
+        // Save is green for income and red for expense (the type is also shown in the selector above
+        // and in the button text, so color is never the only cue). Transfers keep the primary color.
+        val fc = LocalFinanceColors.current
+        val saveColors = when (state.type) {
+            TransactionType.INCOME -> ButtonDefaults.buttonColors(containerColor = fc.income, contentColor = fc.onIncome)
+            TransactionType.EXPENSE -> ButtonDefaults.buttonColors(containerColor = fc.expense, contentColor = fc.onExpense)
+            TransactionType.TRANSFER -> ButtonDefaults.buttonColors()
+        }
+        Button(
+            onClick = actions.onSave,
+            enabled = !state.saving,
+            colors = saveColors,
+            modifier = Modifier.fillMaxWidth().height(52.dp).testTag("save"),
+        ) {
+            Text(
+                when {
+                    state.isRule -> "Save repeating transaction"
+                    state.isEdit -> "Save changes"
+                    state.repeat != null -> "Save and repeat"
+                    state.type == TransactionType.INCOME -> "Save income"
+                    state.type == TransactionType.EXPENSE -> "Save expense"
+                    else -> "Save transfer"
+                }
+            )
+        }
+
+        state.generalError?.let {
+            Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+        }
+    }
+    val optionalFields: @Composable ColumnScope.() -> Unit = {
+        if (state.type == TransactionType.EXPENSE && !state.isRefund) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clickable(role = Role.Switch) { actions.onRefund(!state.isRefund) },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("This is a refund", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        "Money returned to you for a purchase. It increases the account balance and reduces spending in this category.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(checked = state.isRefund, onCheckedChange = null)
+            }
         }
 
         if (state.canRepeat) {
@@ -486,39 +517,49 @@ fun EditTransactionForm(state: EditFormState, actions: EditFormActions, modifier
                 leadingIcon = { Icon(Icons.Filled.Repeat, contentDescription = null, modifier = Modifier.size(18.dp)) },
             )
         }
-
-        state.generalError?.let {
-            Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
-        }
-
-        // Save is green for income and red for expense (the type is also shown in the selector above
-        // and in the button text, so color is never the only cue). Transfers keep the primary color.
-        val fc = LocalFinanceColors.current
-        val saveColors = when (state.type) {
-            TransactionType.INCOME -> ButtonDefaults.buttonColors(containerColor = fc.income, contentColor = fc.onIncome)
-            TransactionType.EXPENSE -> ButtonDefaults.buttonColors(containerColor = fc.expense, contentColor = fc.onExpense)
-            TransactionType.TRANSFER -> ButtonDefaults.buttonColors()
-        }
-        Button(
-            onClick = actions.onSave,
-            enabled = !state.saving,
-            colors = saveColors,
-            modifier = Modifier.fillMaxWidth().height(52.dp).testTag("save"),
-        ) {
-            Text(
-                when {
-                    state.isRule -> "Save repeating transaction"
-                    state.isEdit -> "Save changes"
-                    state.repeat != null -> "Save and repeat"
-                    state.type == TransactionType.INCOME -> "Save income"
-                    state.type == TransactionType.EXPENSE -> "Save expense"
-                    else -> "Save transfer"
-                }
-            )
-        }
         Spacer(Modifier.navigationBarsPadding())
     }
-    AmountOperatorRow(amountInput)
+    val singleScroll = rememberScrollState()
+    val optionalScroll = rememberScrollState()
+    // The operator row sits under the form, so it ends up directly above the keyboard.
+    Column(modifier.fillMaxSize().imePadding()) {
+        // Required fields and Save stay fixed on top; optional fields scroll below. When the fixed part would take
+        // more than 60% of the room left (large font, landscape, keyboard open) everything scrolls as one list.
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+            val availablePx = with(LocalDensity.current) { maxHeight.toPx() }
+            var fixedPx by remember { mutableIntStateOf(0) }
+            val oneList = fixedPx > availablePx * FIXED_PART_MAX_SHARE
+            // Only an error on a required field or a save failure needs the top of the single list.
+            val hasError = state.errors.isNotEmpty() || state.generalError != null
+            LaunchedEffect(state.errors, state.generalError) {
+                if (oneList && hasError) singleScroll.animateScrollTo(0)
+            }
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .then(if (oneList) Modifier.verticalScroll(singleScroll) else Modifier.fillMaxHeight()),
+            ) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .onSizeChanged { fixedPx = it.height }
+                        .padding(start = 16.dp, top = 16.dp, end = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    requiredFields()
+                    saveBlock()
+                }
+                Column(
+                    (if (oneList) Modifier else Modifier.weight(1f).verticalScroll(optionalScroll))
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    optionalFields()
+                }
+            }
+        }
+        AmountOperatorRow(amountInput)
     }
 
     when (dialog) {
