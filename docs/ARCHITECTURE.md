@@ -63,6 +63,8 @@ ui (Compose screens, ViewModels) ──► data (repositories) ──► Room / 
 
 ## Key decisions
 
+Product, money and code decisions with what was not chosen and their consequences are in [DECISIONS.md](DECISIONS.md); this table lists the implementation choices.
+
 | Decision | Reason |
 |---|---|
 | Money as `Long` hundredths | Exact arithmetic. See [ACCOUNTING_RULES.md](ACCOUNTING_RULES.md). |

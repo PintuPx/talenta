@@ -39,7 +39,7 @@ Every release, patches included, goes through these steps in order. Stop at the 
 ## 5. Docs
 - [ ] `docs/STATUS.md`: a section for this version with the real test counts, lint result, devices used and what is still unverified.
 - [ ] `docs/FEATURES.md`: this release's rows moved to the shipped tables with **Released in**, each naming its test classes; **Known issues** lists every open bug that affects this version.
-- [ ] Every doc that describes a changed screen, label, setting or rule is checked against the code (`USER_GUIDE.md`, `README.md`, `CONTRIBUTING.md`, `ACCOUNTING_RULES.md`, `ARCHITECTURE.md`, `SYNC.md`, `privacy-policy.md`, `RELEASE.md`, `VERSIONING.md`). A stale doc blocks the release.
+- [ ] Every doc that describes a changed screen, label, setting or rule is checked against the code (`USER_GUIDE.md`, `README.md`, `CONTRIBUTING.md`, `ACCOUNTING_RULES.md`, `ARCHITECTURE.md`, `DECISIONS.md`, `SYNC.md`, `privacy-policy.md`, `RELEASE.md`, `VERSIONING.md`). A stale doc blocks the release.
 
 ## 6. Publish (each step needs the maintainer's OK)
 - [ ] Commits and tags use a GitHub noreply email and UTC times.
