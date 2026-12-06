@@ -143,4 +143,51 @@ class ExpenseFamilyActivationTest {
         assertEquals(listOf(uid), family.observeActiveTags().first().map { it.uid })
         assertEquals(3, db.entityVersionDao().latestApprovedForSpace("family_tag", uid, false)?.version)
     }
+
+    @Test
+    fun inactiveListsHoldAMemberAndATagOnlyWhileInactiveAndVersionsAreWritten() = runTest {
+        val person = family.addPerson("Fake Person A")
+        val tag = family.addTag("Fake Tag")
+        assertTrue(family.observeInactivePeople().first().isEmpty())
+        assertTrue(family.observeInactiveTags().first().isEmpty())
+
+        family.deactivatePerson(person)
+        family.deactivateTag(tag)
+
+        assertEquals(listOf(person), family.observeInactivePeople().first().map { it.uid })
+        assertEquals(listOf(tag), family.observeInactiveTags().first().map { it.uid })
+        assertTrue(family.observeActivePeople().first().isEmpty())
+        assertTrue(family.observeActiveTags().first().isEmpty())
+        assertEquals(2, db.entityVersionDao().latestApprovedForSpace("family_person", person, false)?.version)
+        assertEquals(2, db.entityVersionDao().latestApprovedForSpace("family_tag", tag, false)?.version)
+
+        family.activatePerson(person)
+        family.activateTag(tag)
+
+        assertTrue(family.observeInactivePeople().first().isEmpty())
+        assertTrue(family.observeInactiveTags().first().isEmpty())
+        assertEquals(listOf(person), family.observeActivePeople().first().map { it.uid })
+        assertEquals(listOf(tag), family.observeActiveTags().first().map { it.uid })
+        assertEquals(3, db.entityVersionDao().latestApprovedForSpace("family_person", person, false)?.version)
+        assertEquals(3, db.entityVersionDao().latestApprovedForSpace("family_tag", tag, false)?.version)
+    }
+
+    @Test
+    fun makingAMemberInactiveKeepsPastSharesUnchanged() = runTest {
+        val a = family.addPerson("Fake Person A")
+        val b = family.addPerson("Fake Person B")
+        family.saveTransactionShares(
+            transactionUid = "past-transaction-uid",
+            totalMinor = 10,
+            personUids = setOf(a, b),
+            privateSpace = false,
+            month = 202611,
+        )
+        val before = family.transactionShares("past-transaction-uid", privateSpace = false)
+
+        family.deactivatePerson(a)
+
+        assertEquals(before, family.transactionShares("past-transaction-uid", privateSpace = false))
+        assertEquals(listOf(b), family.observeActivePeople().first().map { it.uid })
+    }
 }

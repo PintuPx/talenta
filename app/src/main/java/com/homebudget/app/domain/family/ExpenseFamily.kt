@@ -40,6 +40,8 @@ interface ExpenseFamilyRepository {
     fun observeActivePeople(): Flow<List<ExpensePerson>>
     fun observeAllPeople(): Flow<List<ExpensePerson>>
     fun observeActiveTags(): Flow<List<ExpenseTag>>
+    fun observeInactivePeople(): Flow<List<ExpensePerson>>
+    fun observeInactiveTags(): Flow<List<ExpenseTag>>
     fun observeTagLinks(): Flow<List<ExpensePersonTag>>
     suspend fun addPerson(name: String): String
     suspend fun deactivatePerson(uid: String)
