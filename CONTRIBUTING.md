@@ -8,7 +8,7 @@ Please follow our [Code of Conduct](CODE_OF_CONDUCT.md) in all project spaces.
 Install the guardrail hooks once per clone: `git config core.hooksPath scripts/git-hooks`. They block commits and pushes that contain secrets, keystores, private notes, personal emails or phone numbers, commits without a GitHub noreply email, and code that fails the unit tests. They also block personal or machine data: real names, home-folder paths with a user name, computer names, IP and MAC addresses, and photos with metadata (`scripts/pii-check.sh`). CI runs the same check on every push and pull request. None of these checks can be switched off; do not bypass them with `--no-verify`.
 
 ## Release plan and what to work on
-The plan lives in [docs/FEATURES.md → Release plan](docs/FEATURES.md#release-plan). Version numbers, upgrade guarantees and deprecation follow [docs/VERSIONING.md](docs/VERSIONING.md). Every planned item has a **priority** (P1 must, P2 should, P3 could) and a **target release**.
+The plan lives in [docs/FEATURES.md → Release plan](docs/FEATURES.md#release-plan). Version numbers, upgrade guarantees and deprecation follow [docs/VERSIONING.md](docs/VERSIONING.md). Every planned item has a **priority** (P1 must, P2 should, P3 could, P4 nice to have) and a **target release**.
 
 | Release | Focus |
 |---|---|
@@ -28,7 +28,7 @@ The plan lives in [docs/FEATURES.md → Release plan](docs/FEATURES.md#release-p
 
 How work is ordered:
 - **Security issues first, then bugs, then features.** Security issues are handled privately and never appear in the plan, issues, pull requests, commit messages or release notes. Bugs are marked `Bug:` in the plan.
-- Within a type, P1 before P2 before P3. A release is not cut while a P1 targeted at it is unfinished.
+- Within a type, P1 before P2 before P3 before P4. A release is not cut while a P1 targeted at it is unfinished.
 - Pick an item from the **next** release when you can. Changing an item's priority or target needs the maintainer's OK, so ask in an issue first.
 - Found a security problem? Don't open a public issue, and don't describe it in a pull request or commit message; report it privately as described in [SECURITY.md](SECURITY.md).
 
@@ -44,7 +44,7 @@ How work is ordered:
 - **Database changes** need a version bump, an exported schema (`app/schemas`), an explicit `Migration` and a `MigrationTest`. Destructive migrations are not accepted.
 - **Proper fixes only.** Fix and build things the proper way, not with workarounds. Don't overload an existing field, store one kind of record as another, or hide a symptom to avoid a schema change, a backup format bump or the release size limit. If the proper design costs more, say so in the plan or pull request.
 - **A patch may restore behaviour a release changed.** If a release changed how something works and the old way is wanted back, restoring it counts as a fix and can go in a patch. Mark it `Bug:` and name the release that changed it. Patch limits still apply: no database or backup format change, no new permission or dependency.
-- **Patches stay small.** A patch holds at most 25 fixes (process work such as CI doesn't count) and no large fix (about a week of work or a new screen; that goes in the next minor). P1 fixes go first; what doesn't fit moves to the next patch (0.3.1, then 0.3.2), lowest priority first.
+- **Patches stay small.** A patch holds at most 25 fixes (process work such as CI doesn't count) and no large fix (about a week of work or a new screen; that goes in the next minor). P1 fixes go first; what doesn't fit moves to the next patch (0.3.1, then 0.3.2), lowest priority first. Bugs that one change fixes (same cause, or the same fix in the same code) are planned as one fix, one commit, and counted once; bugs that only share a screen stay separate. When you report a bug, first check the open bugs in every release: if one change fixes it together with an open bug, add it to that bug; if an open bug changes the same code in another release, say so, so both can be planned in one release; and plan the fix the way any later planned rule needs, so it isn't redone. A patch holds at most one P4 (nice to have) fix; others move to the next patch.
 - **UI approval before code.** Any change to what a screen looks like (new feature, improvement, or a bug fix that changes a layout) starts with a mockup that uses made-up data, approved by the owner before implementation. Then, during coding, whenever the real screen can be built before its logic (always for large items: a new screen or subsystem, a schema change, or about a week of work), it is built first with made-up data and approved from screenshots before storage and logic are built. Mockups and sample-data screens are never committed to the app.
 - **New dependencies:** check the license first and add it to [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 - **No secrets** in commits (keystores, passwords, API keys).

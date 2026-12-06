@@ -1,6 +1,6 @@
 # Talenta: feature reference
 
-One line per feature. **Where** is the path in the app. Status: ✅ checked on a real phone · 🧪 unit-tested, device testing pending · 🚫 code started but hidden (often a prototype screen with sample data; see the row) · ⏳ planned, not built. Released in = first version with the feature. Priority: P1 must, P2 should, P3 could. The release plan at the end is a plan, subject to change, not a promise.
+One line per feature. **Where** is the path in the app. Status: ✅ checked on a real phone · 🧪 unit-tested, device testing pending · 🚫 code started but hidden (often a prototype screen with sample data; see the row) · ⏳ planned, not built. Released in = first version with the feature. Priority: P1 must, P2 should, P3 could, P4 nice to have. The release plan at the end is a plan, subject to change, not a promise.
 
 ## Money basics
 | Feature | Where | Released in | Notes |
