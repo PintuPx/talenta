@@ -87,6 +87,7 @@ A plan, not a promise; details and priorities are in [docs/FEATURES.md → Relea
 | **0.3.0** (current) | Faster entry: sums in amount fields, a category panel with icons and typing (Recent and Default order), rearrange categories, default account, repeat every 2 months, in-app bug report you can share by email or WhatsApp |
 | **0.3.1, 0.3.2** | Fixes only, no database change |
 | **0.4.0** | Everyday entry: quick drafts and planned entries you confirm, repeating entries that ask first, transactions grouped by shop, a fixed Add button, a better month close, add items to a new expense, quantities like 5 × ₹30 (also read from bill photos) with price per unit and the bill behind each price, move an entry between private and shared, link an expense to a tag |
+| **0.4.1** | Fixes only, no database change |
 | **0.5.0** | Settings and app actions in History; the rest is planned after 0.4.0 ships |
 | **0.6.0** | Money planning: prepaid cards with reloads you confirm, expected spending, income and savings for the month, a mode badge with the app version, a page per shop, a What's new note after each update, password-protected backup |
 | **0.7.0** | Family sharing between phones over local Wi-Fi, roles and approvals |
