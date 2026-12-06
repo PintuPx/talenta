@@ -61,6 +61,24 @@ ui (Compose screens, ViewModels) ──► data (repositories) ──► Room / 
   Robolectric. The deliberate interfaces are `BackupStorage`, because a second implementation (cloud)
   is planned, and `BillTextRecognizer`, so tests can run without ML Kit.
 
+## Module plan (owner, 2026-12-03; DECISIONS D20)
+Target layout, reached step by step without changing what the app does:
+
+| Module | Holds | May depend on |
+|---|---|---|
+| `:core:model` | `domain/model` (pure Kotlin) | nothing |
+| `:core:domain` | the rest of `domain/` (pure Kotlin, money rules) | `:core:model` |
+| `:core:data` | Room, repositories, settings, backup, bill OCR and photos, sync, network guard | `:core:domain` |
+| `:core:ui` | theme, shared components, navigation routes | `:core:domain` |
+| `:feature:<area>` | one screen area each: entry, transactions, bills, reports, budgets, accounts, categories, recurring, settings, family, history, home | `:core:*` only, never another feature |
+| `:app` | `MainActivity`, navigation graph, Hilt application, wiring | everything |
+
+Rules:
+- **New code goes now in the package that becomes its module** (`ui/<area>` for a screen area, `ui/common` for anything two areas share) and never imports another area's package. `GuardrailTest` checks this from 0.3.1; today's imports between areas are listed there with their planned fix and may only shrink.
+- Package names never change when code moves, so Room tables, backup files, R8 rules and Hilt bindings stay the same.
+- Each step is its own process commit and must leave the app exactly as it was: the same tests pass (count not lower), schema JSON identical, release smoke test passes, merged manifest identical, APK size and cold start within the gate 8 limits.
+- A step in every release (owner, 2026-12-03): 0.3.1 package rule and check, shared build setup and `:core:model`; 0.4.0 `:core:domain`; 0.4.1 `:core:ui`; 0.4.2 `:core:data`; from 0.5.0 every new screen is a feature module and every release moves at least one existing area, starting with the areas it changes; before 1.0 `:app` is a shell.
+
 ## Key decisions
 
 Product, money and code decisions with what was not chosen and their consequences are in [DECISIONS.md](DECISIONS.md); this table lists the implementation choices.
