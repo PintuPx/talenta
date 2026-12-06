@@ -1,5 +1,8 @@
 package com.homebudget.app.ui.transactions
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -19,11 +22,14 @@ import com.homebudget.app.ui.common.TransactionRowModel
 import com.homebudget.app.ui.navigation.TransactionsRoute
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -63,7 +69,7 @@ data class TransactionListUiState(
 @OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
 class TransactionListViewModel @Inject constructor(
-    savedStateHandle: SavedStateHandle,
+    private val savedStateHandle: SavedStateHandle,
     accountRepository: AccountRepository,
     categoryRepository: CategoryRepository,
     transactionRepository: TransactionRepository,
@@ -76,7 +82,24 @@ class TransactionListViewModel @Inject constructor(
         ListFilters(accountId = initialAccount, month = if (initialAccount != null) null else YearMonth.now())
     )
 
-    private val results = filters.flatMapLatest { f ->
+    /**
+     * The text shown in the search box. Compose state, so each key press is in the box in the same
+     * frame (a StateFlow collected by the screen arrives a frame later and can move the cursor), and
+     * never taken from the results, so a slow search can't put an older text back.
+     */
+    var searchText by mutableStateOf(savedStateHandle.get<String>(QUERY_KEY) ?: "")
+        private set
+
+    /** The same text as saved state: survives process death and feeds the search. */
+    val query: StateFlow<String> = savedStateHandle.getStateFlow(QUERY_KEY, "")
+
+    /** The text the search runs on: typing settles for [SEARCH_DEBOUNCE_MS], clearing applies at once. */
+    @OptIn(FlowPreview::class)
+    private val searchQuery = query
+        .debounce { if (it.isEmpty()) 0L else SEARCH_DEBOUNCE_MS }
+        .distinctUntilChanged()
+
+    private val results = combine(filters, searchQuery) { f, q -> f.copy(query = q) }.flatMapLatest { f ->
         transactionRepository.observeFiltered(
             TransactionFilter(
                 range = f.month?.let(DateRange::month),
@@ -121,7 +144,10 @@ class TransactionListViewModel @Inject constructor(
         .catch { emit(TransactionListUiState(loading = false, error = "Could not load transactions")) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), TransactionListUiState(filters = filters.value))
 
-    fun setQuery(q: String) = filters.update { it.copy(query = q) }
+    fun setQuery(q: String) {
+        searchText = q
+        savedStateHandle[QUERY_KEY] = q
+    }
     fun setType(t: TransactionType?) = filters.update {
         // Clearing type-incompatible category filter avoids an impossible empty combination.
         val keepCategory = t == null || t != TransactionType.TRANSFER
@@ -133,5 +159,13 @@ class TransactionListViewModel @Inject constructor(
     fun previousMonth() = filters.update { it.copy(month = (it.month ?: YearMonth.now()).minusMonths(1)) }
     fun nextMonth() = filters.update { it.copy(month = (it.month ?: YearMonth.now()).plusMonths(1)) }
     fun setAllTime(allTime: Boolean) = filters.update { it.copy(month = if (allTime) null else YearMonth.now()) }
-    fun clearFilters() = filters.update { it.copy(type = null, accountId = null, categoryId = null, query = "") }
+    fun clearFilters() {
+        setQuery("")
+        filters.update { it.copy(type = null, accountId = null, categoryId = null) }
+    }
+
+    private companion object {
+        const val QUERY_KEY = "transactions_query"
+        const val SEARCH_DEBOUNCE_MS = 250L
+    }
 }

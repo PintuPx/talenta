@@ -70,6 +70,7 @@ fun TransactionListScreen(
     val state by vm.state.collectAsStateWithLifecycle()
     var picker by remember { mutableStateOf<Picker?>(null) }
     val f = state.filters
+    val searchText = vm.searchText
 
     Scaffold(
         topBar = {
@@ -98,12 +99,12 @@ fun TransactionListScreen(
     ) { padding ->
         Column(Modifier.padding(padding).fillMaxSize()) {
             OutlinedTextField(
-                value = f.query,
+                value = searchText,
                 onValueChange = vm::setQuery,
                 placeholder = { Text("Search notes, payee or category") },
                 leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
                 trailingIcon = {
-                    if (f.query.isNotEmpty()) IconButton(onClick = { vm.setQuery("") }) {
+                    if (searchText.isNotEmpty()) IconButton(onClick = { vm.setQuery("") }) {
                         Icon(Icons.Filled.Close, contentDescription = "Clear search")
                     }
                 },
@@ -136,7 +137,7 @@ fun TransactionListScreen(
                         label = { Text(f.categoryId?.let { id -> state.categories.firstOrNull { it.id == id }?.name } ?: "Category") },
                     )
                 }
-                if (f.activeCount > 0 || f.query.isNotEmpty()) {
+                if (f.activeCount > 0 || searchText.isNotEmpty()) {
                     TextButton(onClick = vm::clearFilters) { Text("Clear") }
                 }
             }
