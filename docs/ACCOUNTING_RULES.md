@@ -121,6 +121,12 @@ including, 00:00 on the first day of the next month.
   approved. Approving it is a change to the month, so it needs the month reopened first; rejecting it
   is allowed at any time. A bulk change that touches closed months is never applied silently: it lists the closed months
   and asks to skip them or cancel.
+- **Approval limit** (owner rule, 2026-12-02; target 0.7.0): the Admin sets **Approve automatically up to**,
+  default 0. At 0 every Reviewer change waits for the Admin. Above 0, a Reviewer's new or changed income,
+  expense or transfer whose amount (old and new) is at or below the limit is approved automatically by the
+  Admin's phone when it reads the change, and then counts like any approved entry. Deletes, bulk changes,
+  changes to accounts, categories, budgets or members, purchase requests and anything in a closed month
+  always wait for the Admin. Automatic approvals are recorded in History.
 - **Historical transactions** (before the current month) affect balances but not the current month's
   totals.
 

@@ -15,18 +15,19 @@ The plan lives in [docs/FEATURES.md → Release plan](docs/FEATURES.md#release-p
 | **0.2.1** | Hardening (fixes only), no database change: Android 9-10 Private mode, pre-push hook, real-phone check, CI |
 | **0.3.0** | Faster entry: calculations in amount fields, category panel with icons and typing, rearrange categories, default account, repeat every 2 months, in-app bug report with share; no database change |
 | **0.3.1, 0.3.2** | Fixes only, no database change |
-| **0.4.0** | Everyday entry: drafts and planned entries, repeating "Ask me first", group by shop, fixed Add button, month close review, Add items on New expense, quantity and price per unit, move between private and shared, link an expense to a tag; one database change |
+| **0.4.0** | Everyday entry: drafts and planned entries, repeating "Ask me first", group by shop, month close review, Add items on New expense, quantity and price per unit, move between private and shared, link an expense to a tag, stock items with Track stock and price per base quantity; one database change |
 | **0.4.1** | Fixes only, no database change |
-| **0.5.0** | Settings in History (one database change); the rest is planned after 0.4.0 ships |
-| **0.6.0** | Money planning: prepaid card with reloads you confirm, expense and income forecast, mode badge, shop page, What's new, encrypted backup; no database change |
-| **0.7.0** | Family sharing: encrypted local Wi-Fi sync, roles, Admin approval |
-| **0.8.0** | Optional encrypted Google Drive sync, inventory requests, buying list, purchase suggestions |
-| **0.9.0** | Money tools: fuel mileage, money lent and borrowed, account types (built-in and your own), card statement and due day, calculations and calculator |
+| **0.5.0** | Settings in History (one database change), fixed Add button; the rest is planned after 0.4.0 ships |
+| **0.6.0** | Money planning: prepaid card with reloads you confirm, expense and income forecast, mode badge, shop page, What's new, encrypted backup, choose Home cards; no database change |
+| **0.7.0** | Family sharing: encrypted local Wi-Fi sync, roles, Admin approval with swipe and an approval limit |
+| **0.8.0** | Optional encrypted Google Drive sync, inventory requests, buying list, purchase suggestions, delete bill photo after approval, app lock |
+| **0.9.0** | Money tools: fuel mileage, money lent and borrowed, account types (built-in, fixed deposit, loan and your own), card statement and due day, calculations and calculator, balance correction, bill tax and totals check, reminders |
 | **0.10.0** | Payments and item names: share a payment, payee-to-shop mapping, duplicate check, pay a bill in parts, item names |
-| **0.11.0** | Organise and tidy (offline): archive old years, place, price checks, feature suggestions |
+| **0.11.0** | Organise and tidy (offline): archive old years, place, price checks, feature suggestions, number and date format, category list export |
 | **0.12.0** | People on entries: default All with recent chips, people on transfers, unequal split, @name in notes, default per category, who paid and settling up, people on bill lines; category icon with an emoji or your own picture; one database change |
 | **0.13.0** | Performance: test data and benchmarks, baseline profile, totals and lists read only what they show, smoother lists; no database change |
-| **0.14.0** | Fast search with a full-text index; one database change |
+| **0.14.0** | Fast search with a full-text index; bill pages, kept bills and photos on entries; one database change |
+| **0.15.0** | Budget periods, warning levels, carry forward and comparison; savings goals; one database change |
 
 How work is ordered:
 - **Security issues first, then bugs, then features.** Security issues are handled privately and never appear in the plan, issues, pull requests, commit messages or release notes. Bugs are marked `Bug:` in the plan.
