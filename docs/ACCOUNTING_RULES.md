@@ -33,6 +33,11 @@ A transaction's `amount` is always **> 0**. The direction comes from the type, n
 | `EXPENSE` with `isRefund = true` | +amount to `accountId` | Reduces expense (refund) |
 | `TRANSFER` | −amount from `accountId`, +amount to `toAccountId` | **Nothing**: never income or expense |
 
+**Three top-level types (owner, 2026-12-06):** Income, Expense and Transfer are the only top-level
+transaction types. A new money feature is a kind of one of them (as a refund is a kind of expense, and money
+lent is a transfer to a Lent account), never a fourth type. Changing what a type means or how a kind is
+counted needs this file updated first.
+
 A transfer is **one row** that holds both sides (`accountId` → `toAccountId`), so its two sides can never
 get out of step. The repository enforces these rules before every write:
 
@@ -67,6 +72,21 @@ get out of step. The repository enforces these rules before every write:
 | Budget remaining | Limit − used (negative = overspent) |
 | Suggested budget | Net expense of each of the last 6 complete months before the current one (months with 0 ignored). 1-2 months: average, rounded half up. 3+ months: median (even count: average of the two middle values, rounded half up). Then rounded **up** to a multiple of 100 currency units. Integer math only; none when there is no history. Shown as "estimated" and never saved until the user accepts it. |
 | Wallet level | `remaining = limit − spent`. Over (spent > limit), Empty (remaining = 0), Full (> 75% left), Three quarters (> 50%), Half (> 25%), otherwise Low. |
+
+## Missing income
+
+Recording income is optional (owner, 2026-12-06). A period with no `INCOME` entry means income was **not
+recorded**, not that it was zero:
+
+- Totals keep the formulas above (income sums to 0, net savings = −net expense); stored data and CSV export
+  are unchanged.
+- Screens must not present that as certain: no "Overspent", negative savings or savings rate for such a
+  period; they say "No income recorded" and show what was spent. Forecasts don't show expected savings
+  without recorded income.
+- "Income recorded" is decided by the count of income entries in the period, space and filter shown, never
+  by the sum. Partial income can't be detected; a period with any income shows its figures.
+- Planned in 0.8.0 (FEATURES "say No income recorded instead of showing a loss"). Until then, Home, Reports
+  and Month close show "Overspent" for a period with expenses and no income.
 
 Periods are half-open: `[start, endExclusive)`. A month runs from 00:00 on day 1 up to, but not
 including, 00:00 on the first day of the next month.

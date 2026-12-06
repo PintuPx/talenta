@@ -21,7 +21,7 @@ The plan lives in [docs/FEATURES.md → Release plan](docs/FEATURES.md#release-p
 | **0.5.0** | Everyday entry: drafts and planned entries, repeating "Ask me first", group by shop, month close review, quantity and price per unit, move between private and shared, link an expense to a tag, stock items with Track stock and price per base quantity; one database change |
 | **0.6.0** | Settings in History (one database change), fixed Add button; the rest is planned after 0.5.0 ships |
 | **0.7.0** | Money planning: prepaid card with reloads you confirm, expense and income forecast, mode badge, shop page, What's new, encrypted backup, choose Home cards, accessibility and code style checks in tests; no database change |
-| **0.8.0** | Family sharing: encrypted local Wi-Fi sync, roles, Admin approval with swipe and an approval limit |
+| **0.8.0** | Family sharing: encrypted local Wi-Fi sync, roles, Admin approval with swipe and an approval limit; "No income recorded" instead of a loss |
 | **0.9.0** | Optional encrypted Google Drive sync, inventory requests, buying list, purchase suggestions, delete bill photo after approval, app lock |
 | **0.10.0** | Money tools: fuel mileage, money lent and borrowed, account types (built-in, fixed deposit, loan and your own), card statement and due day, calculations and calculator, balance correction, bill tax and totals check, reminders |
 | **0.11.0** | Payments and item names: share a payment, payee-to-shop mapping, duplicate check, pay a bill in parts, item names |
