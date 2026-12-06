@@ -40,12 +40,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.homebudget.app.data.repository.TransactionSort
+import com.homebudget.app.domain.finance.PeriodSummary
 import com.homebudget.app.domain.model.CategoryKind
 import com.homebudget.app.domain.model.TransactionType
 import com.homebudget.app.ui.common.ChoiceDialog
@@ -56,6 +58,7 @@ import com.homebudget.app.ui.common.LocalMoneyFormatter
 import com.homebudget.app.ui.common.MonthSelector
 import com.homebudget.app.ui.common.TransactionRow
 import com.homebudget.app.ui.theme.LocalFinanceColors
+import java.time.LocalDate
 
 private enum class Picker { TYPE, ACCOUNT, CATEGORY, SORT }
 
@@ -167,12 +170,7 @@ fun TransactionListScreen(
                             }
                         }) { item ->
                             when (item) {
-                                is ListItem.Header -> Text(
-                                    DateFormats.dayLabel(item.date),
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp).semantics { heading() },
-                                )
+                                is ListItem.Header -> DayHeader(item.date, item.summary)
                                 is ListItem.Row -> TransactionRow(item.model, onClick = { onOpenTransaction(item.model.transaction.id) })
                             }
                         }
@@ -247,6 +245,46 @@ private fun TotalsBar(state: TransactionListUiState) {
             Text("Out ${fmt.format(state.summary.netExpense)}", style = MaterialTheme.typography.bodySmall, color = fc.expense)
         }
         HorizontalDivider()
+    }
+}
+
+/** The day label with that day's spent (and income, when there is some). A transfer-only day shows no totals. */
+@Composable
+internal fun DayHeader(date: LocalDate, summary: PeriodSummary) {
+    val fmt = LocalMoneyFormatter.current
+    val fc = LocalFinanceColors.current
+    val label = DateFormats.dayLabel(date)
+    val showSpent = summary.grossExpense > 0 || summary.refunds > 0
+    val showIncome = summary.income > 0
+    val spent = fmt.format(summary.netExpense)
+    val income = fmt.format(summary.income)
+    val description = buildString {
+        append(label)
+        if (showSpent) append(", spent ").append(spent)
+        if (showIncome) append(", income ").append(income)
+    }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 4.dp)
+            .semantics(mergeDescendants = true) {
+                heading()
+                contentDescription = description
+            },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(label, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+        if (showSpent || showIncome) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (showSpent) Text("Spent $spent", style = MaterialTheme.typography.bodySmall, color = fc.expense)
+                if (showIncome) Text(
+                    if (showSpent) "· Income $income" else "Income $income",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = fc.income,
+                )
+            }
+        }
     }
 }
 

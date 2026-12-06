@@ -51,7 +51,8 @@ data class ListFilters(
 }
 
 sealed interface ListItem {
-    data class Header(val date: LocalDate) : ListItem
+    /** A day heading with that day's totals, from the rows shown under it. */
+    data class Header(val date: LocalDate, val summary: PeriodSummary) : ListItem
     data class Row(val model: TransactionRowModel) : ListItem
 }
 
@@ -122,11 +123,16 @@ class TransactionListViewModel @Inject constructor(
         val rows = txns.map { TransactionRowModel.from(it, accountMap, categoryMap) }
         val grouped = f.sort == TransactionSort.NEWEST || f.sort == TransactionSort.OLDEST
         val items = if (grouped) {
+            // Rows grouped by day once, so each header sums only its own day's rows (not every row per header).
+            val byDay = txns.groupBy { it.occurredAt.toLocalDate() }
             buildList<ListItem> {
                 var last: LocalDate? = null
                 rows.forEach { r ->
                     val d = r.transaction.occurredAt.toLocalDate()
-                    if (d != last) { add(ListItem.Header(d)); last = d }
+                    if (d != last) {
+                        add(ListItem.Header(d, FinanceRules.summarize(byDay.getValue(d), DateRange.days(d, d))))
+                        last = d
+                    }
                     add(ListItem.Row(r))
                 }
             }

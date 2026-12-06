@@ -8,9 +8,24 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.homebudget.app.data.TestRepositories
 import com.homebudget.app.data.db.AppDatabase
 import com.homebudget.app.data.db.SeedDefaultsCallback
+import com.homebudget.app.data.repository.AccountRepository
+import com.homebudget.app.data.repository.IdentityProvider
+import com.homebudget.app.data.repository.RoomExpenseFamilyRepository
+import com.homebudget.app.data.repository.SnapshotJsonCodec
+import com.homebudget.app.data.repository.VersionedWriter
+import com.homebudget.app.data.repository.WriteIdentity
+import com.homebudget.app.data.settings.AppMode
+import com.homebudget.app.domain.family.FamilyRole
 import com.homebudget.app.data.repository.TransactionRepository
 import com.homebudget.app.data.settings.Space
 import com.homebudget.app.data.settings.SpaceProvider
+import com.homebudget.app.domain.model.Account
+import com.homebudget.app.domain.model.AccountType
+import com.homebudget.app.domain.model.CategoryKind
+import com.homebudget.app.domain.model.Transaction
+import com.homebudget.app.domain.model.TransactionType
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -28,6 +43,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.time.Clock
 import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.ZoneOffset
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -131,6 +148,91 @@ class TransactionListViewModelTest {
         val again = open(handle)
         assertEquals("Pet", again.searchText)
         waitFor { again.state.value.filters.query == "Pet" }
+    }
+
+    private fun at(day: Int, hour: Int = 9): LocalDateTime = LocalDateTime.of(2026, 11, day, hour, 0)
+
+    /** Day 19: spent 700 (500+200), refund 150, transfer 900. Day 20: income 3000, spent 1250. */
+    private fun seedTwoDays(): Pair<Long, Long> = runBlocking {
+        val cash = repos.accounts().observeAccounts().first().first().id
+        val other = repos.accounts().save(Account(name = "Test savings", type = AccountType.SAVINGS))
+        val expenseCat = repos.categories().observeCategories().first().first { it.kind == CategoryKind.EXPENSE }.id
+        val incomeCat = repos.categories().observeCategories().first().first { it.kind == CategoryKind.INCOME }.id
+        val tx = repos.transactions()
+        tx.save(Transaction(type = TransactionType.EXPENSE, amount = 500_00, accountId = cash, categoryId = expenseCat, occurredAt = at(19)))
+        tx.save(Transaction(type = TransactionType.EXPENSE, amount = 200_00, accountId = cash, categoryId = expenseCat, occurredAt = at(19, 11), note = "alpha"))
+        tx.save(Transaction(type = TransactionType.EXPENSE, amount = 150_00, accountId = cash, categoryId = expenseCat, isRefund = true, occurredAt = at(19, 12)))
+        tx.save(Transaction(type = TransactionType.TRANSFER, amount = 900_00, accountId = cash, toAccountId = other, occurredAt = at(19, 13)))
+        tx.save(Transaction(type = TransactionType.INCOME, amount = 3000_00, accountId = cash, categoryId = incomeCat, occurredAt = at(20)))
+        tx.save(Transaction(type = TransactionType.EXPENSE, amount = 1250_00, accountId = cash, categoryId = expenseCat, occurredAt = at(20, 11)))
+        cash to expenseCat
+    }
+
+    private fun headers(vm: TransactionListViewModel) =
+        vm.state.value.items.filterIsInstance<ListItem.Header>().associate { it.date to it.summary }
+
+    @Test
+    fun eachDayHeaderCarriesThatDaysTotals() {
+        seedTwoDays()
+        val vm = open()
+        vm.setAllTime(true)
+        waitFor { vm.state.value.count == 6 }
+
+        val h = headers(vm)
+        val d19 = h.getValue(LocalDate.of(2026, 11, 19))
+        assertEquals(700_00L, d19.grossExpense)
+        assertEquals(150_00L, d19.refunds)
+        assertEquals(550_00L, d19.netExpense) // the refund reduces spent
+        assertEquals(0L, d19.income) // the transfer counts nowhere
+        val d20 = h.getValue(LocalDate.of(2026, 11, 20))
+        assertEquals(1250_00L, d20.netExpense)
+        assertEquals(3000_00L, d20.income)
+        assertEquals(vm.state.value.summary.netExpense, h.values.sumOf { it.netExpense })
+        assertEquals(vm.state.value.summary.income, h.values.sumOf { it.income })
+    }
+
+    @Test
+    fun aFilterOrSearchOnlyCountsTheShownRows() {
+        seedTwoDays()
+        val vm = open()
+        vm.setAllTime(true)
+        vm.setType(TransactionType.EXPENSE)
+        waitFor { vm.state.value.count == 4 }
+        val d20 = headers(vm).getValue(LocalDate.of(2026, 11, 20))
+        assertEquals(0L, d20.income)
+        assertEquals(1250_00L, d20.netExpense)
+        assertEquals(vm.state.value.summary.netExpense, headers(vm).values.sumOf { it.netExpense })
+
+        vm.setType(null)
+        vm.setQuery("alpha")
+        waitFor { vm.state.value.count == 1 }
+        val only = headers(vm)
+        assertEquals(setOf(LocalDate.of(2026, 11, 19)), only.keys)
+        assertEquals(200_00L, only.getValue(LocalDate.of(2026, 11, 19)).netExpense)
+    }
+
+    @Test
+    fun aPrivateRowIsNotInTheSharedDayTotals() {
+        val (_, cat) = seedTwoDays()
+        runBlocking {
+            val privateSpace = object : SpaceProvider {
+                override val current: StateFlow<Space> = MutableStateFlow(Space.PRIVATE)
+            }
+            val identity = object : IdentityProvider {
+                override suspend fun current() = WriteIdentity("me", "You", FamilyRole.ADMIN, AppMode.PERSONAL)
+            }
+            val writer = VersionedWriter(db, clock, identity, privateSpace, SnapshotJsonCodec(db))
+            val family = RoomExpenseFamilyRepository(db, clock, writer)
+            val privateAccount = AccountRepository(db, clock, writer, privateSpace, repos.defaultAccounts)
+                .save(Account(name = "Test private", type = AccountType.CASH))
+            TransactionRepository(db, clock, writer, family, privateSpace).save(
+                Transaction(type = TransactionType.EXPENSE, amount = 999_00, accountId = privateAccount, categoryId = cat, occurredAt = at(20, 15)),
+            )
+        }
+        val vm = open()
+        vm.setAllTime(true)
+        waitFor { vm.state.value.count == 6 }
+        assertEquals(1250_00L, headers(vm).getValue(LocalDate.of(2026, 11, 20)).netExpense)
     }
 
     @Test
