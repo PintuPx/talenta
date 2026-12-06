@@ -43,8 +43,10 @@ interface ExpenseFamilyRepository {
     fun observeTagLinks(): Flow<List<ExpensePersonTag>>
     suspend fun addPerson(name: String): String
     suspend fun deactivatePerson(uid: String)
+    suspend fun activatePerson(uid: String)
     suspend fun addTag(name: String): String
     suspend fun deactivateTag(uid: String)
+    suspend fun activateTag(uid: String)
     suspend fun setTagMember(tagUid: String, personUid: String, assigned: Boolean)
     suspend fun transactionShares(transactionUid: String, privateSpace: Boolean): List<ExpenseShare>
     suspend fun saveTransactionShares(

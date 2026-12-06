@@ -4,6 +4,7 @@
 **Fixed**
 - **Category** panel: the Default tab shows main groups first again; tap one to see its groups, with "All ‹main group›" first. Back goes up to the main groups, then closes the panel. (Changed in 0.3.0.)
 - **New/edit transaction**: Save sits right under the required fields (amount, category, account, date), so you no longer scroll past the optional fields to reach it. On a small screen or with a large font the whole form scrolls as one list.
+- **Expense members and tags**: a new member always shows up: Members come first, the list makes room for the keyboard and scrolls to the new name, and tag cards show every member. Adding the name of an inactive member offers to make it active again.
 - **Transactions**: each day heading shows that day's spending and income, adding up exactly the entries shown (filters, search and Private mode included).
 - **Transactions** search keeps every letter you type and the cursor stays at the end; the list updates once you pause.
 

@@ -47,7 +47,13 @@ import javax.inject.Singleton
  */
 internal const val MAX_REPOSITORY_NAME = 100
 
-class IntegrityException(message: String) : IllegalArgumentException(message)
+open class IntegrityException(message: String) : IllegalArgumentException(message)
+
+/**
+ * A family member or tag cannot be added because an inactive one has that name.
+ * [uid] is the inactive entry, so the caller can offer to make it active again.
+ */
+class InactiveFamilyEntryException(val uid: String, val name: String, message: String) : IntegrityException(message)
 
 @Singleton
 class AccountRepository @Inject constructor(

@@ -1,0 +1,122 @@
+package com.homebudget.app.ui.familymembers
+
+import android.content.Context
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.homebudget.app.data.TestRepositories
+import com.homebudget.app.data.db.AppDatabase
+import com.homebudget.app.data.db.SeedDefaultsCallback
+import com.homebudget.app.ui.common.UserMessages
+import com.homebudget.app.ui.theme.AppTheme
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import org.junit.After
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.annotation.Config
+import java.time.Clock
+import java.time.Instant
+import java.time.ZoneOffset
+
+/** The Expense members and tags screen: Members first, re-activation offer, every member on a tag. */
+@OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(AndroidJUnit4::class)
+@Config(qualifiers = "w400dp-h2000dp")
+class FamilyMembersScreenTest {
+    @get:Rule val compose = createComposeRule()
+
+    private val clock = Clock.fixed(Instant.parse("2026-11-20T10:00:00Z"), ZoneOffset.UTC)
+    private lateinit var db: AppDatabase
+    private lateinit var repos: TestRepositories
+
+    @Before
+    fun setUp() {
+        Dispatchers.setMain(Dispatchers.Unconfined)
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .addCallback(SeedDefaultsCallback())
+            .allowMainThreadQueries()
+            .build()
+        repos = TestRepositories(db, clock)
+    }
+
+    @After
+    fun tearDown() {
+        db.close()
+        Dispatchers.resetMain()
+    }
+
+    private fun show() {
+        val vm = ExpenseFamilyMembersViewModel(repos.expenseFamily, UserMessages())
+        compose.setContent { AppTheme { ExpenseFamilyMembersScreen(onBack = {}, viewModel = vm) } }
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithTextCount("Members") > 0
+        }
+    }
+
+    private fun androidx.compose.ui.test.junit4.ComposeContentTestRule.onAllNodesWithTextCount(text: String) =
+        onAllNodes(androidx.compose.ui.test.hasText(text)).fetchSemanticsNodes().size
+
+    private fun waitForText(text: String) = compose.waitUntil(5_000) { compose.onAllNodesWithTextCount(text) > 0 }
+
+    @Test
+    fun addedMemberShowsInTheMembersSectionAndTheFieldClears() {
+        show()
+        compose.onNodeWithText("Expense members and tags").assertIsDisplayed()
+
+        compose.onNodeWithText("Member name").performTextInput("Fake Person A")
+        compose.onNodeWithText("Add").performClick()
+        waitForText("Fake Person A")
+
+        compose.onNodeWithText("Members").assertIsDisplayed()
+        compose.onNodeWithText("Fake Person A").assertIsDisplayed()
+        compose.waitUntil(5_000) { compose.onAllNodes(androidx.compose.ui.test.hasText("Fake Person A")).fetchSemanticsNodes().size == 1 }
+    }
+
+    @Test
+    fun addingARemovedMembersNameOffersToMakeItActiveAgain() {
+        runBlocking {
+            val uid = repos.expenseFamily.addPerson("Fake Person A")
+            repos.expenseFamily.deactivatePerson(uid)
+        }
+        show()
+
+        compose.onNodeWithText("Member name").performTextInput("fake person a")
+        compose.onNodeWithText("Add").performClick()
+        waitForText("Make Fake Person A active again")
+
+        compose.onNodeWithText("Make Fake Person A active again").performClick()
+        waitForText("Remove")
+        compose.onNodeWithText("Remove").assertIsDisplayed()
+        compose.onNodeWithText("Members").assertIsDisplayed()
+    }
+
+    @Test
+    fun aTagCardShowsEveryMember() {
+        val names = (1..8).map { "Fake Member $it" }
+        runBlocking {
+            val tag = repos.expenseFamily.addTag("Fake Tag")
+            names.forEach { repos.expenseFamily.setTagMember(tag, repos.expenseFamily.addPerson(it), true) }
+        }
+        show()
+        waitForText("Fake Tag")
+
+        // Each name shows twice: the Members row and the chip on the tag card.
+        names.forEach { name ->
+            compose.waitUntil(5_000) {
+                compose.onAllNodes(androidx.compose.ui.test.hasText(name)).fetchSemanticsNodes().size == 2
+            }
+        }
+    }
+}
