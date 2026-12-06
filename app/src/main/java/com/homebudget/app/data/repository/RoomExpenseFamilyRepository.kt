@@ -44,8 +44,10 @@ class RoomExpenseFamilyRepository @Inject constructor(
 
     override suspend fun addPerson(name: String): String = db.withTransaction {
         val clean = normalizeName(name, "member")
-        if (dao.getPeople().any { normalized(it.name) == normalized(clean) }) {
-            throw IntegrityException("A member with that name already exists.")
+        val sameName = dao.getPeople().filter { normalized(it.name) == normalized(clean) }
+        if (sameName.any { it.active }) throw IntegrityException("A member with that name already exists.")
+        sameName.firstOrNull()?.let {
+            throw InactiveFamilyEntryException(it.uid, it.name, "An inactive member has that name. You can make it active again.")
         }
         val now = clock.millis()
         val person = FamilyPersonEntity(name = clean, active = true, createdAt = now, updatedAt = now)
@@ -66,11 +68,37 @@ class RoomExpenseFamilyRepository @Inject constructor(
         ).requireAccepted()
     }
 
+    override suspend fun activatePerson(uid: String) = db.withTransaction {
+        val existing = dao.getPerson(uid) ?: throw IntegrityException("Family member not found.")
+        if (existing.active) return@withTransaction
+        if (dao.getPeople().any { it.active && normalized(it.name) == normalized(existing.name) }) {
+            throw IntegrityException("A member with that name already exists.")
+        }
+        val updated = existing.copy(active = true, updatedAt = clock.millis())
+        writer.apply(
+            writer.change("family_person", uid, false, "EDIT", updated) { dao.updatePerson(updated) },
+        ).requireAccepted()
+    }
+
+    override suspend fun activateTag(uid: String) = db.withTransaction {
+        val existing = dao.getTag(uid) ?: throw IntegrityException("Tag not found.")
+        if (existing.active) return@withTransaction
+        if (dao.getTags().any { it.active && normalized(it.name) == normalized(existing.name) }) {
+            throw IntegrityException("A tag with that name already exists.")
+        }
+        val updated = existing.copy(active = true, updatedAt = clock.millis())
+        writer.apply(
+            writer.change("family_tag", uid, false, "EDIT", updated) { dao.updateTag(updated) },
+        ).requireAccepted()
+    }
+
     override suspend fun addTag(name: String): String = db.withTransaction {
         val clean = normalizeName(name, "tag")
         if (clean.equals("All", ignoreCase = true)) throw IntegrityException("\"All\" is a built-in tag.")
-        if (dao.getTags().any { normalized(it.name) == normalized(clean) }) {
-            throw IntegrityException("A tag with that name already exists.")
+        val sameName = dao.getTags().filter { normalized(it.name) == normalized(clean) }
+        if (sameName.any { it.active }) throw IntegrityException("A tag with that name already exists.")
+        sameName.firstOrNull()?.let {
+            throw InactiveFamilyEntryException(it.uid, it.name, "An inactive tag has that name. You can make it active again.")
         }
         val now = clock.millis()
         val tag = FamilyTagEntity(name = clean, active = true, createdAt = now, updatedAt = now)

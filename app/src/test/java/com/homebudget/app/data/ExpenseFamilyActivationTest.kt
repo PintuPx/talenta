@@ -1,0 +1,146 @@
+package com.homebudget.app.data
+
+import android.content.Context
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.homebudget.app.data.db.AppDatabase
+import com.homebudget.app.data.db.SeedDefaultsCallback
+import com.homebudget.app.data.repository.InactiveFamilyEntryException
+import com.homebudget.app.data.repository.IntegrityException
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.runTest
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.time.Clock
+import java.time.Instant
+import java.time.ZoneOffset
+
+/** Adding, removing and re-activating family members and tags (made-up names only). */
+@RunWith(AndroidJUnit4::class)
+class ExpenseFamilyActivationTest {
+    private lateinit var db: AppDatabase
+    private lateinit var repos: TestRepositories
+    private val clock = Clock.fixed(Instant.parse("2026-11-20T10:00:00Z"), ZoneOffset.UTC)
+    private val family get() = repos.expenseFamily
+
+    @Before
+    fun setUp() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .addCallback(SeedDefaultsCallback())
+            .allowMainThreadQueries()
+            .build()
+        repos = TestRepositories(db, clock)
+    }
+
+    @After
+    fun tearDown() {
+        db.close()
+    }
+
+    @Test
+    fun addedMemberIsListed() = runTest {
+        val uid = family.addPerson("Fake Person A")
+        assertEquals(listOf(uid), family.observeActivePeople().first().map { it.uid })
+    }
+
+    @Test
+    fun addingARemovedMembersNameSignalsTheInactiveMemberNotADuplicate() = runTest {
+        val uid = family.addPerson("Fake Person A")
+        family.deactivatePerson(uid)
+        try {
+            family.addPerson(" fake person a ")
+            fail("expected the inactive-member signal")
+        } catch (e: InactiveFamilyEntryException) {
+            assertEquals(uid, e.uid)
+        }
+        assertTrue(family.observeActivePeople().first().isEmpty())
+    }
+
+    @Test
+    fun activatingAMemberListsItAgainWithItsOldTagLinks() = runTest {
+        val person = family.addPerson("Fake Person A")
+        val tag = family.addTag("Fake Tag")
+        family.setTagMember(tag, person, assigned = true)
+        family.deactivatePerson(person)
+        assertTrue(family.observeActivePeople().first().isEmpty())
+
+        family.activatePerson(person)
+
+        assertEquals(listOf(person), family.observeActivePeople().first().map { it.uid })
+        assertTrue(family.observeTagLinks().first().any { it.tagUid == tag && it.personUid == person })
+    }
+
+    @Test
+    fun trueDuplicateAmongActiveMembersIsRefused() = runTest {
+        family.addPerson("Fake Person A")
+        try {
+            family.addPerson("FAKE person a")
+            fail("expected a duplicate refusal")
+        } catch (e: IntegrityException) {
+            assertFalse(e is InactiveFamilyEntryException)
+        }
+        assertEquals(1, family.observeActivePeople().first().size)
+    }
+
+    @Test
+    fun activatingAnActiveMemberIsANoOpAndAMissingOneIsRefused() = runTest {
+        val uid = family.addPerson("Fake Person A")
+        family.activatePerson(uid)
+        assertEquals(1, db.entityVersionDao().latestApprovedForSpace("family_person", uid, false)?.version)
+        try {
+            family.activatePerson("missing")
+            fail("expected not found")
+        } catch (_: IntegrityException) {
+        }
+    }
+
+    @Test
+    fun activatingAMemberWritesAVersion() = runTest {
+        val uid = family.addPerson("Fake Person A")
+        family.deactivatePerson(uid)
+        family.activatePerson(uid)
+        val latest = db.entityVersionDao().latestApprovedForSpace("family_person", uid, false)
+        assertNotNull(latest)
+        assertEquals(3, latest?.version)
+        assertTrue(family.observeAllPeople().first().single().active)
+    }
+
+    @Test
+    fun tagsFollowTheSameRules() = runTest {
+        val uid = family.addTag("Fake Tag")
+        try {
+            family.addTag("fake tag")
+            fail("expected a duplicate refusal")
+        } catch (e: IntegrityException) {
+            assertFalse(e is InactiveFamilyEntryException)
+        }
+        family.deactivateTag(uid)
+        try {
+            family.addTag("Fake Tag")
+            fail("expected the inactive-tag signal")
+        } catch (e: InactiveFamilyEntryException) {
+            assertEquals(uid, e.uid)
+        }
+        try {
+            family.addTag("All")
+            fail("All stays refused")
+        } catch (e: IntegrityException) {
+            assertFalse(e is InactiveFamilyEntryException)
+        }
+
+        family.activateTag(uid)
+        family.activateTag(uid)
+
+        assertEquals(listOf(uid), family.observeActiveTags().first().map { it.uid })
+        assertEquals(3, db.entityVersionDao().latestApprovedForSpace("family_tag", uid, false)?.version)
+    }
+}
