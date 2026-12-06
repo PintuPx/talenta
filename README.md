@@ -104,7 +104,7 @@ A plan, not a promise; details and priorities are in [docs/FEATURES.md → Relea
 | **0.15.0** | Budgets and goals: weekly and custom budgets, warning levels, carry forward, month comparison, savings goals |
 | **Before 1.0** | App name decision, Google Play beta |
 
-Work order for every release: **security issues first, then bugs, then features.** Want to help? See [CONTRIBUTING.md](CONTRIBUTING.md).
+Work order for every release: **blocking (P0) items first, then security issues, then bugs, then features.** Want to help? See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## More information
 

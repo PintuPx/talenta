@@ -8,7 +8,7 @@ Please follow our [Code of Conduct](CODE_OF_CONDUCT.md) in all project spaces.
 Install the guardrail hooks once per clone: `git config core.hooksPath scripts/git-hooks`. They block commits and pushes that contain secrets, keystores, private notes, personal emails or phone numbers, commits without a GitHub noreply email, and code that fails the unit tests. They also block personal or machine data: real names, home-folder paths with a user name, computer names, IP and MAC addresses, and photos with metadata (`scripts/pii-check.sh`). CI runs the same check on every push and pull request. None of these checks can be switched off; do not bypass them with `--no-verify`.
 
 ## Release plan and what to work on
-The plan lives in [docs/FEATURES.md → Release plan](docs/FEATURES.md#release-plan). Version numbers, upgrade guarantees and deprecation follow [docs/VERSIONING.md](docs/VERSIONING.md). Every planned item has a **priority** (P1 must, P2 should, P3 could, P4 nice to have) and a **target release**.
+The plan lives in [docs/FEATURES.md → Release plan](docs/FEATURES.md#release-plan). Version numbers, upgrade guarantees and deprecation follow [docs/VERSIONING.md](docs/VERSIONING.md). Every planned item has a **priority** (P0 blocking, P1 must, P2 should, P3 could, P4 nice to have) and a **target release**. **P0 (owner, 2026-12-02)** is for a top security issue, something that blocks the user, a feature a new release removed or replaced, or a workflow the user can't do because a feature is missing. A P0 fix goes in the earliest patch, and a P0 feature goes first in the next minor. A P0 is never moved to a later release, is built first, and is never replaced by a workaround.
 
 | Release | Focus |
 |---|---|
