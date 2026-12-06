@@ -1,37 +1,60 @@
-# Builds and tests every push and pull request. Actions used: actions/checkout, actions/setup-java,
-# gradle/actions (all MIT licensed). No secrets are needed; release signing happens only locally.
+# Builds and tests pushes to main and every pull request. Actions used: actions/checkout, actions/setup-java,
+# actions/upload-artifact, gradle/actions with its MIT "basic" cache (all MIT licensed). No secrets are needed;
+# release signing happens only locally.
 name: CI
 
 on:
   push:
-    branches: [main, "release/**"]
+    branches: [main]
   pull_request:
 
 permissions:
   contents: read
 
-# A push to a release branch and its pull request both trigger CI for the same commit.
-# One group per commit means the later run cancels the earlier one, so each commit is built once.
+# Release branches are built through their pull request only, so each commit is built once.
+# A newer run for the same commit (e.g. a re-run) cancels an older one still in progress.
 concurrency:
   group: ci-${{ github.event.pull_request.head.sha || github.sha }}
   cancel-in-progress: true
 
 jobs:
+  # The same personal-data check as the local commit and push hooks, run where it can't be skipped.
+  # Only file, line and kind are printed (CI sets CI=true), never the matched text. Private values
+  # can be added in the optional TALENTA_PII_DENYLIST secret, one per line.
+  personal-data:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Personal and machine data in the tree and history
+        env:
+          TALENTA_PII_DENYLIST: ${{ secrets.TALENTA_PII_DENYLIST }}
+        run: sh scripts/pii-check.sh tree
+      - name: Personal and machine data in the pull request's commits
+        if: github.event_name == 'pull_request'
+        env:
+          TALENTA_PII_DENYLIST: ${{ secrets.TALENTA_PII_DENYLIST }}
+        run: sh scripts/pii-check.sh commits $(git rev-list ${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }})
+
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '17'
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-provider: basic
       - name: Unit tests, lint and debug build
         run: ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug --stacktrace
       - name: Upload test reports
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: test-reports
           path: app/build/reports

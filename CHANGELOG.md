@@ -5,6 +5,7 @@
 - CI builds each commit once: on pushes to `main` and on every pull request (release branches through their pull request).
 - CI uses current GitHub Actions versions (checkout v7, setup-java v6, upload-artifact v7, setup-gradle v6 with the open-source basic cache).
 - `scripts/ui-dump.sh` lists the texts on an emulator screen with tap points, for smoke and upgrade tests.
+- Commits, pushes and CI are checked for personal or machine data (`scripts/pii-check.sh`), with no way to switch the check off.
 
 ## 0.3.0 (2026-11-30, build 6)
 **Fixed**

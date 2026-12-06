@@ -1,0 +1,3 @@
+#!/bin/sh
+# Talenta commit-msg guardrail: no personal or machine data in the commit message. No override.
+exec sh "$(git rev-parse --show-toplevel)/scripts/pii-check.sh" message "$1"

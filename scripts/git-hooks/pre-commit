@@ -1,0 +1,4 @@
+#!/bin/sh
+# Talenta pre-commit guardrail: no personal or machine data in staged changes. No override.
+# Installed with: git config core.hooksPath scripts/git-hooks
+exec sh "$(git rev-parse --show-toplevel)/scripts/pii-check.sh" staged
