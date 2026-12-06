@@ -50,8 +50,8 @@ Every release, patches included, goes through these steps in order. Stop at the 
 
 ## 7. Verdict
 The release ends with one verdict for the exact commit reviewed:
-- **APPROVED**: all gates pass, no open P0, P1 or unassessed P2.
-- **APPROVED WITH DOCUMENTED LIMITATIONS**: no blocking issue; each accepted limitation is listed with the maintainer's OK.
-- **REJECTED**: a gate failed, a blocking finding is open, or evidence is missing.
+- **GO**: all gates pass, no open P0, P1 or unassessed P2.
+- **GO WITH DOCUMENTED ISSUES**: no blocking issue; each accepted issue is listed with the maintainer's OK.
+- **NO-GO**: a gate failed, a blocking finding is open, or evidence is missing.
 
 A material change after the verdict needs the affected gates again. Publishing still needs the maintainer's OK.
