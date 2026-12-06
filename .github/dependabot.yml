@@ -11,6 +11,11 @@ updates:
     open-pull-requests-limit: 5
     commit-message:
       prefix: "Process work:"
+    ignore:
+      # Kotlin 2.5 waits until a Hilt release reads its metadata (Hilt 2.61 reads up to 2.4).
+      # Remove this rule then; 2.4.x updates still come through (owner, 2026-12-06).
+      - dependency-name: "org.jetbrains.kotlin*"
+        versions: ["[2.5.0,)"]
   - package-ecosystem: github-actions
     directory: /
     schedule:
