@@ -141,6 +141,17 @@ including, 00:00 on the first day of the next month.
   and edits use the new order. Entries added by a repeating rule are split the same way among the rule's
   active people.
 
+## Splitting an amount
+- **Equal shares among people** (`domain/family/EqualSplit.kt`): integer division in minor units; the
+  remainder goes one minor unit each to the first people in order, so the shares always add up exactly
+  to the amount and differ by at most one. Example: ₹100.00 among 3 gives ₹33.34, ₹33.33, ₹33.33. Today
+  the order is by name, the same in the preview and when saving; 0.3.1 changes it to the member order.
+  A restore refuses a backup whose shares don't add up to their entry (`BackupValidator`).
+- **Bill lines** are never divided: each expense from a bill is the exact sum of its lines
+  (`BillSplit`).
+- No other money is divided. Percentages and fractions (budget bars, savings rate) are shown only and
+  never stored.
+
 ## Dates and time zones
 
 `occurredAt` is a **floating local date-time**: the wall-clock date and time the user picked, stored as
