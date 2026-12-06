@@ -36,6 +36,12 @@ class RoomExpenseFamilyRepository @Inject constructor(
     override fun observeAllPeople(): Flow<List<ExpensePerson>> =
         dao.observeAllPeople().map { rows -> rows.map { ExpensePerson(it.uid, it.name, it.active) } }
 
+    override fun observeInactivePeople(): Flow<List<ExpensePerson>> =
+        dao.observeAllPeople().map { rows -> rows.filter { !it.active }.map { ExpensePerson(it.uid, it.name, it.active) } }
+
+    override fun observeInactiveTags(): Flow<List<ExpenseTag>> =
+        dao.observeAllTags().map { rows -> rows.filter { !it.active }.map { ExpenseTag(it.uid, it.name, it.active) } }
+
     override fun observeActiveTags(): Flow<List<ExpenseTag>> =
         dao.observeActiveTags().map { rows -> rows.map { ExpenseTag(it.uid, it.name, it.active) } }
 

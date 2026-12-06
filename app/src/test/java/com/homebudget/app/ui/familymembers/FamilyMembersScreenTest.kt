@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.room.Room
@@ -19,7 +20,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.flow.first
 import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -97,8 +101,8 @@ class FamilyMembersScreenTest {
         waitForText("Make Fake Person A active again")
 
         compose.onNodeWithText("Make Fake Person A active again").performClick()
-        waitForText("Remove")
-        compose.onNodeWithText("Remove").assertIsDisplayed()
+        waitForText("Make inactive")
+        compose.onNodeWithText("Make inactive").assertIsDisplayed()
         compose.onNodeWithText("Members").assertIsDisplayed()
     }
 
@@ -118,5 +122,56 @@ class FamilyMembersScreenTest {
                 compose.onAllNodes(androidx.compose.ui.test.hasText(name)).fetchSemanticsNodes().size == 2
             }
         }
+    }
+
+    @Test
+    fun makeInactiveAsksFirstCancelChangesNothingAndConfirmMovesTheMemberToInactive() {
+        runBlocking { repos.expenseFamily.addPerson("Fake Person A") }
+        show()
+        waitForText("Make inactive")
+
+        compose.onNodeWithText("Make inactive").performClick()
+        compose.onNodeWithText("Make Fake Person A inactive?").assertIsDisplayed()
+        compose.onNodeWithText("Fake Person A stays on past entries and in reports, but isn't offered for new entries.")
+            .assertIsDisplayed()
+        compose.onNodeWithText("Cancel").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithTextCount("Make Fake Person A inactive?") == 0 }
+        assertEquals(1, runBlocking { repos.expenseFamily.observeActivePeople().first() }.size)
+        assertEquals(0, compose.onAllNodesWithTextCount("Inactive"))
+
+        compose.onNodeWithText("Make inactive").performClick()
+        compose.onAllNodes(androidx.compose.ui.test.hasText("Make inactive") and androidx.compose.ui.test.hasClickAction())
+            .onLast().performClick()
+        waitForText("Inactive")
+        waitForText("Member: Fake Person A")
+        assertTrue(runBlocking { repos.expenseFamily.observeActivePeople().first() }.isEmpty())
+
+        compose.onNodeWithText("Make active").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithTextCount("Make active") == 0 }
+        assertEquals(0, compose.onAllNodesWithTextCount("Member: Fake Person A"))
+        assertEquals(1, runBlocking { repos.expenseFamily.observeActivePeople().first() }.size)
+    }
+
+    @Test
+    fun aTagCanBeMadeInactiveAndActiveAgain() {
+        runBlocking { repos.expenseFamily.addTag("Fake Tag") }
+        show()
+        waitForText("Make inactive")
+
+        compose.onNodeWithText("Make inactive").performClick()
+        compose.onNodeWithText("Make Fake Tag inactive?").assertIsDisplayed()
+        compose.onNodeWithText("Cancel").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithTextCount("Make Fake Tag inactive?") == 0 }
+        assertEquals(1, runBlocking { repos.expenseFamily.observeActiveTags().first() }.size)
+
+        compose.onNodeWithText("Make inactive").performClick()
+        compose.onAllNodes(androidx.compose.ui.test.hasText("Make inactive") and androidx.compose.ui.test.hasClickAction())
+            .onLast().performClick()
+        waitForText("Tag: Fake Tag")
+        assertTrue(runBlocking { repos.expenseFamily.observeActiveTags().first() }.isEmpty())
+
+        compose.onNodeWithText("Make active").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithTextCount("Tag: Fake Tag") == 0 }
+        assertEquals(1, runBlocking { repos.expenseFamily.observeActiveTags().first() }.size)
     }
 }

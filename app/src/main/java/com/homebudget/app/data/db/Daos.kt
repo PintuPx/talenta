@@ -747,6 +747,9 @@ interface FamilyAllocationDao {
     fun observeActiveTags(): Flow<List<FamilyTagEntity>>
 
     @Query("SELECT * FROM family_tags ORDER BY name COLLATE NOCASE, uid")
+    fun observeAllTags(): Flow<List<FamilyTagEntity>>
+
+    @Query("SELECT * FROM family_tags ORDER BY name COLLATE NOCASE, uid")
     suspend fun getTags(): List<FamilyTagEntity>
 
     @Query("SELECT * FROM family_tags WHERE uid = :uid")

@@ -47,6 +47,7 @@ import com.homebudget.app.domain.family.ExpensePersonTag
 import com.homebudget.app.domain.family.ExpenseTag
 import com.homebudget.app.data.repository.InactiveFamilyEntryException
 import com.homebudget.app.data.repository.IntegrityException
+import com.homebudget.app.ui.common.ConfirmDialog
 import com.homebudget.app.ui.common.UserMessages
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -74,6 +75,8 @@ data class ExpenseFamilyState(
     val links: List<ExpensePersonTag> = emptyList(),
     val message: String? = null,
     val offer: ReactivateOffer? = null,
+    val inactivePeople: List<ExpensePerson> = emptyList(),
+    val inactiveTags: List<ExpenseTag> = emptyList(),
 )
 
 @HiltViewModel
@@ -87,6 +90,10 @@ class ExpenseFamilyMembersViewModel @Inject constructor(
     private val _added = MutableSharedFlow<FamilyEntryAdded>(extraBufferCapacity = 4)
     val added: SharedFlow<FamilyEntryAdded> = _added.asSharedFlow()
 
+    private val inactive = combine(repository.observeInactivePeople(), repository.observeInactiveTags()) { people, tags ->
+        people to tags
+    }
+
     val state: StateFlow<ExpenseFamilyState> = combine(
         repository.observeActivePeople(),
         repository.observeActiveTags(),
@@ -95,6 +102,8 @@ class ExpenseFamilyMembersViewModel @Inject constructor(
         _offer,
     ) { people, tags, links, message, offer ->
         ExpenseFamilyState(loading = false, people = people, tags = tags, links = links, message = message, offer = offer)
+    }.combine(inactive) { state, (inactivePeople, inactiveTags) ->
+        state.copy(inactivePeople = inactivePeople, inactiveTags = inactiveTags)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ExpenseFamilyState())
 
     fun addPerson(name: String) {
@@ -171,11 +180,25 @@ class ExpenseFamilyMembersViewModel @Inject constructor(
 
     fun deactivatePerson(uid: String) = runRepositoryAction { repository.deactivatePerson(uid) }
     fun deactivateTag(uid: String) = runRepositoryAction { repository.deactivateTag(uid) }
+    fun activatePerson(uid: String, name: String) = runActivation(name) { repository.activatePerson(uid) }
+    fun activateTag(uid: String, name: String) = runActivation(name) { repository.activateTag(uid) }
     fun setTagMember(tagUid: String, personUid: String, assigned: Boolean) =
         runRepositoryAction { repository.setTagMember(tagUid, personUid, assigned) }
 
     fun clearMessage() {
         _message.value = null
+    }
+
+    private fun runActivation(name: String, action: suspend () -> Unit) {
+        viewModelScope.launch {
+            try {
+                action()
+                _message.value = null
+                userMessages.show("$name is active again")
+            } catch (e: IntegrityException) {
+                _message.value = e.message ?: "Could not save this change."
+            }
+        }
     }
 
     private fun runRepositoryAction(action: suspend () -> Any?) {
@@ -200,6 +223,8 @@ fun ExpenseFamilyMembersScreen(
     var personName by rememberSaveable { mutableStateOf("") }
     var tagName by rememberSaveable { mutableStateOf("") }
     var scrollToPerson by remember { mutableStateOf<String?>(null) }
+    var confirmPerson by remember { mutableStateOf<ExpensePerson?>(null) }
+    var confirmTag by remember { mutableStateOf<ExpenseTag?>(null) }
     val listState = rememberLazyListState()
     val keyboard = LocalSoftwareKeyboardController.current
     LaunchedEffect(viewModel) {
@@ -221,6 +246,23 @@ fun ExpenseFamilyMembersScreen(
             listState.animateScrollToItem(2 + index)
             scrollToPerson = null
         }
+    }
+    (confirmPerson ?: confirmTag?.let { ExpensePerson(it.uid, it.name, it.active) })?.let { target ->
+        ConfirmDialog(
+            title = "Make ${target.name} inactive?",
+            message = "${target.name} stays on past entries and in reports, but isn't offered for new entries.",
+            confirmLabel = "Make inactive",
+            destructive = false,
+            onConfirm = {
+                if (confirmPerson != null) viewModel.deactivatePerson(target.uid) else viewModel.deactivateTag(target.uid)
+                confirmPerson = null
+                confirmTag = null
+            },
+            onDismiss = {
+                confirmPerson = null
+                confirmTag = null
+            },
+        )
     }
     Scaffold(
         topBar = {
@@ -278,7 +320,7 @@ fun ExpenseFamilyMembersScreen(
                     items(state.people, key = { "person-" + it.uid }) { person ->
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text(person.name, Modifier.align(Alignment.CenterVertically))
-                            TextButton(onClick = { viewModel.deactivatePerson(person.uid) }) { Text("Remove") }
+                            TextButton(onClick = { confirmPerson = person }) { Text("Make inactive") }
                         }
                     }
                     if (state.people.isEmpty()) {
@@ -307,7 +349,7 @@ fun ExpenseFamilyMembersScreen(
                             ) {
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                     Text(tag.name, style = MaterialTheme.typography.titleSmall)
-                                    TextButton(onClick = { viewModel.deactivateTag(tag.uid) }) { Text("Remove tag") }
+                                    TextButton(onClick = { confirmTag = tag }) { Text("Make inactive") }
                                 }
                                 FlowRow(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -324,6 +366,23 @@ fun ExpenseFamilyMembersScreen(
                                         )
                                     }
                                 }
+                            }
+                        }
+                    }
+                    if (state.inactivePeople.isNotEmpty() || state.inactiveTags.isNotEmpty()) {
+                        item(key = "inactive-header") {
+                            Text("Inactive", style = MaterialTheme.typography.titleMedium)
+                        }
+                        items(state.inactivePeople, key = { "inactive-person-" + it.uid }) { person ->
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("Member: ${person.name}", Modifier.align(Alignment.CenterVertically))
+                                TextButton(onClick = { viewModel.activatePerson(person.uid, person.name) }) { Text("Make active") }
+                            }
+                        }
+                        items(state.inactiveTags, key = { "inactive-tag-" + it.uid }) { tag ->
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("Tag: ${tag.name}", Modifier.align(Alignment.CenterVertically))
+                                TextButton(onClick = { viewModel.activateTag(tag.uid, tag.name) }) { Text("Make active") }
                             }
                         }
                     }
