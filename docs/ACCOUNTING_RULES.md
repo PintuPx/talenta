@@ -136,7 +136,7 @@ including, 00:00 on the first day of the next month.
   totals.
 - **"For" shares** split an entry's amount equally among its people in whole minor units, and the shares
   always add up to the amount. When it doesn't divide evenly, the extra minor units go one each to the
-  first people in member order (Settings → Expense members and tags → Rearrange; from 0.3.1, owner
+  first people in member order (Settings → Expense members and tags → Rearrange; from 0.4.1, owner
   2026-12-02; before that, name order). Saved shares never change when the order changes; only new saves
   and edits use the new order. Entries added by a repeating rule are split the same way among the rule's
   active people.
@@ -145,7 +145,7 @@ including, 00:00 on the first day of the next month.
 - **Equal shares among people** (`domain/family/EqualSplit.kt`): integer division in minor units; the
   remainder goes one minor unit each to the first people in order, so the shares always add up exactly
   to the amount and differ by at most one. Example: ₹100.00 among 3 gives ₹33.34, ₹33.33, ₹33.33. Today
-  the order is by name, the same in the preview and when saving; 0.3.1 changes it to the member order.
+  the order is by name, the same in the preview and when saving; 0.4.1 changes it to the member order.
   A restore refuses a backup whose shares don't add up to their entry (`BackupValidator`).
 - **Bill lines** are never divided: each expense from a bill is the exact sum of its lines
   (`BillSplit`).
