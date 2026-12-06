@@ -3,7 +3,7 @@
 Current: **0.3.1, GitHub pre-release** (tag `v0.3.1`, 2026-12-06). Not on Google Play.
 
 ## Next
-Plan: [FEATURES.md → Release plan](FEATURES.md#release-plan). Work order: security issues first, then bugs, then improvements to existing features, then new features (owner, 2026-11-29).
+Plan: [FEATURES.md → Release plan](FEATURES.md#release-plan). Work order: P0 items first, then features; other bugs go in patches or with the feature that changes their code (owner, 2026-12-06).
 - **0.2.1 released 2026-11-30** (GitHub pre-release, tag `v0.2.1`): bug fixes and hardening; see [CHANGELOG](../CHANGELOG.md).
 - **Release size limit (owner, 2026-11-30):** each minor release holds at most 8 improvements and features and at most 2 large ones; bugs and security fixes don't count. 0.3.0 was split and later releases moved up.
 - **0.3.0 released 2026-11-30** (GitHub pre-release, tag `v0.3.0`), faster entry and bug report: repeat every 2 months (P1), calculations in amount fields (P1), category panel with icons and typing, Recent and Default order (P1), default account (P2), rearrange categories (P2), in-app bug report with share (P1). No schema change.
