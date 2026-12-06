@@ -150,7 +150,9 @@ class EditTransactionFormTest {
         compose.onNodeWithText("Save expense").assertExists()
 
         compose.onNodeWithTag("category").performScrollTo().performClick()
-        compose.onNodeWithText("Groceries › Vegetables").performClick() // groups show their main group
+        // Default tab: main groups first; a main group with groups opens them (restored in 0.3.1).
+        compose.onNodeWithText("Groceries ›").performClick()
+        compose.onNodeWithText("Vegetables").performClick()
         compose.onNodeWithText("Vegetables · Groceries").assertExists()
 
         compose.onNodeWithText("Income").performClick()

@@ -1,5 +1,8 @@
 package com.homebudget.app.ui.common
 
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
+import androidx.activity.findViewTreeOnBackPressedDispatcherOwner
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -15,9 +18,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Keyboard
@@ -26,6 +30,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Tab
@@ -33,11 +38,13 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -46,14 +53,17 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.homebudget.app.domain.category.CategorySearch
+import com.homebudget.app.domain.category.CategorySteps
 import com.homebudget.app.domain.category.CategoryUsage
 import com.homebudget.app.domain.model.Category
 import com.homebudget.app.domain.model.CategoryKind
+import kotlinx.coroutines.launch
 
 /**
  * Category picker as a bottom sheet with two modes, like an emoji panel and the keyboard: a grid with
@@ -78,10 +88,18 @@ fun CategoryPanel(
     val recent = remember(categories, kind, usage) { CategorySearch.recentOrder(categories, kind, usage) }
     val defaults = remember(categories, kind) { CategorySearch.defaultOrder(categories, kind) }
     val byId = remember(categories) { categories.associateBy { it.id } }
+    val steps = remember(categories, kind) { CategorySteps.forKind(categories, kind) }
+    // Which main group is open in the Default tab (null = the main groups); survives rotation.
+    var openMainId by rememberSaveable { mutableStateOf<Long?>(steps.initialOpenMain(selectedId)) }
+    val openMain = openMainId?.let { id -> steps.mains.firstOrNull { it.id == id } }
     var typing by rememberSaveable { mutableStateOf(false) }
     var tab by rememberSaveable { mutableIntStateOf(if (recent.isNotEmpty()) 0 else 1) }
     val keyboard = LocalSoftwareKeyboardController.current
     val focus = remember { FocusRequester() }
+
+    // While a main group is open, Back goes up one step, otherwise it closes the panel. The sheet's own
+    // Back handling is switched off (it is fixed when the sheet opens) so this is the only one.
+    val backGoesUp = !typing && tab == 1 && openMain != null
 
     LaunchedEffect(typing) {
         if (typing) {
@@ -92,11 +110,28 @@ fun CategoryPanel(
         }
     }
 
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val scope = rememberCoroutineScope()
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        sheetState = sheetState,
+        properties = ModalBottomSheetProperties(shouldDismissOnBackPress = false),
     ) {
         Column(Modifier.fillMaxWidth().imePadding().navigationBarsPadding()) {
+            // The sheet is its own window, so Back must be registered with that window's dispatcher.
+            val sheetBackOwner = LocalView.current.findViewTreeOnBackPressedDispatcherOwner()
+            if (sheetBackOwner != null) {
+                CompositionLocalProvider(LocalOnBackPressedDispatcherOwner provides sheetBackOwner) {
+                    BackHandler {
+                        if (backGoesUp) {
+                            openMainId = null
+                        } else {
+                            // Slide the sheet away as the sheet's own Back would, then close.
+                            scope.launch { sheetState.hide() }.invokeOnCompletion { onDismiss() }
+                        }
+                    }
+                }
+            }
             if (typing) {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 16.dp),
@@ -116,7 +151,14 @@ fun CategoryPanel(
                 SearchResults(categories, kind, usage, selectedId, query, onSelect, onCreate)
             } else {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f).padding(start = 8.dp))
+                    if (tab == 1 && openMain != null) {
+                        IconButton(onClick = { openMainId = null }, modifier = Modifier.size(48.dp)) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to main groups")
+                        }
+                        Text(openMain.name, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                    } else {
+                        Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f).padding(start = 8.dp))
+                    }
                     IconButton(onClick = { typing = true }, modifier = Modifier.size(48.dp)) {
                         Icon(Icons.Filled.Keyboard, contentDescription = "Type to search")
                     }
@@ -126,37 +168,47 @@ fun CategoryPanel(
                     Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("Recent") })
                     Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("Default") })
                 }
-                val shown = if (tab == 0) recent else defaults
-                if (shown.isEmpty()) {
+                val empty = if (tab == 0) recent.isEmpty() else defaults.isEmpty()
+                if (empty) {
                     Text(
                         if (tab == 0) "Nothing used yet in this space" else "No active categories of this type. Use Manage to add one.",
                         modifier = Modifier.padding(16.dp),
                     )
                 }
-                LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 88.dp),
-                    contentPadding = PaddingValues(8.dp),
-                ) {
-                    items(shown, key = { it.id }) { c ->
-                        val selected = c.id == selectedId
-                        val label = panelLabel(c, byId)
-                        Column(
-                            Modifier
-                                .clickable(role = Role.Button, onClickLabel = "Select $label") { onSelect(c) }
-                                .padding(8.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                        ) {
-                            CategoryBadge(CategoryIcons.of(c.iconKey), Color(c.colorArgb), null, size = if (selected) 52 else 44)
-                            Spacer(Modifier.size(4.dp))
-                            Text(
-                                (if (selected) "✓ " else "") + label,
-                                style = MaterialTheme.typography.labelMedium,
-                                textAlign = TextAlign.Center,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                if (tab == 0) {
+                    LazyVerticalGrid(
+                        columns = GridCells.Adaptive(minSize = 88.dp),
+                        contentPadding = PaddingValues(8.dp),
+                    ) {
+                        gridItems(recent, key = { it.id }) { c ->
+                            val selected = c.id == selectedId
+                            val label = panelLabel(c, byId)
+                            Column(
+                                Modifier
+                                    .clickable(role = Role.Button, onClickLabel = "Select $label") { onSelect(c) }
+                                    .padding(8.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                CategoryBadge(CategoryIcons.of(c.iconKey), Color(c.colorArgb), null, size = if (selected) 52 else 44)
+                                Spacer(Modifier.size(4.dp))
+                                Text(
+                                    (if (selected) "✓ " else "") + label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                     }
+                } else {
+                    CategoryStepsGrid(
+                        steps = steps,
+                        openMainId = openMainId,
+                        selectedId = selectedId,
+                        onOpen = { openMainId = it },
+                        onSelect = onSelect,
+                    )
                 }
             }
         }
