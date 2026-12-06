@@ -74,10 +74,10 @@ Target layout, reached step by step without changing what the app does:
 | `:app` | `MainActivity`, navigation graph, Hilt application, wiring | everything |
 
 Rules:
-- **New code goes now in the package that becomes its module** (`ui/<area>` for a screen area, `ui/common` for anything two areas share) and never imports another area's package. `GuardrailTest` checks this from 0.3.1; today's imports between areas are listed there with their planned fix and may only shrink.
+- **New code goes now in the package that becomes its module** (`ui/<area>` for a screen area, `ui/common` for anything two areas share) and never imports another area's package. `GuardrailTest` checks this from 0.4.0; today's imports between areas are listed there with their planned fix and may only shrink.
 - Package names never change when code moves, so Room tables, backup files, R8 rules and Hilt bindings stay the same.
 - Each step is its own process commit and must leave the app exactly as it was: the same tests pass (count not lower), schema JSON identical, release smoke test passes, merged manifest identical, APK size and cold start within the gate 8 limits.
-- A step in every release (owner, 2026-12-03): 0.3.1 package rule and check, shared build setup and `:core:model`; 0.4.0 `:core:domain`; 0.4.1 `:core:ui`; 0.4.2 `:core:data`; from 0.5.0 every new screen is a feature module and every release moves at least one existing area, starting with the areas it changes; before 1.0 `:app` is a shell.
+- A step in every release (owner, 2026-12-03): 0.4.0 package rule and check, shared build setup and `:core:model`, then `:core:domain` (step 1 moved from 0.3.1, owner 2026-12-05); 0.4.1 `:core:ui`; 0.4.2 `:core:data`; from 0.5.0 every new screen is a feature module and every release moves at least one existing area, starting with the areas it changes; before 1.0 `:app` is a shell.
 
 ## Key decisions
 
