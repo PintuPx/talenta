@@ -129,6 +129,12 @@ including, 00:00 on the first day of the next month.
   always wait for the Admin. Automatic approvals are recorded in History.
 - **Historical transactions** (before the current month) affect balances but not the current month's
   totals.
+- **"For" shares** split an entry's amount equally among its people in whole minor units, and the shares
+  always add up to the amount. When it doesn't divide evenly, the extra minor units go one each to the
+  first people in member order (Settings → Expense members and tags → Rearrange; from 0.3.1, owner
+  2026-12-02; before that, name order). Saved shares never change when the order changes; only new saves
+  and edits use the new order. Entries added by a repeating rule are split the same way among the rule's
+  active people.
 
 ## Dates and time zones
 

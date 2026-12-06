@@ -14,7 +14,8 @@ The plan lives in [docs/FEATURES.md → Release plan](docs/FEATURES.md#release-p
 |---|---|
 | **0.2.1** | Hardening (fixes only), no database change: Android 9-10 Private mode, pre-push hook, real-phone check, CI |
 | **0.3.0** | Faster entry: calculations in amount fields, category panel with icons and typing, rearrange categories, default account, repeat every 2 months, in-app bug report with share; no database change |
-| **0.3.1, 0.3.2** | Fixes only, no database change |
+| **0.3.1** | Fixes, with a database update for member order and people on repeating entries |
+| **0.3.2** | Fixes only, no database change |
 | **0.4.0** | Everyday entry: drafts and planned entries, repeating "Ask me first", group by shop, month close review, Add items on New expense, quantity and price per unit, move between private and shared, link an expense to a tag, stock items with Track stock and price per base quantity; one database change |
 | **0.4.1** | Fixes only, no database change |
 | **0.5.0** | Settings in History (one database change), fixed Add button; the rest is planned after 0.4.0 ships |
