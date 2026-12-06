@@ -20,7 +20,7 @@ Every release, patches included, goes through these steps in order. Stop at the 
 ## 3. Gates (all must pass)
 1. [ ] `./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug` passes (includes `GuardrailTest`).
 2. [ ] `./gradlew :app:connectedDebugAndroidTest` on an emulator or device: the result XML shows tests > 0 and failures = 0.
-3. [ ] Privacy and integrity review of every change since the last tag against the guardrails in [CONTRIBUTING.md](../CONTRIBUTING.md). Findings are handled privately as described in [SECURITY.md](../SECURITY.md).
+3. [ ] Privacy and integrity review of every change since the last tag against the guardrails in [CONTRIBUTING.md](../CONTRIBUTING.md). Findings are handled privately as described in [SECURITY.md](../SECURITY.md). Findings are graded P0 to P4 as in CONTRIBUTING "Review findings".
 4. [ ] `THIRD_PARTY_NOTICES.md` covers every dependency added since the last tag; GitHub code-scanning and dependency alerts are reviewed.
 5. [ ] `sh scripts/pii-check.sh` passes on the tree, the commits since the last tag, the signed APK and AAB, the release notes and the tag message; the signing certificate holds no personal data.
 6. [ ] Public-repo hygiene: no secrets, personal data, real financial data, AI or scratch files, debug screens or logging in the tree or its history; the release build is minified, not debuggable, `allowBackup` set on purpose, no cleartext traffic.
@@ -46,3 +46,11 @@ Every release, patches included, goes through these steps in order. Stop at the 
 - [ ] The release branch is pushed and CI passes on that exact commit before the tag and the GitHub release.
 - [ ] The GitHub release is created as a draft, the APK uploaded and its digest checked against the local SHA-256, then published as a pre-release with the SHA-256 in the notes.
 - [ ] After the release: the release branch is merged into `main` by pull request with **Rebase and merge**.
+
+## 7. Verdict
+The release ends with one verdict for the exact commit reviewed:
+- **APPROVED**: all gates pass, no open P0, P1 or unassessed P2.
+- **APPROVED WITH DOCUMENTED LIMITATIONS**: no blocking issue; each accepted limitation is listed with the maintainer's OK.
+- **REJECTED**: a gate failed, a blocking finding is open, or evidence is missing.
+
+A material change after the verdict needs the affected gates again. Publishing still needs the maintainer's OK.
