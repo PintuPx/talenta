@@ -14,14 +14,17 @@ The plan lives in [docs/FEATURES.md → Release plan](docs/FEATURES.md#release-p
 |---|---|
 | **0.2.1** | Hardening (fixes only), no database change: Android 9-10 Private mode, pre-push hook, real-phone check, CI |
 | **0.3.0** | Faster entry: calculations in amount fields, category panel with icons and typing, rearrange categories, default account, repeat every 2 months, in-app bug report with share; no database change |
-| **0.4.0** | Everyday entry: drafts and planned entries, repeating "Ask me first", group by shop, fixed Add button, month close review, settings in History, emoji category icons, move between private and shared, link an expense to a tag; one database change |
-| **0.5.0** | Money planning: prepaid card with reloads you confirm, expense and income forecast, mode badge, shop page, What's new; no database change |
-| **0.6.0** | Family sharing: encrypted local Wi-Fi sync, roles, Admin approval |
-| **0.7.0** | Optional encrypted Google Drive sync, inventory requests, buying list, purchase suggestions |
-| **0.8.0** | Money tools: fuel mileage, money lent and borrowed, bills with changing amounts, price per unit, price checks |
-| **0.9.0** | Payments and item names: share a payment, payee-to-shop mapping, duplicate check, pay a bill in parts, item names |
-| **0.10.0** | Organise and protect (offline): encrypted backup, archive old years, place, feature suggestions |
-| **0.11.0** | People on entries: default All, people on transfers, unequal split, recent chips, @name in notes, default per category, who paid and settling up, people on bill lines; one database change |
+| **0.3.1, 0.3.2** | Fixes only, no database change |
+| **0.4.0** | Everyday entry: drafts and planned entries, repeating "Ask me first", group by shop, fixed Add button, month close review, Add items on New expense, quantity and price per unit, move between private and shared, link an expense to a tag; one database change |
+| **0.5.0** | Settings in History (one database change); the rest is planned after 0.4.0 ships |
+| **0.6.0** | Money planning: prepaid card with reloads you confirm, expense and income forecast, mode badge, shop page, What's new, encrypted backup; no database change |
+| **0.7.0** | Family sharing: encrypted local Wi-Fi sync, roles, Admin approval |
+| **0.8.0** | Optional encrypted Google Drive sync, inventory requests, buying list, purchase suggestions, emoji category icons |
+| **0.9.0** | Money tools: fuel mileage, money lent and borrowed, account types, card statement and due day, keep the typed calculation |
+| **0.10.0** | Payments and item names: share a payment, payee-to-shop mapping, duplicate check, pay a bill in parts, item names |
+| **0.11.0** | Organise and tidy (offline): archive old years, place, price checks, feature suggestions, calculator |
+| **0.12.0** | People on entries: default All, people on transfers, unequal split, recent chips, @name in notes, default per category, who paid and settling up, people on bill lines; one database change |
+| **0.13.0** | Your own picture as a category icon; one database change |
 
 How work is ordered:
 - **Security issues first, then bugs, then features.** Security issues are handled privately and never appear in the plan, issues, pull requests, commit messages or release notes. Bugs are marked `Bug:` in the plan.
@@ -36,11 +39,13 @@ How work is ordered:
 - **One commit per item.** Each bug fix is one commit, and each feature or improvement is one commit, with its code, tests and its own FEATURES row and CHANGELOG line. Planning docs from a discussion go in their own commit, with a subject starting `Feature discussion:` or `Bug discussion:`. Keep them apart: bug planning only in a bug discussion commit, feature planning only in a feature discussion commit. Process changes (scripts, CI, hooks, rules) can go together in one commit, with a subject starting `Process work:`. Don't bundle a whole release into one commit.
 
 ## Ground rules
-- **Privacy first.** No analytics, ads or crash-reporting SDKs. Never log amounts, payees, notes or bill text. The app has no network access today. From 0.6.0, the only planned network use is the household's own encrypted family sync (local Wi-Fi, or Google Drive if the user turns it on) and Google sign-in; nothing else.
+- **Privacy first.** No analytics, ads or crash-reporting SDKs. Never log amounts, payees, notes or bill text. The app has no network access today. From 0.7.0, the only planned network use is the household's own encrypted family sync (local Wi-Fi, or Google Drive if the user turns it on) and Google sign-in; nothing else.
 - **Money is `Long` minor units.** No floating point in money math. All totals go through `FinanceRules` ([docs/ACCOUNTING_RULES.md](docs/ACCOUNTING_RULES.md)).
 - **Database changes** need a version bump, an exported schema (`app/schemas`), an explicit `Migration` and a `MigrationTest`. Destructive migrations are not accepted.
 - **Proper fixes only.** Fix and build things the proper way, not with workarounds. Don't overload an existing field, store one kind of record as another, or hide a symptom to avoid a schema change, a backup format bump or the release size limit. If the proper design costs more, say so in the plan or pull request.
 - **A patch may restore behaviour a release changed.** If a release changed how something works and the old way is wanted back, restoring it counts as a fix and can go in a patch. Mark it `Bug:` and name the release that changed it. Patch limits still apply: no database or backup format change, no new permission or dependency.
+- **Patches stay small.** A patch holds at most 25 fixes (process work such as CI doesn't count) and no large fix (about a week of work or a new screen; that goes in the next minor). P1 fixes go first; what doesn't fit moves to the next patch (0.3.1, then 0.3.2), lowest priority first.
+- **UI approval before code.** Any change to what a screen looks like (new feature, improvement, or a bug fix that changes a layout) starts with a mockup that uses made-up data, approved by the owner before implementation. Then, during coding, whenever the real screen can be built before its logic (always for large items: a new screen or subsystem, a schema change, or about a week of work), it is built first with made-up data and approved from screenshots before storage and logic are built. Mockups and sample-data screens are never committed to the app.
 - **New dependencies:** check the license first and add it to [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 - **No secrets** in commits (keystores, passwords, API keys).
 
