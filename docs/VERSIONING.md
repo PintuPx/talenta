@@ -7,7 +7,7 @@ How Talenta numbers its releases, what each release promises about your data, an
 |---|---|---|
 | MAJOR | A change older versions of the app can't handle, or removing something that was deprecated | 1.x → 2.0 |
 | MINOR | New features or improvements; add-only format changes; database migrations | 0.2 → 0.3 |
-| PATCH | Fixes only: no new feature, no database or backup format change | 0.2.0 → 0.2.1 |
+| PATCH | Fixes only: no new feature; a database or backup format change only when a bug's fix needs it (with a migration and older backups still restorable) | 0.2.0 → 0.2.1 |
 | Build number (`APP_VERSION_CODE`) | Every release, by 1. Never reused or lowered | 4 → 5 |
 
 - Before 1.0 (0.x), a MINOR release may still contain a breaking change, but only with a migration and a clear note in the changelog.
