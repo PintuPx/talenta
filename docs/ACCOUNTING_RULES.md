@@ -15,6 +15,11 @@ does its own money arithmetic.
 - The scale is fixed at 100 for every supported currency, so changing the display currency never
   rescales stored data. Changing the currency does **not** convert amounts: it only changes how they're
   displayed.
+- **One currency per app (owner, 2026-12-03).** Every amount in the app, in both spaces and in a family
+  household, is in the one selected currency, so totals can never mix currencies. Entries and accounts
+  carry no currency of their own, and there is no exchange-rate conversion. Supporting several currencies
+  would need a currency on accounts and entries (a schema change and a backup format bump) and a rule for
+  totals across currencies; it is not planned (see [DECISIONS.md](DECISIONS.md)).
 - INR is formatted with Indian grouping (₹1,23,45,678.90). Other currencies use the device locale.
 
 ## Transaction types

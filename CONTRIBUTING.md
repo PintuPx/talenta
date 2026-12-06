@@ -20,7 +20,7 @@ The plan lives in [docs/FEATURES.md → Release plan](docs/FEATURES.md#release-p
 | **0.4.2** | Fixes only, no database change |
 | **0.5.0** | Everyday entry: drafts and planned entries, repeating "Ask me first", group by shop, month close review, quantity and price per unit, move between private and shared, link an expense to a tag, stock items with Track stock and price per base quantity; one database change |
 | **0.6.0** | Settings in History (one database change), fixed Add button; the rest is planned after 0.5.0 ships |
-| **0.7.0** | Money planning: prepaid card with reloads you confirm, expense and income forecast, mode badge, shop page, What's new, encrypted backup, choose Home cards; no database change |
+| **0.7.0** | Money planning: prepaid card with reloads you confirm, expense and income forecast, mode badge, shop page, What's new, encrypted backup, choose Home cards, accessibility and code style checks in tests; no database change |
 | **0.8.0** | Family sharing: encrypted local Wi-Fi sync, roles, Admin approval with swipe and an approval limit |
 | **0.9.0** | Optional encrypted Google Drive sync, inventory requests, buying list, purchase suggestions, delete bill photo after approval, app lock |
 | **0.10.0** | Money tools: fuel mileage, money lent and borrowed, account types (built-in, fixed deposit, loan and your own), card statement and due day, calculations and calculator, balance correction, bill tax and totals check, reminders |
@@ -57,6 +57,7 @@ How work is ordered:
 - **Plan rows point to their tests (owner, 2026-12-03).** When an item is built, its commit replaces the planned **Tests:** text in its row with the real test classes, so every shipped row names the tests that prove it. Rows shipped before 2026-12-03 get their test classes when they are next changed.
 - **Forms survive rotation and process death (owner, 2026-12-03).** A screen where you type or pick values keeps them when the phone rotates or Android stops the app in the background, with a test that recreates the screen (`StateRestorationTester`) or its ViewModel (`SavedStateHandle`).
 - **Check outside facts (owner, 2026-12-03).** Library versions, API behaviour and Android or Google Play rules are checked in the official documentation or release notes before relying on them; name the source in the plan row or pull request.
+- **Recorded design choices.** [docs/DECISIONS.md](docs/DECISIONS.md) lists the choices that shape the app (owner, 2026-12-03). Changing one needs the maintainer's OK and a new entry that replaces the old one.
 - **New dependencies:** check the license first and add it to [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 - **No secrets** in commits (keystores, passwords, API keys).
 
