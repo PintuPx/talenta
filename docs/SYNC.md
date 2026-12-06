@@ -70,7 +70,7 @@ Applies to every transport (local Wi-Fi and Google Drive). Not built yet: the sy
 
 **Conflicts.**
 - Each file has one writer and only the Admin changes household data, so two phones never write the same row.
-- A Reviewer's proposal names the version it was based on. When the row changed since, Admin review shows "based on version X; current is Y" and applies only the fields the proposal changed, onto the live row (see the 0.8.0 bug "Admin Review merges onto the last history version"). A proposal for a row the Admin deleted can only be rejected. A proposal into a closed month waits as the closed-month rule says ([ACCOUNTING_RULES.md](ACCOUNTING_RULES.md)).
+- A Reviewer's proposal names the version it was based on. When the row changed since, Admin review shows "based on version X; current is Y" and applies only the fields the proposal changed, onto the live row (see the 0.8.0 bug "Admin Review merges onto the last history version"). When the Admin changed the same field in the meantime (owner, 2026-12-03), Admin review shows both values side by side, the current one and the proposed one, and the Admin picks one per field before approving; nothing is chosen automatically, and Approve stays off until every such field is picked. A proposal for a row the Admin deleted can only be rejected. A proposal into a closed month waits as the closed-month rule says ([ACCOUNTING_RULES.md](ACCOUNTING_RULES.md)).
 
 **Status and recovery.**
 - Settings → Family shows the last successful sync, each member's lag and the last problem in plain words, with **Retry**.
