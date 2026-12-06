@@ -1,6 +1,5 @@
 package com.homebudget.app.domain.report
 
-import com.homebudget.app.domain.bill.CategorySuggester
 import java.time.LocalDate
 
 /** One approved bill line, e.g. "Sugar 1kg" ₹48 bought at Fresh Mart on 18 Nov. */
@@ -29,7 +28,7 @@ data class ItemPriceHistory(val key: String, val label: String, val points: List
 
 /**
  * Item price trends built from approved bill lines. Lines are matched by the same normalised name
- * the category suggester uses ("Sugar 1 kg" and "SUGAR" are the same item).
+ * [ItemNameKey] makes ("Sugar 1 kg" and "SUGAR" the same item), in any script.
  *
  * Bills record the amount paid for a line, not a unit price; if the quantity changes between
  * purchases (1 kg vs 5 kg) the trend shows that too. The UI says so.
@@ -37,7 +36,7 @@ data class ItemPriceHistory(val key: String, val label: String, val points: List
 object PriceHistory {
 
     fun build(lines: List<PurchasedLine>): List<ItemPriceHistory> = lines
-        .mapNotNull { l -> CategorySuggester.key(l.description).takeIf { it.isNotEmpty() }?.let { it to l } }
+        .mapNotNull { l -> ItemNameKey.of(l.description).takeIf { it.isNotEmpty() }?.let { it to l } }
         .groupBy({ it.first }, { it.second })
         .map { (key, group) ->
             val sorted = group.sortedBy { it.date }
@@ -51,7 +50,7 @@ object PriceHistory {
 
     /** Items whose name contains [query] (case-insensitive). */
     fun search(items: List<ItemPriceHistory>, query: String): List<ItemPriceHistory> {
-        val q = CategorySuggester.key(query)
+        val q = ItemNameKey.of(query)
         if (q.isEmpty()) return items
         return items.filter { it.key.contains(q) }
     }

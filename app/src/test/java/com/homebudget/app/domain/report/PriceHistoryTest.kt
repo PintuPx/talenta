@@ -101,6 +101,22 @@ class PriceHistoryTest {
     }
 
     @Test
+    fun `non-English lines form their own item and are found by search`() {
+        val items = PriceHistory.build(
+            listOf(
+                line("പഴം 1 kg", 6_000, d1),
+                line("പഴം", 6_500, d2),
+                line("Sugar", 4_800, d1),
+            ),
+        )
+        assertEquals(2, items.size)
+        val banana = items.first { it.key == "പഴം" }
+        assertEquals(listOf(6_000L, 6_500L), banana.points.map { it.amount })
+        assertEquals(listOf("പഴം"), PriceHistory.search(items, "പഴ").map { it.key })
+        assertEquals(listOf("പഴം"), PriceHistory.search(items, "പഴം 2").map { it.key })
+    }
+
+    @Test
     fun `blank search returns all items`() {
         val items = PriceHistory.build(listOf(line("Sugar", 4_800, d1), line("Milk", 100, d1)))
         assertEquals(items, PriceHistory.search(items, "  "))
