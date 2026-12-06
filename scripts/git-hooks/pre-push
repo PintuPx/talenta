@@ -4,9 +4,9 @@
 #
 # Install once per clone:   git config core.hooksPath scripts/git-hooks
 # Run by hand (no push):    sh scripts/git-hooks/pre-push --check
-# Skip only the tests:      TALENTA_SKIP_TESTS=1 git push      (the other checks always run)
 #
-# Never bypass with --no-verify: fix the problem instead.
+# There is no switch to skip any check. Never bypass with --no-verify: CI runs the same checks
+# on GitHub, so a skipped hook only moves the failure there. Fix the problem instead.
 
 ZERO=0000000000000000000000000000000000000000
 fail=0
@@ -95,17 +95,23 @@ emails=$(echo "$added" | grep -noE -- '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z
 [ -n "$emails" ] && { block "email address in file content (use a placeholder or GitHub noreply)"; echo "$emails" | cut -c1-160; }
 check "phone number"                  '\+91[ -]?[6-9][0-9]{4}[ -]?[0-9]{5}([^0-9]|$)'
 
+# 3b. Personal and machine data (user names, home paths, IP/MAC addresses, computer names, photo
+# metadata) in added lines, file names, commit messages, author names and tag messages.
+sh "$(git rev-parse --show-toplevel)/scripts/pii-check.sh" commits $commits || fail=1
+for t in $tag_objects; do
+    msg=$(mktemp "${TMPDIR:-/tmp}/talenta-tag.XXXXXX")
+    git cat-file -p "$t" | sed '1,/^$/d' > "$msg"
+    sh "$(git rev-parse --show-toplevel)/scripts/pii-check.sh" message "$msg" || fail=1
+    rm -f "$msg"
+done
+
 if [ $fail -ne 0 ]; then
     red "Push stopped by the Talenta guardrail. Fix the items above, then push again."
     exit 1
 fi
-ok "Secrets, private files and emails: OK."
+ok "Secrets, private files, emails and personal data: OK."
 
 # 4. Unit tests (includes GuardrailTest: no network permission, no logging, no trackers, licenses).
-if [ "$TALENTA_SKIP_TESTS" = "1" ]; then
-    red "Unit tests SKIPPED (TALENTA_SKIP_TESTS=1)."
-    exit 0
-fi
 root=$(git rev-parse --show-toplevel)
 # Prefer the project JDK 17 when present (an older JAVA_HOME, e.g. JDK 8, cannot run Gradle).
 for jdk in "$HOME/android-toolchain/jdk17" "/c/Users/$USERNAME/android-toolchain/jdk17"; do
@@ -122,7 +128,7 @@ clean=0
 for tip in $(echo "$tips" | tr ' ' '\n' | sort -u); do
     [ -z "$tip" ] && continue
     short=$(git rev-parse --short "$tip")
-    echo "Running unit tests on commit $short (set TALENTA_SKIP_TESTS=1 to skip)..."
+    echo "Running unit tests on commit $short..."
     # Git hooks run in Git's POSIX shell on every OS, so the shell wrapper works on Windows too.
     if [ "$tip" = "$head_sha" ] && [ $clean -eq 1 ]; then
         ./gradlew testDebugUnitTest -q || { red "Unit tests failed on $short: push stopped."; exit 1; }

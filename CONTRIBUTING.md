@@ -5,7 +5,7 @@ Thanks for helping. Keep changes small and focused.
 Please follow our [Code of Conduct](CODE_OF_CONDUCT.md) in all project spaces.
 
 ## Before you push
-Install the push guardrail once per clone: `git config core.hooksPath scripts/git-hooks`. It blocks pushes that contain secrets, keystores, private notes, personal emails or phone numbers, commits without a GitHub noreply email, and code that fails the unit tests. Do not bypass it with `--no-verify`.
+Install the guardrail hooks once per clone: `git config core.hooksPath scripts/git-hooks`. They block commits and pushes that contain secrets, keystores, private notes, personal emails or phone numbers, commits without a GitHub noreply email, and code that fails the unit tests. They also block personal or machine data: real names, home-folder paths with a user name, computer names, IP and MAC addresses, and photos with metadata (`scripts/pii-check.sh`). CI runs the same check on every push and pull request. None of these checks can be switched off; do not bypass them with `--no-verify`.
 
 ## Release plan and what to work on
 The plan lives in [docs/FEATURES.md → Release plan](docs/FEATURES.md#release-plan). Version numbers, upgrade guarantees and deprecation follow [docs/VERSIONING.md](docs/VERSIONING.md). Every planned item has a **priority** (P1 must, P2 should, P3 could) and a **target release**.
@@ -33,7 +33,7 @@ How work is ordered:
 - `main` is protected: no direct pushes, changes arrive only by pull request.
 - Work happens on the release branch `release/<version>` (for example `release/0.2.1`), created from `main`. Open your pull request **against the release branch** for the release your change targets, not against `main`.
 - When a release ships, its branch is merged into `main` with **Rebase and merge** (never squash) and tagged, so `main` keeps the history of each change.
-- **One commit per change.** Each feature, improvement or bug fix is its own commit, with its tests; docs and process changes get their own commits. Don't bundle a whole release into one commit.
+- **One commit per item.** Each bug fix is one commit, and each feature or improvement is one commit, with its code, tests and its own FEATURES row and CHANGELOG line. Planning docs from a discussion go in their own commit, with a subject starting `Feature discussion:` or `Bug discussion:`. Keep them apart: bug planning only in a bug discussion commit, feature planning only in a feature discussion commit. Process changes (scripts, CI, hooks, rules) can go together in one commit, with a subject starting `Process work:`. Don't bundle a whole release into one commit.
 
 ## Ground rules
 - **Privacy first.** No analytics, ads or crash-reporting SDKs. Never log amounts, payees, notes or bill text. The app has no network access today. From 0.6.0, the only planned network use is the household's own encrypted family sync (local Wi-Fi, or Google Drive if the user turns it on) and Google sign-in; nothing else.
