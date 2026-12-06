@@ -30,6 +30,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+      - name: Tests of the personal-data check
+        run: sh scripts/pii-check-test.sh
       - name: Personal and machine data in the tree and history
         env:
           TALENTA_PII_DENYLIST: ${{ secrets.TALENTA_PII_DENYLIST }}

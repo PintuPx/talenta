@@ -88,9 +88,24 @@ scan_origin() {
 # like addresses, while this machine's real addresses are still caught there by scan_values.
 scan_generic() {
     # IPv4 except loopback, unspecified, the emulator's host alias and the documentation ranges.
+    # Library versions with four parts (e.g. 3.41.2.2) look like addresses, so only the version part
+    # of a library entry is left out (owner, 2026-12-03): the "group:artifact:version=" prefix of a
+    # Gradle *.lockfile line, and version="..." and artifact file names in verification-metadata.xml.
+    # Everything else in those files, and every other file, is checked as before.
+    ipscan="$tmp/ipscan"
+    awk 'BEGIN { FS = OFS = "\t" } {
+            tab = index($0, "\t"); w = substr($0, 1, tab - 1); t = substr($0, tab + 1)
+            if (w ~ /(^|[\/!])[^\/!:]*\.lockfile:[0-9]+$/) sub(/^[^:= \t]+:[^:= \t]+:[^:= \t]+=/, "", t)
+            else if (w ~ /(^|[\/!])verification-metadata\.xml:[0-9]+$/) {
+                gsub(/version="[^"]*"/, "", t); gsub(/name="[^"]*\.(jar|aar|pom|module|klib)"/, "", t)
+            }
+            print w, t
+        }' "$scanfile" > "$ipscan"
+    all_scan=$scanfile; scanfile=$ipscan
     rule "IP address" '(^|[^0-9.])([0-9]{1,3}\.){3}[0-9]{1,3}([^0-9.]|$)' \
         '([0-9]{1,3}\.){3}[0-9]{1,3}' \
         '^(127\.|0\.0\.0\.0$|10\.0\.2\.|192\.0\.2\.|198\.51\.100\.|203\.0\.113\.|255\.)'
+    scanfile=$all_scan
     rule "IPv6 address" 'fe80:|([0-9a-f]{1,4}:){7}[0-9a-f]{1,4}' 'fe80:[0-9a-f:]{4,}|([0-9a-f]{1,4}:){7}[0-9a-f]{1,4}' '' -i
     rule "MAC address" '([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}' '([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}' \
         '^(00[:-]){5}00$|^(ff[:-]){5}ff$|^02[:-]00[:-]00[:-]00[:-]00[:-]00$' -i
