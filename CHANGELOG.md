@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.1 (unreleased)
+**For contributors**
+- CI builds each commit once: on pushes to `main` and on every pull request (release branches through their pull request).
+- CI uses current GitHub Actions versions (checkout v7, setup-java v6, upload-artifact v7, setup-gradle v6 with the open-source basic cache).
+- `scripts/ui-dump.sh` lists the texts on an emulator screen with tap points, for smoke and upgrade tests.
+
 ## 0.3.0 (2026-11-30, build 6)
 **Fixed**
 - **Scan bill** can no longer add expenses to an archived account or a group that is no longer used. A bill that was already added keeps its account and groups, so it can still be edited.
