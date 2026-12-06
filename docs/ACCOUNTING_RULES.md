@@ -113,6 +113,14 @@ including, 00:00 on the first day of the next month.
   rounded toward zero; none when income is 0). Transfers are excluded everywhere.
 - **Item prices** come from the included lines of approved bills, matched by normalised name (case,
   digits and units ignored: "Sugar 1kg" = "SUGAR"). They show the amount paid for the line, not a unit price.
+- **Closed months** (owner rule, 2026-12-01; target 0.7.0, today only non-Admins are blocked): a closed
+  month is locked for everyone, the Admin included, in both Individual and family mode. Only the Admin
+  closes and reopens a month. Nothing dated in a closed month is added, changed or deleted directly; the
+  Admin reopens the month to change it. A member's change in a closed month (or one arriving by sync after
+  the close) waits for the Admin's approval and counts nowhere (balances, totals, budgets, reports) until
+  approved. Approving it is a change to the month, so it needs the month reopened first; rejecting it
+  is allowed at any time. A bulk change that touches closed months is never applied silently: it lists the closed months
+  and asks to skip them or cancel.
 - **Historical transactions** (before the current month) affect balances but not the current month's
   totals.
 
