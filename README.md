@@ -89,19 +89,20 @@ A plan, not a promise; details and priorities are in [docs/FEATURES.md → Relea
 | **0.3.2** | Fixes only, no database change |
 | **0.3.3** | Kept empty; planned after 0.3.2 ships |
 | **0.3.4** | Fixes only, no database change |
-| **0.4.0** | Everyday entry: quick drafts and planned entries you confirm, repeating entries that ask first, transactions grouped by shop, a better month close, add items to a new expense, quantities like 5 × ₹30 (also read from bill photos) with price per unit and the bill behind each price, move an entry between private and shared, link an expense to a tag, household stock items with units, pack sizes and item prices per 100 g or per litre |
+| **0.4.0** | Add items to a new expense: one expense from a bill with many lines (a blocking item, released on its own) |
 | **0.4.1** | Fixes only, no database change |
-| **0.5.0** | Settings and app actions in History, a fixed Add button on Home; the rest is planned after 0.4.0 ships |
-| **0.6.0** | Money planning: prepaid cards with reloads you confirm, expected spending, income and savings for the month, a mode badge with the app version, a page per shop, a What's new note after each update, password-protected backup, Home cards you choose (with upcoming bills) |
-| **0.7.0** | Family sharing between phones over local Wi-Fi, roles and approvals (swipe to approve or reject, an optional amount below which members' entries count straight away) |
-| **0.8.0** | Optional encrypted Google Drive sync, inventory requests and buying list, "likely to buy tomorrow" suggestions, deleting bill photos after approval, an optional app lock |
-| **0.9.0** | Money tools: fuel mileage per vehicle, money lent and borrowed, more account types including your own, fixed deposits and loans, credit card statement and due day, a calculator in amount fields, balance corrections with a reason, tax paid on bills with a totals check before saving, reminders before bills are due |
-| **0.10.0** | Payments and item names: share a payment into the app, pay a bill in parts, item names in English and Malayalam |
-| **0.11.0** | Organise and tidy: archive old years, price checks, number and date format, export and import the category list |
-| **0.12.0** | People on entries: "For" starts with All, people on transfers, split by amount or percent, @name in notes, who paid and settling up, people on bill lines, an emoji or your own picture as a category icon |
-| **0.13.0** | Performance: faster totals, lists and start-up, measured on large made-up data |
-| **0.14.0** | Fast search; bills with several pages, bills kept for warranty, photos on any entry |
-| **0.15.0** | Budgets and goals: weekly and custom budgets, warning levels, carry forward, month comparison, savings goals |
+| **0.5.0** | Everyday entry: quick drafts and planned entries you confirm, repeating entries that ask first, transactions grouped by shop, a better month close, quantities like 5 × ₹30 (also read from bill photos) with price per unit and the bill behind each price, move an entry between private and shared, link an expense to a tag, household stock items with units, pack sizes and item prices per 100 g or per litre |
+| **0.6.0** | Settings and app actions in History, a fixed Add button on Home; the rest is planned after 0.5.0 ships |
+| **0.7.0** | Money planning: prepaid cards with reloads you confirm, expected spending, income and savings for the month, a mode badge with the app version, a page per shop, a What's new note after each update, password-protected backup, Home cards you choose (with upcoming bills) |
+| **0.8.0** | Family sharing between phones over local Wi-Fi, roles and approvals (swipe to approve or reject, an optional amount below which members' entries count straight away) |
+| **0.9.0** | Optional encrypted Google Drive sync, inventory requests and buying list, "likely to buy tomorrow" suggestions, deleting bill photos after approval, an optional app lock |
+| **0.10.0** | Money tools: fuel mileage per vehicle, money lent and borrowed, more account types including your own, fixed deposits and loans, credit card statement and due day, a calculator in amount fields, balance corrections with a reason, tax paid on bills with a totals check before saving, reminders before bills are due |
+| **0.11.0** | Payments and item names: share a payment into the app, pay a bill in parts, item names in English and Malayalam |
+| **0.12.0** | Organise and tidy: archive old years, price checks, number and date format, export and import the category list |
+| **0.13.0** | People on entries: "For" starts with All, people on transfers, split by amount or percent, @name in notes, who paid and settling up, people on bill lines, an emoji or your own picture as a category icon |
+| **0.14.0** | Performance: faster totals, lists and start-up, measured on large made-up data |
+| **0.15.0** | Fast search; bills with several pages, bills kept for warranty, photos on any entry |
+| **0.16.0** | Budgets and goals: weekly and custom budgets, warning levels, carry forward, month comparison, savings goals |
 | **Before 1.0** | App name decision, Google Play beta |
 
 Work order for every release: **blocking (P0) items first, then security issues, then bugs, then features.** Want to help? See [CONTRIBUTING.md](CONTRIBUTING.md).

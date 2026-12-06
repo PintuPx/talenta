@@ -18,19 +18,20 @@ The plan lives in [docs/FEATURES.md → Release plan](docs/FEATURES.md#release-p
 | **0.3.2** | Fixes only, no database change |
 | **0.3.3** | Kept empty; planned after 0.3.2 ships |
 | **0.3.4** | Fixes only, no database change |
-| **0.4.0** | Everyday entry: drafts and planned entries, repeating "Ask me first", group by shop, month close review, Add items on New expense, quantity and price per unit, move between private and shared, link an expense to a tag, stock items with Track stock and price per base quantity; one database change |
+| **0.4.0** | Add items to a new expense: one expense from a bill with many lines (a blocking item, released on its own) |
 | **0.4.1** | Fixes only, no database change |
-| **0.5.0** | Settings in History (one database change), fixed Add button; the rest is planned after 0.4.0 ships |
-| **0.6.0** | Money planning: prepaid card with reloads you confirm, expense and income forecast, mode badge, shop page, What's new, encrypted backup, choose Home cards; no database change |
-| **0.7.0** | Family sharing: encrypted local Wi-Fi sync, roles, Admin approval with swipe and an approval limit |
-| **0.8.0** | Optional encrypted Google Drive sync, inventory requests, buying list, purchase suggestions, delete bill photo after approval, app lock |
-| **0.9.0** | Money tools: fuel mileage, money lent and borrowed, account types (built-in, fixed deposit, loan and your own), card statement and due day, calculations and calculator, balance correction, bill tax and totals check, reminders |
-| **0.10.0** | Payments and item names: share a payment, payee-to-shop mapping, duplicate check, pay a bill in parts, item names |
-| **0.11.0** | Organise and tidy (offline): archive old years, place, price checks, feature suggestions, number and date format, category list export |
-| **0.12.0** | People on entries: default All with recent chips, people on transfers, unequal split, @name in notes, default per category, who paid and settling up, people on bill lines; category icon with an emoji or your own picture; one database change |
-| **0.13.0** | Performance: test data and benchmarks, baseline profile, totals and lists read only what they show, smoother lists; no database change |
-| **0.14.0** | Fast search with a full-text index; bill pages, kept bills and photos on entries; one database change |
-| **0.15.0** | Budget periods, warning levels, carry forward and comparison; savings goals; one database change |
+| **0.5.0** | Everyday entry: drafts and planned entries, repeating "Ask me first", group by shop, month close review, quantity and price per unit, move between private and shared, link an expense to a tag, stock items with Track stock and price per base quantity; one database change |
+| **0.6.0** | Settings in History (one database change), fixed Add button; the rest is planned after 0.5.0 ships |
+| **0.7.0** | Money planning: prepaid card with reloads you confirm, expense and income forecast, mode badge, shop page, What's new, encrypted backup, choose Home cards; no database change |
+| **0.8.0** | Family sharing: encrypted local Wi-Fi sync, roles, Admin approval with swipe and an approval limit |
+| **0.9.0** | Optional encrypted Google Drive sync, inventory requests, buying list, purchase suggestions, delete bill photo after approval, app lock |
+| **0.10.0** | Money tools: fuel mileage, money lent and borrowed, account types (built-in, fixed deposit, loan and your own), card statement and due day, calculations and calculator, balance correction, bill tax and totals check, reminders |
+| **0.11.0** | Payments and item names: share a payment, payee-to-shop mapping, duplicate check, pay a bill in parts, item names |
+| **0.12.0** | Organise and tidy (offline): archive old years, place, price checks, feature suggestions, number and date format, category list export |
+| **0.13.0** | People on entries: default All with recent chips, people on transfers, unequal split, @name in notes, default per category, who paid and settling up, people on bill lines; category icon with an emoji or your own picture; one database change |
+| **0.14.0** | Performance: test data and benchmarks, baseline profile, totals and lists read only what they show, smoother lists; no database change |
+| **0.15.0** | Fast search with a full-text index; bill pages, kept bills and photos on entries; one database change |
+| **0.16.0** | Budget periods, warning levels, carry forward and comparison; savings goals; one database change |
 
 How work is ordered:
 - **Security issues first, then bugs, then features.** Security issues are handled privately and never appear in the plan, issues, pull requests, commit messages or release notes. Bugs are marked `Bug:` in the plan.
@@ -45,7 +46,7 @@ How work is ordered:
 - **One commit per item.** Each bug fix is one commit, and each feature or improvement is one commit, with its code, tests and its own FEATURES row and CHANGELOG line. Planning docs from a discussion go in their own commit, with a subject starting `Feature discussion:` or `Bug discussion:`. Keep them apart: bug planning only in a bug discussion commit, feature planning only in a feature discussion commit. Process changes (scripts, CI, hooks, rules) can go together in one commit, with a subject starting `Process work:`. Don't bundle a whole release into one commit.
 
 ## Ground rules
-- **Privacy first.** No analytics, ads or crash-reporting SDKs. Never log amounts, payees, notes or bill text. The app has no network access today. From 0.7.0, the only planned network use is the household's own encrypted family sync (local Wi-Fi, or Google Drive if the user turns it on) and Google sign-in; nothing else.
+- **Privacy first.** No analytics, ads or crash-reporting SDKs. Never log amounts, payees, notes or bill text. The app has no network access today. From 0.8.0, the only planned network use is the household's own encrypted family sync (local Wi-Fi, or Google Drive if the user turns it on) and Google sign-in; nothing else.
 - **Money is `Long` minor units.** No floating point in money math. All totals go through `FinanceRules` ([docs/ACCOUNTING_RULES.md](docs/ACCOUNTING_RULES.md)).
 - **Database changes** need a version bump, an exported schema (`app/schemas`), an explicit `Migration` and a `MigrationTest`. Destructive migrations are not accepted.
 - **Proper fixes only.** Fix and build things the proper way, not with workarounds. Don't overload an existing field, store one kind of record as another, or hide a symptom to avoid a schema change, a backup format bump or the release size limit. If the proper design costs more, say so in the plan or pull request.

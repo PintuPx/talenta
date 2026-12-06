@@ -113,7 +113,7 @@ including, 00:00 on the first day of the next month.
   rounded toward zero; none when income is 0). Transfers are excluded everywhere.
 - **Item prices** come from the included lines of approved bills, matched by normalised name (case,
   digits and units ignored: "Sugar 1kg" = "SUGAR"). They show the amount paid for the line, not a unit price.
-- **Closed months** (owner rule, 2026-12-01; target 0.7.0, today only non-Admins are blocked): a closed
+- **Closed months** (owner rule, 2026-12-01; target 0.8.0, today only non-Admins are blocked): a closed
   month is locked for everyone, the Admin included, in both Individual and family mode. Only the Admin
   closes and reopens a month. Nothing dated in a closed month is added, changed or deleted directly; the
   Admin reopens the month to change it. A member's change in a closed month (or one arriving by sync after
@@ -121,7 +121,7 @@ including, 00:00 on the first day of the next month.
   approved. Approving it is a change to the month, so it needs the month reopened first; rejecting it
   is allowed at any time. A bulk change that touches closed months is never applied silently: it lists the closed months
   and asks to skip them or cancel.
-- **Approval limit** (owner rule, 2026-12-02; target 0.7.0): the Admin sets **Approve automatically up to**,
+- **Approval limit** (owner rule, 2026-12-02; target 0.8.0): the Admin sets **Approve automatically up to**,
   default 0. At 0 every Reviewer change waits for the Admin. Above 0, a Reviewer's new or changed income,
   expense or transfer whose amount (old and new) is at or below the limit is approved automatically by the
   Admin's phone when it reads the change, and then counts like any approved entry. Deletes, bulk changes,
