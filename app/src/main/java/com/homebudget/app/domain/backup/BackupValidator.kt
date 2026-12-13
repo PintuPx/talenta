@@ -45,6 +45,9 @@ object BackupLimits {
  * Returns a user-presentable reason for the first problem found, or null when the file is valid.
  */
 object BackupValidator {
+    /** Same limit as bill review and `BillRepository`. */
+    const val MAX_RECEIPT_NUMBER = 30
+
 
     fun validate(f: BackupFile): String? {
         // Repeated from BackupCodec.decode so restore() is safe even for a BackupFile built in code.
@@ -94,11 +97,15 @@ object BackupValidator {
             if (b.total != null && (b.total < 0 || b.total > Money.MAX_AMOUNT)) return "Bill ${b.id} has an invalid total"
             if (b.imageFile != null && !b.imageFile.matches(Regex("[A-Za-z0-9._-]+"))) return "Bill ${b.id} has an invalid photo name"
             try {
-                LocalDateTime.parse(b.billDate)
-                b.keepUntil?.let(LocalDateTime::parse)
+                val billDate = LocalDateTime.parse(b.billDate)
+                val keepUntil = b.keepUntil?.let(LocalDateTime::parse)
+                if (keepUntil != null && keepUntil.toLocalDate() < billDate.toLocalDate()) {
+                    return "Bill ${b.id} is kept until a date before the bill date"
+                }
             } catch (e: DateTimeParseException) {
                 return "Bill ${b.id} has an invalid date"
             }
+            if ((b.receiptNumber?.trim()?.length ?: 0) > MAX_RECEIPT_NUMBER) return "Bill ${b.id} has a receipt number that is too long"
         }
         val billItemIds = HashSet<Long>()
         for (i in f.billItems) {

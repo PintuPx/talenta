@@ -384,7 +384,13 @@ class RoomAdminReviewRepository @Inject constructor(
                 val old = db.transactionDao().getAll().firstOrNull { it.uid == entityUid }
                 old?.let { requireSharedRow(it.isPrivate) }
                 // Lines (v6) are deleted with their transaction (CASCADE) and written with it here.
-                if (deleted) old?.let { db.transactionDao().delete(it.id) }
+                if (deleted) old?.let {
+                    db.transactionDao().delete(it.id)
+                    // Its "For" share rows go with it (no foreign key), as on every other delete path.
+                    db.familyAllocationDao().getTransactionMembers(it.uid).forEach { share ->
+                        db.familyAllocationDao().deleteTransactionMember(share.id)
+                    }
+                }
                 else if (old == null) {
                     val id = db.transactionDao().insert(snapshot.toEntity(localRefs))
                     val lines = writeSnapshotLines(snapshot, localRefs, id)

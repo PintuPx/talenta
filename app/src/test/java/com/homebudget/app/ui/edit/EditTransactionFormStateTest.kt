@@ -100,7 +100,7 @@ class EditTransactionFormStateTest {
     private fun open(handle: SavedStateHandle = handle()): EditTransactionViewModel {
         val vm = EditTransactionViewModel(
             handle, repos.transactions(), recurring, repos.accounts(), repos.categories(),
-            settings, messages, repos.monthLocks, repos.expenseFamily, store,
+            settings, messages, repos.monthLocks, repos.expenseFamily, repos.bills(), store,
         )
         val deadline = System.currentTimeMillis() + 10_000
         while (System.currentTimeMillis() < deadline) {

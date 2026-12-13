@@ -85,7 +85,7 @@ class EditTransactionCategoryPanelTest {
     private fun open(handle: SavedStateHandle = newHandle()): EditTransactionViewModel {
         val vm = EditTransactionViewModel(
             handle, repos.transactions(), recurring, repos.accounts(), repos.categories(),
-            settings, UserMessages(), repos.monthLocks, repos.expenseFamily,
+            settings, UserMessages(), repos.monthLocks, repos.expenseFamily, repos.bills(),
         )
         val deadline = System.currentTimeMillis() + 10_000
         while (System.currentTimeMillis() < deadline) {

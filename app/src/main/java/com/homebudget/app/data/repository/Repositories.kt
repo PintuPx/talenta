@@ -345,6 +345,9 @@ class TransactionRepository @Inject constructor(
     private val lineDao = db.expenseLineDao()
     private val deletedTransactionUids = ConcurrentHashMap<Long, String>()
 
+    /** "For" share rows removed with a deleted entry, put back by [restore] (Undo). */
+    private val deletedShares = ConcurrentHashMap<Long, List<com.homebudget.app.data.db.TransactionMemberEntity>>()
+
     /** Bill state seen right after a bill transaction was deleted, so Undo can tell if the bill changed since. */
     private data class DeletedBillState(val billVersion: Int, val revertedToDraft: Boolean)
     private val deletedBillStates = ConcurrentHashMap<Long, DeletedBillState>()
@@ -421,6 +424,7 @@ class TransactionRepository @Inject constructor(
         if (previous == null) {
             val entity = normalized.copy(createdAt = now, updatedAt = now).toEntity()
                 .copy(isPrivate = privateOverride ?: privateSpace)
+            BillLinks.check(db, old = null, new = entity)
             val lines = lineRows(normalized.lines, transactionId = 0, previous = emptyList())
             var insertedId = 0L
             val result = writer.apply(
@@ -446,6 +450,7 @@ class TransactionRepository @Inject constructor(
         } else {
             val entity = normalized.copy(createdAt = previous.createdAt, updatedAt = now).toEntity()
                 .copy(uid = previous.uid, isPrivate = privateOverride ?: previous.isPrivate)
+            BillLinks.check(db, old = previous, new = entity)
             val lines = lineRows(normalized.lines, transactionId = previous.id, previous = previousLines)
             writer.apply(
                 writer.change(
@@ -638,6 +643,7 @@ class TransactionRepository @Inject constructor(
      */
     suspend fun delete(id: Long): Transaction? = db.withTransaction {
         val existing = dao.getByIdInSpace(id, privateSpace) ?: return@withTransaction null
+        BillLinks.check(db, old = existing, new = null)
         // Read before the delete: the lines go with the row (CASCADE) and come back on Undo.
         val existingLines = lineDao.getForTransaction(id)
         val result = writer.apply(
@@ -650,8 +656,10 @@ class TransactionRepository @Inject constructor(
         result.requireAccepted()
         deletedTransactionUids[id] = existing.uid
         deletedBillStates.remove(id)
+        deletedShares.remove(id)
         // A pending (not yet approved) delete leaves the row in place, so the bill keeps its state.
         if (result == WriteResult.APPLIED) {
+            deletedShares[id] = TransactionShares.deleteFor(db, writer, existing.uid, monthOf(existing))
             existing.billId?.let { billId ->
                 db.billDao().getByIdInSpace(billId, existing.isPrivate)?.let { bill ->
                     val reverted = bill.status == BillStatus.POSTED &&
@@ -689,6 +697,7 @@ class TransactionRepository @Inject constructor(
                     },
                 ).requireAccepted()
                 billToRepost?.let { writeBillStatus(it, BillStatus.POSTED) }
+                deletedShares.remove(tx.id)?.let { TransactionShares.restore(db, writer, it, monthOf(entity)) }
                 deletedTransactionUids.remove(tx.id)
                 deletedBillStates.remove(tx.id)
             }

@@ -52,13 +52,20 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
+import androidx.compose.material3.FilterChip
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.lazy.LazyRow
+import kotlinx.coroutines.flow.combine
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.homebudget.app.data.bill.BillImageStore
@@ -84,15 +91,33 @@ import kotlinx.coroutines.launch
 import java.io.IOException
 import javax.inject.Inject
 
+private const val FILTER_KEY = "billsFilter"
+
+enum class BillFilter { ALL, KEPT }
+
 @HiltViewModel
 class BillsViewModel @Inject constructor(
+    private val savedStateHandle: SavedStateHandle,
     private val bills: BillRepository,
     private val accounts: AccountRepository,
     val images: BillImageStore,
     private val messages: UserMessages,
 ) : ViewModel() {
-    val list: StateFlow<List<Bill>?> = bills.observeBills()
-        .map<List<Bill>, List<Bill>?> { it }
+    /** The chip chosen above the list; kept in the saved state. */
+    private val filterFlow = MutableStateFlow(
+        savedStateHandle.get<String>(FILTER_KEY)?.let { n -> BillFilter.entries.firstOrNull { it.name == n } } ?: BillFilter.ALL,
+    )
+    val filter: StateFlow<BillFilter> = filterFlow
+
+    fun setFilter(f: BillFilter) {
+        savedStateHandle[FILTER_KEY] = f.name
+        filterFlow.value = f
+    }
+
+    /** All bills, or only those kept for warranty, as the chosen chip says; null while loading. */
+    val list: StateFlow<List<Bill>?> = combine(bills.observeBills(), filterFlow) { all, f ->
+        if (f == BillFilter.KEPT) all.filter { it.keepUntil != null } else all
+    }.map<List<Bill>, List<Bill>?> { it }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     val busy = MutableStateFlow(false)
@@ -139,6 +164,7 @@ fun BillsScreen(
 ) {
     val list by vm.list.collectAsStateWithLifecycle()
     val busy by vm.busy.collectAsStateWithLifecycle()
+    val filter by vm.filter.collectAsStateWithLifecycle()
     var showAdd by rememberSaveable { mutableStateOf(startWithAdd) }
     var pendingCapture by rememberSaveable { mutableStateOf<String?>(null) }
 
@@ -171,8 +197,22 @@ fun BillsScreen(
     ) { padding ->
         Column(Modifier.padding(padding)) {
             if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+            LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                item { FilterChip(selected = filter == BillFilter.ALL, onClick = { vm.setFilter(BillFilter.ALL) }, label = { Text("All") }) }
+                item {
+                    FilterChip(
+                        selected = filter == BillFilter.KEPT, onClick = { vm.setFilter(BillFilter.KEPT) },
+                        label = { Text("Kept for warranty") },
+                    )
+                }
+            }
             val bills = list
             when {
+                bills != null && bills.isEmpty() && filter == BillFilter.KEPT -> EmptyState(
+                    icon = Icons.AutoMirrored.Filled.ReceiptLong,
+                    title = "No bills kept for warranty",
+                    message = "Turn on Keep for warranty in a bill to find it here.",
+                )
                 bills == null -> LoadingState()
                 bills.isEmpty() -> EmptyState(
                     icon = Icons.AutoMirrored.Filled.ReceiptLong,
@@ -236,11 +276,17 @@ private fun BillRow(bill: Bill, images: BillImageStore, onClick: () -> Unit) {
     val fmt = LocalMoneyFormatter.current
     val title = bill.merchant.ifBlank { "Bill" }
     val status = if (bill.status == BillStatus.DRAFT) "Draft · needs review" else "Added to expenses"
+    val number = billNumberLabel(bill.receiptNumber)
+    val kept = bill.keepUntil?.let { keepLabel(it.toLocalDate()) }
     ListItem(
         modifier = Modifier.clickable(onClickLabel = "Open bill", onClick = onClick),
         leadingContent = { BillThumbnail(bill.imageFile, images, 48) },
         supportingContent = {
-            Text("${bill.billDate.toLocalDate().format(DateFormats.date)} · $status", maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Column {
+                if (kept != null) Text(kept, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.testTag("billRowKept"))
+                val detail = listOfNotNull(number, bill.billDate.toLocalDate().format(DateFormats.date), status).joinToString(" · ")
+                Text(detail, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
         },
         trailingContent = { bill.total?.let { Text(fmt.format(it), style = MaterialTheme.typography.bodyLarge) } },
     ) { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) }

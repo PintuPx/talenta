@@ -81,6 +81,8 @@ import kotlin.reflect.KClass
 
 /** Saved-state key the Categories screen uses to hand a just-created category id back to the previous screen. */
 const val CREATED_CATEGORY_KEY = "createdCategoryId"
+/** Set on the screen below the bill review when the review closes, so a bill expense reloads from the database. */
+const val BILL_CHANGED_KEY = "billChanged"
 @Serializable object PrivacyRoute
 @Serializable object BugReportsRoute
 @Serializable data class BugReportEditRoute(val id: String = "")
@@ -156,7 +158,16 @@ fun AppRoot(
                     withDismissAction = msg.actionLabel == null,
                     duration = if (msg.actionLabel != null) SnackbarDuration.Long else SnackbarDuration.Short,
                 )
-                if (result == SnackbarResult.ActionPerformed) msg.onAction?.invoke()
+                if (result == SnackbarResult.ActionPerformed) {
+                    // An action (e.g. Undo) that fails must never crash the app.
+                    try {
+                        msg.onAction?.invoke()
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        userMessages.show(if (msg.actionLabel == "Undo") "Undo is no longer available." else "That is no longer available.")
+                    }
+                }
             }
         }
     }
@@ -313,6 +324,7 @@ fun AppRoot(
             composable<BugReportEditRoute> { BugReportEditScreen(onBack = { nav.popBackStack() }) }
             composable<EditTransactionRoute> { entry ->
                 val createdId by entry.savedStateHandle.getStateFlow<Long?>(CREATED_CATEGORY_KEY, null).collectAsStateWithLifecycle()
+                val billChanged by entry.savedStateHandle.getStateFlow(BILL_CHANGED_KEY, false).collectAsStateWithLifecycle()
                 EditTransactionScreen(
                     onDone = { nav.popBackStack() },
                     onDuplicate = { id ->
@@ -324,6 +336,8 @@ fun AppRoot(
                     onCreateCategory = { name, kind -> nav.navigate(CategoriesRoute(createName = name, createKind = kind)) },
                     createdCategoryId = createdId,
                     onCreatedCategoryHandled = { entry.savedStateHandle.remove<Long>(CREATED_CATEGORY_KEY) },
+                    billChanged = billChanged,
+                    onBillChangedHandled = { entry.savedStateHandle.remove<Boolean>(BILL_CHANGED_KEY) },
                     onOpenBill = { id -> nav.navigate(BillRoute(id)) },
                     onOpenRecurring = { id -> nav.navigate(EditTransactionRoute(recurringId = id)) },
                     onOpenHistory = { uid -> nav.navigate(EntryHistoryRoute("transaction", uid)) },
@@ -340,7 +354,10 @@ fun AppRoot(
             composable<BillRoute> { entry ->
                 val createdId by entry.savedStateHandle.getStateFlow<Long?>(CREATED_CATEGORY_KEY, null).collectAsStateWithLifecycle()
                 BillReviewScreen(
-                    onDone = { nav.popBackStack() },
+                    onDone = {
+                        nav.previousBackStackEntry?.savedStateHandle?.set(BILL_CHANGED_KEY, true)
+                        nav.popBackStack()
+                    },
                     onManageCategories = { nav.navigate(CategoriesRoute()) },
                     onCreateCategory = { name, kind -> nav.navigate(CategoriesRoute(createName = name, createKind = kind)) },
                     createdCategoryId = createdId,

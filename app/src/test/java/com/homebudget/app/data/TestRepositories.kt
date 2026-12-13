@@ -38,6 +38,16 @@ class TestRepositories(val db: AppDatabase, val clock: Clock) {
     fun categories(space: com.homebudget.app.data.settings.SpaceProvider = SharedSpaceProvider) =
         CategoryRepository(db, clock, writer, space)
     fun transactions() = TransactionRepository(db, clock, writer, expenseFamily)
+    /** Bill repository over the same database; no text recognition (it finds nothing). */
+    fun bills(images: BillImageStore = BillImageStore(androidx.test.core.app.ApplicationProvider.getApplicationContext())) =
+        com.homebudget.app.data.bill.BillRepository(
+            db, clock, images,
+            object : com.homebudget.app.domain.bill.BillTextRecognizer {
+                override suspend fun recognize(image: java.io.File): List<com.homebudget.app.domain.bill.OcrLine> = emptyList()
+            },
+            writer, expenseFamily,
+        )
+
     fun maintenance(images: BillImageStore) = DataMaintenanceRepository(db, clock, images, writer)
     fun backup(storage: com.homebudget.app.domain.backup.BackupStorage, settings: SettingsRepository, images: BillImageStore) =
         BackupRepository(db, storage, settings, clock, images, writer)
