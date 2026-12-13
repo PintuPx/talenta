@@ -1,9 +1,12 @@
 package com.homebudget.app.domain.finance
 
+import com.homebudget.app.domain.inventory.StockUnit
 import com.homebudget.app.domain.model.Account
+import com.homebudget.app.domain.money.Money
 import com.homebudget.app.domain.model.BudgetLimit
 import com.homebudget.app.domain.model.Transaction
 import com.homebudget.app.domain.model.TransactionType
+import java.math.BigInteger
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.YearMonth
@@ -49,6 +52,13 @@ data class PeriodSummary(
 }
 
 data class CategorySpend(val categoryId: Long?, val amount: Long)
+
+/**
+ * One part of a transaction's amount booked under one group: a line of an expense with item lines,
+ * or the whole amount under [Transaction.categoryId] when it has none. Amounts are positive minor
+ * units; a refund's sign is applied by the caller.
+ */
+data class CategoryPart(val categoryId: Long?, val amount: Long)
 
 data class BudgetUsage(val limit: Long, val spent: Long) {
     val remaining: Long get() = limit - spent
@@ -144,21 +154,143 @@ object FinanceRules {
     }
 
     /**
+     * The parts of [t] by group: one part per item line when it has lines (the lines add up to
+     * [Transaction.amount], checked on save and on restore), otherwise one part with the whole
+     * amount under [Transaction.categoryId]. Every per-group total (spending by group, budgets,
+     * group filters) goes through this, so an expense with lines counts each line under its own
+     * group. Totals that don't depend on the group ([summarize], balances, net worth) keep using
+     * [Transaction.amount], so the expense counts once.
+     */
+    fun categoryParts(t: Transaction): List<CategoryPart> =
+        if (t.lines.isEmpty()) {
+            listOf(CategoryPart(t.categoryId, t.amount))
+        } else {
+            t.lines.map { CategoryPart(it.categoryId, it.amount) }
+        }
+
+    /**
+     * [t] counted at [amount] instead of its full amount, e.g. one person's "For" share in Reports.
+     * Item lines are scaled in proportion so they still add up exactly to [amount]: each line gets
+     * the whole-paisa floor of its share, and the paise left over go one each to the lines with the
+     * largest remainders (a tie goes to the earlier line). Integer arithmetic only. The result is
+     * for calculation and display; it is never saved.
+     */
+    fun withAmount(t: Transaction, amount: Long): Transaction {
+        require(amount >= 0) { "Negative amount" }
+        if (amount == t.amount) return t
+        if (t.lines.isEmpty() || t.amount <= 0) return t.copy(amount = amount)
+        val total = BigInteger.valueOf(t.amount)
+        val target = BigInteger.valueOf(amount)
+        val floors = LongArray(t.lines.size)
+        val remainders = arrayOfNulls<BigInteger>(t.lines.size)
+        t.lines.forEachIndexed { i, line ->
+            val qr = BigInteger.valueOf(line.amount).multiply(target).divideAndRemainder(total)
+            floors[i] = qr[0].toLong()
+            remainders[i] = qr[1]
+        }
+        var leftover = amount - floors.sum()
+        val order = t.lines.indices.sortedWith(compareByDescending<Int> { remainders[it]!! }.thenBy { it })
+        for (i in order) {
+            if (leftover <= 0) break
+            floors[i] += 1
+            leftover -= 1
+        }
+        return t.copy(amount = amount, lines = t.lines.mapIndexed { i, line -> line.copy(amount = floors[i]) })
+    }
+
+    /**
+     * The amount of a line bought as [quantityMilli] thousandths at [rateMinor] per unit (e.g. 2.1 kg
+     * at ₹90 = ₹189), rounded half-up to the currency's [fractionDigits] (minor units are always
+     * hundredths, so 0 decimals rounds to whole units). Integer arithmetic only. Null when the result
+     * is above [Money.MAX_AMOUNT].
+     */
+    fun lineAmount(quantityMilli: Long, rateMinor: Long, fractionDigits: Int = Money.MAX_FRACTION_DIGITS): Long? {
+        require(quantityMilli > 0 && rateMinor > 0) { "Quantity and rate must be above 0" }
+        require(fractionDigits in 0..Money.MAX_FRACTION_DIGITS) { "fractionDigits must be 0..${Money.MAX_FRACTION_DIGITS}" }
+        val step = BigInteger.TEN.pow(Money.MAX_FRACTION_DIGITS - fractionDigits)
+        val divisor = BigInteger.valueOf(1000).multiply(step)
+        val exact = BigInteger.valueOf(quantityMilli).multiply(BigInteger.valueOf(rateMinor))
+        val result = exact.add(divisor.shiftRight(1)).divide(divisor).multiply(step)
+        return if (result > BigInteger.valueOf(Money.MAX_AMOUNT)) null else result.toLong()
+    }
+
+    /**
+     * Price of one unit of the line's own unit: [amount] ÷ quantity, rounded half-up to whole minor
+     * units. No quantity counts as 1, so the price is the amount.
+     */
+    fun unitPrice(amount: Long, quantityMilli: Long?): Long = pricePer(amount, quantityMilli, 1L)
+
+    /**
+     * Price per base unit of the line's unit family (per kg for g, per L for ml), so lines in kg and g
+     * (or L and ml) compare; pcs and pack stay as they are. No quantity counts as 1 of [unit].
+     */
+    fun unitPriceInBase(amount: Long, quantityMilli: Long?, unit: StockUnit?): Long =
+        pricePer(amount, quantityMilli, unit?.let { LineQuantity.perBase(it) } ?: 1L)
+
+    /**
+     * Total of item line amounts (each at most [Money.MAX_AMOUNT], at most [ExpenseLineRules.MAX_LINES]
+     * lines, so far from overflow; [Math.addExact] makes any overflow an error instead of a wrong total).
+     */
+    fun linesTotal(amounts: Iterable<Long>): Long = amounts.fold(0L) { acc, a -> Math.addExact(acc, a) }
+
+    /** Mean of [prices], rounded down to whole minor units; exact for any Long values. */
+    fun averagePrice(prices: List<Long>): Long {
+        require(prices.isNotEmpty()) { "No prices" }
+        val sum = prices.fold(BigInteger.ZERO) { acc, p -> acc.add(BigInteger.valueOf(p)) }
+        return sum.divide(BigInteger.valueOf(prices.size.toLong())).toLong()
+    }
+
+    /**
+     * Change from [first] to [latest] in whole percent (rounded toward zero), or null when [first] is
+     * not above 0. Exact for any Long values; capped to the Int range.
+     */
+    fun priceChangePercent(first: Long, latest: Long): Int? {
+        if (first <= 0) return null
+        val pct = BigInteger.valueOf(latest).subtract(BigInteger.valueOf(first))
+            .multiply(BigInteger.valueOf(100)).divide(BigInteger.valueOf(first))
+        return pct.max(BigInteger.valueOf(Int.MIN_VALUE.toLong())).min(BigInteger.valueOf(Int.MAX_VALUE.toLong())).toInt()
+    }
+
+    private fun pricePer(amount: Long, quantityMilli: Long?, perBase: Long): Long {
+        require(amount >= 0) { "Negative amount" }
+        val q = quantityMilli ?: 1000L
+        require(q > 0) { "Quantity must be above 0" }
+        val n = BigInteger.valueOf(amount).multiply(BigInteger.valueOf(1000L * perBase))
+        val d = BigInteger.valueOf(q)
+        return n.add(d.shiftRight(1)).divide(d).longValueExact()
+    }
+
+    /**
      * Net spending per expense category in [range] (expenses minus refunds), largest first.
-     * Categories whose refunds equal or exceed their expenses are omitted.
+     * Categories whose refunds equal or exceed their expenses are omitted. An expense with item
+     * lines adds each line under its own group.
      */
     fun spendingByCategory(
         transactions: List<Transaction>,
         range: DateRange,
         /** Maps a category to the one it is reported under, e.g. a group to its main group. */
         rollUp: (Long?) -> Long? = { it },
+    ): List<CategorySpend> = spendingByCategoryWhere(transactions, range, includePart = { true }, rollUp = rollUp)
+
+    /**
+     * As [spendingByCategory], counting only the parts whose own (not rolled-up) group passes
+     * [includePart], e.g. the lines inside one main group.
+     */
+    fun spendingByCategoryWhere(
+        transactions: List<Transaction>,
+        range: DateRange,
+        includePart: (Long?) -> Boolean,
+        rollUp: (Long?) -> Long? = { it },
     ): List<CategorySpend> {
         val map = LinkedHashMap<Long?, Long>()
         for (t in transactions) {
             if (t.type != TransactionType.EXPENSE || t.occurredAt !in range) continue
-            val delta = if (t.isRefund) -t.amount else t.amount
-            val key = rollUp(t.categoryId)
-            map[key] = (map[key] ?: 0L) + delta
+            for (part in categoryParts(t)) {
+                if (!includePart(part.categoryId)) continue
+                val delta = if (t.isRefund) -part.amount else part.amount
+                val key = rollUp(part.categoryId)
+                map[key] = (map[key] ?: 0L) + delta
+            }
         }
         return map.filterValues { it > 0 }
             .map { CategorySpend(it.key, it.value) }
@@ -167,7 +299,8 @@ object FinanceRules {
 
     /**
      * Budget usage for [budget] in its month. Spending = net expense (refunds subtract),
-     * restricted to [BudgetLimit.categoryId] when set. Never negative.
+     * restricted to [BudgetLimit.categoryId] when set (only the matching lines of an expense with
+     * item lines count). Never negative.
      */
     fun budgetUsage(
         budget: BudgetLimit,
@@ -179,8 +312,10 @@ object FinanceRules {
         var spent = 0L
         for (t in transactions) {
             if (t.type != TransactionType.EXPENSE || t.occurredAt !in range) continue
-            if (budget.categoryId != null && t.categoryId != budget.categoryId && rollUp(t.categoryId) != budget.categoryId) continue
-            spent += if (t.isRefund) -t.amount else t.amount
+            for (part in categoryParts(t)) {
+                if (budget.categoryId != null && part.categoryId != budget.categoryId && rollUp(part.categoryId) != budget.categoryId) continue
+                spent += if (t.isRefund) -part.amount else part.amount
+            }
         }
         return BudgetUsage(budget.limit, spent.coerceAtLeast(0))
     }

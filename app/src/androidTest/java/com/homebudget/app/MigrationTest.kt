@@ -119,6 +119,65 @@ class MigrationTest {
         db.close()
     }
 
+    /** v5 -> v6 keeps every row, adds an empty expense_lines table and marks bills with a photo as scanned. */
+    @Test
+    fun migrate5To6KeepsRowsAddsExpenseLinesAndMarksPhotoBillsScanned() {
+        val name = "migration-5-6-data"
+        helper.createDatabase(name, 5).apply {
+            execSQL("INSERT INTO accounts (id, name, type, opening_balance, include_in_total, archived, sort_order, created_at, updated_at, uid, is_private) VALUES (1,'Cash','CASH',1000,1,0,0,0,0,'cash-uid',0)")
+            execSQL("INSERT INTO categories (id, name, kind, icon_key, color_argb, sort_order, active, created_at, updated_at, parent_id, uid) VALUES (1,'Food','EXPENSE','groceries',4281236786,0,1,0,0,NULL,'food-uid')")
+            execSQL("INSERT INTO bills (id, merchant, bill_date, total, account_id, image_file, ocr_text, status, created_at, updated_at, uid, is_private) VALUES (1,'Shop',1763000000,250,1,'photo-1.jpg',NULL,'POSTED',0,0,'bill-photo-uid',0)")
+            execSQL("INSERT INTO bills (id, merchant, bill_date, total, account_id, image_file, ocr_text, status, created_at, updated_at, uid, is_private) VALUES (2,'Kiosk',1763000000,100,1,NULL,NULL,'DRAFT',0,0,'bill-plain-uid',0)")
+            execSQL("INSERT INTO transactions (id, type, amount, account_id, to_account_id, category_id, is_refund, occurred_at, note, payee, created_at, updated_at, bill_id, recurring_id, uid, is_private) VALUES (1,'EXPENSE',250,1,NULL,1,0,1763000000,'food','Shop',0,0,1,NULL,'tx-uid',0)")
+            execSQL("INSERT INTO bill_items (id, bill_id, position, description, amount, category_id, included, uid) VALUES (1,1,0,'Rice',250,1,1,'item-uid')")
+            close()
+        }
+        val db = helper.runMigrationsAndValidate(name, 6, true, AppDatabase.MIGRATION_5_6)
+
+        db.query("SELECT amount, category_id, bill_id, uid FROM transactions WHERE id = 1").use {
+            assertTrue(it.moveToFirst())
+            assertEquals(250L, it.getLong(0))
+            assertEquals(1L, it.getLong(1))
+            assertEquals(1L, it.getLong(2))
+            assertEquals("tx-uid", it.getString(3))
+        }
+        db.query("SELECT COUNT(*) FROM expense_lines").use {
+            assertTrue(it.moveToFirst())
+            assertEquals(0, it.getInt(0))
+        }
+        db.query("SELECT image_file, scanned, receipt_number, keep_until, uid FROM bills ORDER BY id").use {
+            assertEquals(2, it.count)
+            assertTrue(it.moveToFirst())
+            assertEquals("photo-1.jpg", it.getString(0))
+            assertEquals(1, it.getInt(1))
+            assertTrue(it.isNull(2))
+            assertTrue(it.isNull(3))
+            assertEquals("bill-photo-uid", it.getString(4))
+            assertTrue(it.moveToNext())
+            assertTrue(it.isNull(0))
+            assertEquals(0, it.getInt(1))
+            assertTrue(it.isNull(2))
+            assertTrue(it.isNull(3))
+            assertEquals("bill-plain-uid", it.getString(4))
+        }
+        db.query("SELECT description, amount, uid, quantity_milli, unit, system_added FROM bill_items WHERE id = 1").use {
+            assertTrue(it.moveToFirst())
+            assertEquals("Rice", it.getString(0))
+            assertEquals(250L, it.getLong(1))
+            assertEquals("item-uid", it.getString(2))
+            assertTrue(it.isNull(3))
+            assertTrue(it.isNull(4))
+            assertEquals(0, it.getInt(5))
+        }
+        // The new table works: a line can be inserted for the expense.
+        db.execSQL("INSERT INTO expense_lines (id, transaction_id, position, item, category_id, amount, uid) VALUES (1,1,0,'Rice',1,250,'line-uid')")
+        db.query("SELECT COUNT(*) FROM expense_lines").use {
+            assertTrue(it.moveToFirst())
+            assertEquals(1, it.getInt(0))
+        }
+        db.close()
+    }
+
     /** Inserts v3-shaped rows (3.json): account, expense category, one recurring rule, one transaction linked to it. */
     private fun createV3WithRecurringRule(name: String) {
         helper.createDatabase(name, 3).apply {

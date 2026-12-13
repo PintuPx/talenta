@@ -8,6 +8,7 @@ import com.homebudget.app.data.db.AccountEntity
 import com.homebudget.app.data.db.BillEntity
 import com.homebudget.app.data.db.BillItemEntity
 import com.homebudget.app.data.db.EntityVersionEntity
+import com.homebudget.app.data.db.ExpenseLineEntity
 import com.homebudget.app.data.db.FamilyPersonEntity
 import com.homebudget.app.data.db.FamilyTagEntity
 import com.homebudget.app.data.db.FamilyTagMemberEntity
@@ -50,6 +51,7 @@ import com.homebudget.app.domain.backup.BackupTransactionMember
 import com.homebudget.app.domain.backup.BackupInvestmentValue
 import com.homebudget.app.domain.backup.BackupStorage
 import com.homebudget.app.domain.backup.BackupTransaction
+import com.homebudget.app.domain.backup.BackupExpenseLine
 import com.homebudget.app.domain.backup.BackupValidator
 import com.homebudget.app.domain.model.AccountType
 import com.homebudget.app.domain.model.CategoryKind
@@ -114,6 +116,7 @@ class BackupRepository @Inject constructor(
         val currency = settings.settings.first().currencyCode
         return db.withTransaction {
             val accountUids = db.accountDao().getAll().associate { it.id to it.uid }
+            val linesByTransaction = db.expenseLineDao().getAll().groupBy { it.transactionId }
             BackupFile(
                 exportedAtEpochMillis = clock.millis(),
                 currencyCode = currency,
@@ -131,6 +134,13 @@ class BackupRepository @Inject constructor(
                         note = it.note, payee = it.payee, createdAt = it.createdAt, updatedAt = it.updatedAt,
                         billId = it.billId, recurringId = it.recurringId,
                         uid = it.uid, isPrivate = it.isPrivate,
+                        lines = linesByTransaction[it.id].orEmpty().map { line ->
+                            BackupExpenseLine(
+                                id = line.id, uid = line.uid, position = line.position, item = line.item,
+                                categoryId = line.categoryId, amount = line.amount, quantityMilli = line.quantityMilli,
+                                unit = line.unit, systemAdded = line.systemAdded,
+                            )
+                        },
                     )
                 },
                 recurringRules = db.recurringDao().getAll().map {
@@ -152,10 +162,15 @@ class BackupRepository @Inject constructor(
                         total = it.total, accountId = it.accountId, imageFile = it.imageFile, ocrText = it.ocrText,
                         status = it.status.name, createdAt = it.createdAt, updatedAt = it.updatedAt,
                         uid = it.uid, isPrivate = it.isPrivate,
+                        scanned = it.scanned, receiptNumber = it.receiptNumber,
+                        keepUntil = it.keepUntil?.let { at -> FloatingTime.fromStored(at).truncatedTo(ChronoUnit.SECONDS).toString() },
                     )
                 },
                 billItems = db.billDao().getAllItems().map {
-                    BackupBillItem(it.id, it.billId, it.position, it.description, it.amount, it.categoryId, it.included, it.uid)
+                    BackupBillItem(
+                        it.id, it.billId, it.position, it.description, it.amount, it.categoryId, it.included, it.uid,
+                        quantityMilli = it.quantityMilli, unit = it.unit, systemAdded = it.systemAdded,
+                    )
                 },
                 itemRules = db.itemRuleDao().getAll().map { BackupItemRule(it.key, it.categoryId, it.useCount, it.updatedAt, it.uid) },
                 entityVersions = db.entityVersionDao().getAll().map { it.toBackup() },
@@ -224,7 +239,14 @@ class BackupRepository @Inject constructor(
 
         val withUids = file.withRestorableUids()
         // Photos are not in the backup; keep a bill's photo reference only if that file exists here.
-        val bills = withUids.bills.map { it.copy(imageFile = it.imageFile?.takeIf { name -> billImages.file(name) != null }) }
+        // Before v9 a photo was the only sign of a scan (as in the v6 migration); decided before the
+        // photo reference may be dropped, so the bill stays scanned without its photo.
+        val bills = withUids.bills.map {
+            it.copy(
+                scanned = if (file.formatVersion >= 9) it.scanned else it.imageFile != null,
+                imageFile = it.imageFile?.takeIf { name -> billImages.file(name) != null },
+            )
+        }
         val members = if (file.formatVersion >= 5) {
             withUids.members.map { it.toEntity() }
         } else {
@@ -256,6 +278,8 @@ class BackupRepository @Inject constructor(
                         total = it.total, accountId = it.accountId, imageFile = it.imageFile, ocrText = it.ocrText,
                         status = BillStatus.valueOf(it.status), createdAt = it.createdAt, updatedAt = it.updatedAt,
                         uid = it.uid, isPrivate = it.isPrivate,
+                        scanned = it.scanned, receiptNumber = it.receiptNumber,
+                        keepUntil = it.keepUntil?.let { at -> FloatingTime.toStored(LocalDateTime.parse(at)) },
                     )
                 })
                 db.recurringDao().insertAll(withUids.recurringRules.map {
@@ -278,11 +302,24 @@ class BackupRepository @Inject constructor(
                         uid = it.uid, isPrivate = it.isPrivate,
                     )
                 })
+                // v9: lines after their expenses (foreign key); the validator checked they add up.
+                db.expenseLineDao().insertAll(withUids.transactions.flatMap { t ->
+                    t.lines.map {
+                        ExpenseLineEntity(
+                            id = it.id, transactionId = t.id, position = it.position, item = it.item,
+                            categoryId = it.categoryId, amount = it.amount, quantityMilli = it.quantityMilli,
+                            unit = it.unit, systemAdded = it.systemAdded, uid = it.uid,
+                        )
+                    }
+                })
                 db.budgetDao().insertAll(withUids.budgets.map {
                     BudgetEntity(it.id, it.month, it.categoryId, it.limitAmount, it.uid, it.isPrivate)
                 })
                 db.billDao().insertItems(withUids.billItems.map {
-                    BillItemEntity(it.id, it.billId, it.position, it.description, it.amount, it.categoryId, it.included, it.uid)
+                    BillItemEntity(
+                        it.id, it.billId, it.position, it.description, it.amount, it.categoryId, it.included, it.uid,
+                        quantityMilli = it.quantityMilli, unit = it.unit, systemAdded = it.systemAdded,
+                    )
                 })
                 db.itemRuleDao().insertAll(withUids.itemRules.map {
                     ItemRuleEntity(it.key, it.categoryId, it.useCount, it.updatedAt, it.uid)
@@ -411,8 +448,10 @@ class BackupRepository @Inject constructor(
         }
         accounts.forEach { add("account", it.uid, snapshotJson.encodeToString(it.toSnapshot()), it.isPrivate) }
         categories.forEach { add("category", it.uid, snapshotJson.encodeToString(it.toSnapshot(references))) }
+        val linesByTransaction = db.expenseLineDao().getAll().groupBy { it.transactionId }
         db.transactionDao().getAll().forEach {
-            add("transaction", it.uid, snapshotJson.encodeToString(it.toSnapshot(references)), it.isPrivate)
+            val lines = linesByTransaction[it.id].orEmpty()
+            add("transaction", it.uid, snapshotJson.encodeToString(it.toSnapshot(references, lines)), it.isPrivate)
         }
         bills.forEach { add("bill", it.uid, snapshotJson.encodeToString(it.toSnapshot(references)), it.isPrivate) }
         db.billDao().getAllItems().forEach {

@@ -16,7 +16,7 @@ import java.util.UUID
         BillEntity::class, BillItemEntity::class, ItemRuleEntity::class, RecurringRuleEntity::class,
         EntityVersionEntity::class, MonthLockEntity::class, MemberEntity::class, SyncStateEntity::class,
         FamilyPersonEntity::class, FamilyTagEntity::class, FamilyTagMemberEntity::class,
-        TransactionMemberEntity::class, InvestmentValueEntity::class,
+        TransactionMemberEntity::class, InvestmentValueEntity::class, ExpenseLineEntity::class,
     ],
     version = AppDatabase.VERSION,
     exportSchema = true,
@@ -35,9 +35,10 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun syncStateDao(): SyncStateDao
     abstract fun familyAllocationDao(): FamilyAllocationDao
     abstract fun investmentValueDao(): InvestmentValueDao
+    abstract fun expenseLineDao(): ExpenseLineDao
 
     companion object {
-        const val VERSION = 5
+        const val VERSION = 6
         const val NAME = "homebudget.db"
 
         /**
@@ -228,6 +229,36 @@ abstract class AppDatabase : RoomDatabase() {
                 db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_investment_values_uid` ON `investment_values` (`uid`)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_investment_values_account_id` ON `investment_values` (`account_id`)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_investment_values_is_private` ON `investment_values` (`is_private`)")
+            }
+        }
+
+        /**
+         * v5 -> v6 (0.4.0): expense lines (Add items), bill line quantity, unit and system-added flag, and
+         * bill scanned flag, receipt number and keep-until date. Existing rows are kept; a bill with a
+         * photo is the only sign of a scan before v6, so those bills are marked scanned (see MigrationTest).
+         */
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `expense_lines` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`transaction_id` INTEGER NOT NULL, `position` INTEGER NOT NULL, `item` TEXT NOT NULL, " +
+                        "`category_id` INTEGER NOT NULL, `amount` INTEGER NOT NULL, `quantity_milli` INTEGER, `unit` TEXT, " +
+                        "`system_added` INTEGER NOT NULL DEFAULT 0, `uid` TEXT NOT NULL DEFAULT '', " +
+                        "FOREIGN KEY(`transaction_id`) REFERENCES `transactions`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE , " +
+                        "FOREIGN KEY(`category_id`) REFERENCES `categories`(`id`) ON UPDATE NO ACTION ON DELETE RESTRICT )",
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_expense_lines_transaction_id` ON `expense_lines` (`transaction_id`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_expense_lines_category_id` ON `expense_lines` (`category_id`)")
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_expense_lines_uid` ON `expense_lines` (`uid`)")
+
+                db.execSQL("ALTER TABLE `bill_items` ADD COLUMN `quantity_milli` INTEGER")
+                db.execSQL("ALTER TABLE `bill_items` ADD COLUMN `unit` TEXT")
+                db.execSQL("ALTER TABLE `bill_items` ADD COLUMN `system_added` INTEGER NOT NULL DEFAULT 0")
+
+                db.execSQL("ALTER TABLE `bills` ADD COLUMN `scanned` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `bills` ADD COLUMN `receipt_number` TEXT")
+                db.execSQL("ALTER TABLE `bills` ADD COLUMN `keep_until` INTEGER")
+                db.execSQL("UPDATE `bills` SET `scanned` = 1 WHERE `image_file` IS NOT NULL")
             }
         }
 
@@ -437,7 +468,7 @@ abstract class AppDatabase : RoomDatabase() {
          * Explicit migrations, appended in order. Destructive migration is deliberately NOT enabled:
          * losing financial data on upgrade is never acceptable.
          */
-        val MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+        val MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
 
         internal fun insertCategories(
             db: SupportSQLiteDatabase,

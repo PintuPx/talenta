@@ -2,6 +2,7 @@ package com.homebudget.app.domain.report
 
 import com.homebudget.app.domain.finance.CategorySpend
 import com.homebudget.app.domain.finance.DateRange
+import com.homebudget.app.domain.model.ExpenseLine
 import com.homebudget.app.domain.model.Transaction
 import com.homebudget.app.domain.model.TransactionType
 import org.junit.Assert.assertEquals
@@ -87,6 +88,24 @@ class ReportsTest {
             listOf(CategorySpend(11, 3_000), CategorySpend(12, 2_000), CategorySpend(10, 1_000)),
             result,
         )
+    }
+
+    @Test
+    fun `spendingWithin counts only the lines inside the main group`() {
+        // 11 is a group of main group 10; 21 is a group of main group 20.
+        val rollUpTwo: (Long?) -> Long? = { when (it) { 11L -> 10L; 21L -> 20L; else -> it } }
+        val split = Transaction(
+            nextId++, TransactionType.EXPENSE, 9_000, 1, categoryId = null, occurredAt = at(11),
+            lines = listOf(
+                ExpenseLine(id = 1, uid = "l1", item = "Rice", categoryId = 11, amount = 6_000),
+                ExpenseLine(id = 2, uid = "l2", item = "Soap", categoryId = 21, amount = 3_000),
+            ),
+        )
+        val plainInGroup = expense(2_000, 11, at(11))
+        val result = Reports.spendingWithin(listOf(split, plainInGroup), DateRange.month(nov), 10L, rollUpTwo)
+        assertEquals(listOf(CategorySpend(11, 8_000)), result)
+        val other = Reports.spendingWithin(listOf(split, plainInGroup), DateRange.month(nov), 20L, rollUpTwo)
+        assertEquals(listOf(CategorySpend(21, 3_000)), other)
     }
 
     @Test

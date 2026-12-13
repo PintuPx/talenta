@@ -17,6 +17,7 @@ import com.homebudget.app.data.repository.IntegrityException
 import com.homebudget.app.data.repository.TransactionFilter
 import com.homebudget.app.data.repository.TransactionRepository
 import com.homebudget.app.data.settings.SettingsRepository
+import com.homebudget.app.domain.backup.BackupFile
 import com.homebudget.app.domain.backup.BackupCodec
 import com.homebudget.app.domain.backup.BackupDecodeResult
 import com.homebudget.app.domain.backup.BackupStorage
@@ -274,7 +275,7 @@ class BillRepositoryTest {
 
         backup.exportTo("f")
         val file = (backup.inspect("f") as BackupDecodeResult.Valid).file
-        assertEquals(8, file.formatVersion) // bump deliberately when the backup format changes
+        assertEquals(BackupFile.CURRENT_FORMAT_VERSION, file.formatVersion)
         assertEquals(1, file.bills.size)
         assertEquals(1, file.billItems.size)
         assertEquals(1, file.itemRules.size)

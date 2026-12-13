@@ -33,6 +33,9 @@ import com.homebudget.app.domain.report.MonthTotals
 import com.homebudget.app.domain.report.PriceHistory
 import com.homebudget.app.domain.report.Reports
 import com.homebudget.app.ui.common.UserMessages
+import com.homebudget.app.ui.common.readDraft
+import com.homebudget.app.ui.common.writeDraft
+import kotlinx.serialization.Serializable
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -61,6 +64,8 @@ data class ReportSelection(
     val trendSelected: Int? = null,
     val itemQuery: String = "",
     val selectedItemKey: String? = null,
+    /** [com.homebudget.app.domain.inventory.StockUnit] name of the selected history (two histories can share a key); null = no unit. */
+    val selectedItemUnit: String? = null,
     val pricePointSelected: Int? = null,
     val familyFilter: FamilyReportFilter = FamilyReportFilter.None,
 )
@@ -104,7 +109,31 @@ class ReportsViewModel @Inject constructor(
     private val savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
 
-    private val selection = MutableStateFlow(ReportSelection())
+    private val selection = MutableStateFlow(
+        decodeSelectedItem(savedStateHandle.get<String>(ITEM_SELECTED_KEY)).let { (key, unit) ->
+            ReportSelection(selectedItemKey = key, selectedItemUnit = unit)
+        }.restoreFilters(
+            savedStateHandle.readDraft(FILTERS_KEY, ReportFiltersDraft.serializer())
+                ?.takeIf { it.privateSpace == (spaceProvider.current.value == Space.PRIVATE) },
+        ),
+    )
+
+    /** Keeps the period, month, drilled group and family share in the saved state (small, ids and text only). */
+    private fun updateSelection(transform: (ReportSelection) -> ReportSelection) {
+        selection.update(transform)
+        val s = selection.value
+        savedStateHandle.writeDraft(
+            FILTERS_KEY,
+            ReportFiltersDraft.serializer(),
+            ReportFiltersDraft(
+                period = s.period.name,
+                month = s.month.toString(),
+                drillMainGroupId = s.drillMainGroupId,
+                familyFilter = s.familyFilter.encode(),
+                privateSpace = spaceProvider.current.value == Space.PRIVATE,
+            ),
+        )
+    }
 
     /**
      * The text shown in the item search box. Compose state, so each key press is in the box in the
@@ -191,7 +220,7 @@ class ReportsViewModel @Inject constructor(
         } else {
             val amounts = allocations.associate { it.transactionId to it.amount }
             txns.mapNotNull { transaction ->
-                amounts[transaction.id]?.let { amount -> transaction.copy(amount = amount) }
+                amounts[transaction.id]?.let { amount -> FinanceRules.withAmount(transaction, amount) }
             }
         }
         val byId = cats.associateBy { it.id }
@@ -241,7 +270,7 @@ class ReportsViewModel @Inject constructor(
             breakdown = breakdown,
             drillLabel = drill?.let { byId[it]?.name },
             items = filteredItems,
-            selectedItem = sel.selectedItemKey?.let { k -> items.firstOrNull { it.key == k } },
+            selectedItem = sel.selectedItemKey?.let { k -> items.findSelected(k, sel.selectedItemUnit) },
             periodTransactionCount = filteredTransactions.count { it.occurredAt in range },
             familyPeople = people,
             familyTags = tags,
@@ -250,27 +279,33 @@ class ReportsViewModel @Inject constructor(
         )
     }
 
-    fun setPeriod(p: ReportPeriod) = selection.update { it.copy(period = p, drillMainGroupId = null, trendSelected = null) }
-    fun previous() = selection.update {
+    fun setPeriod(p: ReportPeriod) = updateSelection { it.copy(period = p, drillMainGroupId = null, trendSelected = null) }
+    fun previous() = updateSelection {
         it.copy(month = if (it.period == ReportPeriod.MONTH) it.month.minusMonths(1) else it.month.minusYears(1), trendSelected = null)
     }
-    fun next() = selection.update {
+    fun next() = updateSelection {
         it.copy(month = if (it.period == ReportPeriod.MONTH) it.month.plusMonths(1) else it.month.plusYears(1), trendSelected = null)
     }
     fun selectTrend(i: Int) = selection.update { it.copy(trendSelected = if (it.trendSelected == i) null else i) }
-    fun drillInto(mainGroupId: Long?) = selection.update { it.copy(drillMainGroupId = mainGroupId) }
+    fun drillInto(mainGroupId: Long?) = updateSelection { it.copy(drillMainGroupId = mainGroupId) }
     fun setItemQuery(q: String) {
         val capped = q.take(MAX_ITEM_QUERY)
         itemSearchText = capped
         savedStateHandle[ITEM_QUERY_KEY] = capped
     }
-    fun selectItem(key: String?) = selection.update { it.copy(selectedItemKey = key, pricePointSelected = null) }
+    /** Selects an item's history: an item is identified by its key and its unit (null = no unit). Kept as saved state. */
+    fun selectItem(key: String?, unit: String? = null) {
+        if (key == null) savedStateHandle.remove<String>(ITEM_SELECTED_KEY) else savedStateHandle[ITEM_SELECTED_KEY] = encodeSelectedItem(key, unit)
+        selection.update { it.copy(selectedItemKey = key, selectedItemUnit = if (key == null) null else unit, pricePointSelected = null) }
+    }
     fun selectPricePoint(i: Int) = selection.update { it.copy(pricePointSelected = i) }
     fun setFamilyFilter(filter: FamilyReportFilter) =
-        selection.update { it.copy(familyFilter = filter, drillMainGroupId = null, trendSelected = null) }
+        updateSelection { it.copy(familyFilter = filter, drillMainGroupId = null, trendSelected = null) }
 
     private companion object {
+        const val FILTERS_KEY = "reports_filters"
         const val ITEM_QUERY_KEY = "reports_item_query"
+        const val ITEM_SELECTED_KEY = "reports_item_selected"
         const val SEARCH_DEBOUNCE_MS = 250L
         const val MAX_ITEM_QUERY = 50
     }
@@ -292,5 +327,66 @@ class ReportsViewModel @Inject constructor(
                 messages.show("Export failed: permission denied")
             }
         }
+    }
+}
+
+private const val SELECTED_ITEM_SEPARATOR = ''
+
+/**
+ * The Reports filter choices as saved state. [familyFilter] is "none", "unassigned", "person:<uid>" or
+ * "tag:<uid>"; [privateSpace] is the space they were chosen in (dropped when it differs).
+ */
+@Serializable
+internal data class ReportFiltersDraft(
+    val period: String = ReportPeriod.MONTH.name,
+    val month: String = "",
+    val drillMainGroupId: Long? = null,
+    val familyFilter: String = "none",
+    val privateSpace: Boolean = false,
+)
+
+internal fun FamilyReportFilter.encode(): String = when (this) {
+    FamilyReportFilter.None -> "none"
+    FamilyReportFilter.Unassigned -> "unassigned"
+    is FamilyReportFilter.Person -> "person:$uid"
+    is FamilyReportFilter.Tag -> "tag:$uid"
+}
+
+internal fun decodeFamilyFilter(text: String): FamilyReportFilter = when {
+    text == "unassigned" -> FamilyReportFilter.Unassigned
+    text.startsWith("person:") && text.length > 7 -> FamilyReportFilter.Person(text.substring(7))
+    text.startsWith("tag:") && text.length > 4 -> FamilyReportFilter.Tag(text.substring(4))
+    else -> FamilyReportFilter.None
+}
+
+/** This selection with the saved filter choices put back; anything that cannot be read keeps the current value. */
+internal fun ReportSelection.restoreFilters(draft: ReportFiltersDraft?): ReportSelection =
+    if (draft == null) this else copy(
+        period = ReportPeriod.entries.firstOrNull { it.name == draft.period } ?: period,
+        month = runCatching { YearMonth.parse(draft.month) }.getOrDefault(month),
+        drillMainGroupId = draft.drillMainGroupId,
+        familyFilter = decodeFamilyFilter(draft.familyFilter),
+    )
+
+internal fun encodeSelectedItem(key: String, unit: String?): String = if (unit == null) key else key + SELECTED_ITEM_SEPARATOR + unit
+
+/** Reads the saved selection; a value saved before units existed is a key alone (no unit). */
+internal fun decodeSelectedItem(saved: String?): Pair<String?, String?> {
+    if (saved.isNullOrEmpty()) return null to null
+    val key = saved.substringBefore(SELECTED_ITEM_SEPARATOR)
+    val unit = if (saved.contains(SELECTED_ITEM_SEPARATOR)) saved.substringAfter(SELECTED_ITEM_SEPARATOR).ifEmpty { null } else null
+    return key to unit
+}
+
+/** The history with this key and unit; with no unit, the no-unit history, else the first with the key (an older saved key alone). */
+internal fun List<ItemPriceHistory>.findSelected(key: String, unit: String?): ItemPriceHistory? =
+    firstOrNull { it.key == key && it.unit?.name == unit } ?: if (unit == null) firstOrNull { it.key == key } else null
+
+/** Opens the bill or the expense a purchase came from; does nothing when the source is unknown. */
+fun openPurchase(source: com.homebudget.app.domain.report.PurchaseSource?, onOpenBill: (Long) -> Unit, onOpenExpense: (Long) -> Unit) {
+    when (source) {
+        is com.homebudget.app.domain.report.PurchaseSource.Bill -> onOpenBill(source.billId)
+        is com.homebudget.app.domain.report.PurchaseSource.Expense -> onOpenExpense(source.transactionId)
+        null -> Unit
     }
 }

@@ -263,4 +263,54 @@ class TransactionIntegrityTest {
         expectIntegrity("This bill was posted again, so undo is no longer possible.") { transactions.restore(removed) }
         assertEquals(2, transactions.getForBill(billId).size)
     }
+
+    // --- Refund on an expense from a bill (0.4.0 refund row bug) ---
+
+    @Test
+    fun `an expense from a bill can't be turned into a refund`() = runTest {
+        val billId = postedBill(cat("Vegetables"))
+        val tx = transactions.getForBill(billId).single()
+        expectIntegrity("An expense from a bill can't be a refund") { transactions.save(tx.copy(isRefund = true)) }
+        assertEquals(false, transactions.getForBill(billId).single().isRefund)
+    }
+
+    @Test
+    fun `a new refund linked to a bill is refused`() = runTest {
+        val billId = postedBill(cat("Vegetables"))
+        expectIntegrity("An expense from a bill can't be a refund") {
+            transactions.save(expense(cashId(), cat("Vegetables")).copy(isRefund = true, billId = billId))
+        }
+        assertEquals(1, transactions.getForBill(billId).size)
+    }
+
+    @Test
+    fun `an old bill expense that is already a refund can be saved unchanged and switched off`() = runTest {
+        val billId = postedBill(cat("Vegetables"))
+        val id = transactions.getForBill(billId).single().id
+        // Data saved before the rule existed: written straight to the table.
+        db.transactionDao().update(db.transactionDao().getById(id)!!.copy(isRefund = true))
+        val old = transactions.get(id)!!
+        assertTrue(old.isRefund)
+
+        transactions.save(old.copy(note = "kept"))
+        assertTrue(transactions.get(id)!!.isRefund)
+        transactions.save(transactions.get(id)!!.copy(isRefund = false))
+        assertEquals(false, transactions.get(id)!!.isRefund)
+    }
+
+    @Test
+    fun `undo restores an old bill refund unchanged`() = runTest {
+        val billId = postedBill(cat("Vegetables"))
+        val id = transactions.getForBill(billId).single().id
+        db.transactionDao().update(db.transactionDao().getById(id)!!.copy(isRefund = true))
+        val removed = transactions.delete(id)!!
+        transactions.restore(removed)
+        assertTrue(transactions.getForBill(billId).single().isRefund)
+    }
+
+    @Test
+    fun `a refund not linked to a bill is still allowed`() = runTest {
+        val id = transactions.save(expense(cashId(), cat("Groceries")).copy(isRefund = true))
+        assertTrue(transactions.get(id)!!.isRefund)
+    }
 }

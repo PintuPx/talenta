@@ -5,6 +5,7 @@ import com.homebudget.app.domain.model.AccountType
 import com.homebudget.app.domain.model.Frequency
 import com.homebudget.app.domain.money.MoneyFormatter
 import com.homebudget.app.domain.recurring.RepeatOption
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -31,7 +32,11 @@ import java.time.format.FormatStyle
 class HistoryFieldFormatter(
     private val money: MoneyFormatter,
     private val zone: ZoneId = ZoneId.systemDefault(),
+    /** Category uid to name, for the group shown on each item line of an expense. */
+    private val categoryLabels: Map<String, String> = emptyMap(),
 ) {
+    fun withCategoryLabels(labels: Map<String, String>) = HistoryFieldFormatter(money, zone, labels)
+
     fun isHidden(key: String): Boolean =
         key in HIDDEN_FIELDS || key.endsWith("Uid") || key.endsWith("_uid") || key.endsWith("_id") || key.endsWith("Id")
 
@@ -46,6 +51,9 @@ class HistoryFieldFormatter(
     fun value(entityType: String, key: String, snapshot: JsonObject): String {
         val element = snapshot[key] ?: return NONE
         if (element == JsonNull) return NONE
+        if (element is JsonArray && key == ExpenseLinesText.FIELD) {
+            return ExpenseLinesText.format(element, money) { uid -> categoryLabels[uid] ?: "Linked entry ${uid.take(8)}" }
+        }
         val primitive = element as? JsonPrimitive ?: return if (element is JsonObject) "[details]" else element.toString()
         val text = primitive.content
         if (!primitive.isString) {
@@ -130,6 +138,7 @@ class HistoryFieldFormatter(
             "valueMinor" to "Value",
             "shareAmount" to "Share",
             "frequency" to "Repeats",
+            ExpenseLinesText.FIELD to ExpenseLinesText.LABEL,
             "appVersionName" to "App version",
         )
 

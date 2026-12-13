@@ -75,6 +75,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -83,6 +84,13 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.ImeAction
 import com.homebudget.app.ui.common.AmountField
+import com.homebudget.app.ui.common.ItemSheet
+import com.homebudget.app.ui.common.ItemSheetState
+import com.homebudget.app.ui.common.itemIconDescription
+import com.homebudget.app.ui.common.itemSheetTitle
+import com.homebudget.app.ui.common.quantitySuffix
+import androidx.compose.material.icons.filled.Inventory2
+import androidx.compose.runtime.saveable.rememberSaveable
 import com.homebudget.app.ui.common.AmountInputController
 import com.homebudget.app.ui.common.AmountOperatorRow
 import com.homebudget.app.ui.common.rememberAmountInputController
@@ -94,6 +102,8 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.homebudget.app.data.bill.BillImageStore
 import com.homebudget.app.domain.money.ExpressionResult
+import com.homebudget.app.domain.finance.MissedItemResult
+import com.homebudget.app.ui.edit.missedReasonText
 import com.homebudget.app.domain.model.Category
 import com.homebudget.app.domain.model.CategoryKind
 import com.homebudget.app.domain.bill.BillTextSelection
@@ -140,6 +150,7 @@ fun BillReviewScreen(
 ) {
     val state by vm.state.collectAsStateWithLifecycle()
     var dialog by remember { mutableStateOf<ReviewDialog?>(null) }
+    val focusManager = LocalFocusManager.current
     LaunchedEffect(vm) { vm.done.collect { onDone() } }
     LaunchedEffect(createdCategoryId) {
         createdCategoryId?.let { vm.onCategoryCreated(it); onCreatedCategoryHandled() }
@@ -171,6 +182,7 @@ fun BillReviewScreen(
                 action = { TextButton(onClick = onDone) { Text("Go back") } },
             )
             else -> ReviewContent(state, vm, onDialog = {
+                focusManager.clearFocus()
                 if (it is ReviewDialog.Category || it is ReviewDialog.ApplyToUnassigned) vm.setCategoryQuery("")
                 dialog = it
             }, modifier = Modifier.padding(padding))
@@ -295,6 +307,8 @@ fun BillReviewScreen(
         null -> Unit
     }
 
+    if (state.missedItemDialog) BillMissedItemDialog(state, vm)
+
     state.pendingCategoryChange?.let { change ->
         val learnedGroup = state.categoriesById[change.learnedCategoryId]?.name ?: "another group"
         AlertDialog(
@@ -355,11 +369,73 @@ fun BillReviewScreen(
     }
 }
 
+/** The Missed item check on Approve: "Add a Missed item?" when the lines are short, or the lines-are-more choice. */
+@Composable
+private fun BillMissedItemDialog(state: BillReviewState, vm: BillReviewViewModel) {
+    val formatter = LocalMoneyFormatter.current
+    val check = state.missedItemCheck()
+    val total = state.total
+    when {
+        check is MissedItemResult.Short && total != null -> {
+            val group = state.categoriesById[check.categoryId]?.name.orEmpty()
+            AlertDialog(
+                onDismissRequest = vm::dismissMissedItem,
+                title = { Text("Add a Missed item?") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("The lines are ${formatter.format(check.difference)} less than the bill total of ${formatter.format(total)}.")
+                        Text(
+                            "Add a Missed item line of ${formatter.format(check.difference)} in $group " +
+                                "${missedReasonText(check.reason)}?",
+                        )
+                    }
+                },
+                confirmButton = {
+                    Column(horizontalAlignment = Alignment.End) {
+                        TextButton(onClick = vm::addMissedItemAndApprove, modifier = Modifier.testTag("missedAddAndApprove")) { Text("Add and Approve") }
+                        TextButton(onClick = vm::addMissedItem, modifier = Modifier.testTag("missedAdd")) { Text("Add") }
+                        TextButton(onClick = vm::dismissMissedItem, modifier = Modifier.testTag("missedCancel")) { Text("Cancel") }
+                    }
+                },
+            )
+        }
+        check is MissedItemResult.Over && total != null -> AlertDialog(
+            onDismissRequest = vm::dismissMissedItem,
+            title = { Text("Lines are more than the bill total") },
+            text = {
+                Text(
+                    "The lines are ${formatter.format(check.difference)} more than the bill total of ${formatter.format(total)} " +
+                        "(lines ${formatter.format(state.itemsTotal)}).",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = vm::useLinesTotal, modifier = Modifier.testTag("missedUseTotal")) { Text("Use the lines' total") }
+            },
+            dismissButton = {
+                TextButton(onClick = vm::dismissMissedItem, modifier = Modifier.testTag("missedCancel")) { Text("Cancel") }
+            },
+        )
+        // The lines changed so the check no longer applies: close the stale dialog.
+        else -> LaunchedEffect(Unit) { vm.dismissMissedItem() }
+    }
+}
+
 @Composable
 private fun ReviewContent(state: BillReviewState, vm: BillReviewViewModel, onDialog: (ReviewDialog) -> Unit, modifier: Modifier) {
     val categories = state.categoriesById
     var selectedLineKey by remember { mutableStateOf(state.lines.firstOrNull { it.included }?.key) }
     val amountInput = rememberAmountInputController()
+    var sheetKey by rememberSaveable { mutableStateOf<Long?>(null) }
+    state.lines.withIndex().firstOrNull { it.value.key == sheetKey }?.let { (index, line) ->
+        ItemSheet(
+            title = itemSheetTitle(line.description, index + 1),
+            initial = ItemSheetState.forLine(line.amountText, line.quantityMilli, line.unit, state.fractionDigits),
+            currencySymbol = state.currencySymbol,
+            readOnly = false,
+            onDismiss = { sheetKey = null },
+            onDone = { vm.applyItemSheet(line.key, it); sheetKey = null },
+        )
+    }
     Column(modifier.imePadding()) {
     LazyColumn(
         Modifier.weight(1f),
@@ -478,9 +554,12 @@ private fun ReviewContent(state: BillReviewState, vm: BillReviewViewModel, onDia
             }
         }
 
-        items(state.lines, key = { it.key }) { line ->
+        itemsIndexed(state.lines, key = { _, line -> line.key }) { index, line ->
             LineCard(
                 line = line,
+                lineNumber = index + 1,
+                onItemDetails = { sheetKey = line.key },
+                onAmountFocus = { vm.onAmountFocus(line.key) },
                 categories = categories,
                 currencySymbol = state.currencySymbol,
                 amountError = if (state.showProblems || (line.amountText.isNotEmpty() && !stillTyping(state.amountResult(line.amountText)))) state.amountError(line) else null,
@@ -496,7 +575,7 @@ private fun ReviewContent(state: BillReviewState, vm: BillReviewViewModel, onDia
             )
         }
 
-        item { TotalsCard(state, onAddDifference = vm::addDifferenceLine) }
+        item { TotalsCard(state) }
 
         if (state.split.isNotEmpty()) item { SplitCard(state) }
 
@@ -557,6 +636,9 @@ private fun PhotoCard(state: BillReviewState, images: BillImageStore, onOpenPhot
 @Composable
 private fun LineCard(
     line: BillLineUi,
+    lineNumber: Int,
+    onItemDetails: () -> Unit,
+    onAmountFocus: () -> Unit,
     categories: Map<Long, Category>,
     currencySymbol: String,
     amountError: String?,
@@ -607,9 +689,20 @@ private fun LineCard(
                     modifier = Modifier.width(116.dp),
                     testTag = "billLineAmount",
                     imeAction = ImeAction.Next,
+                    onFocus = onAmountFocus,
                 )
                 IconButton(onClick = onRemove, modifier = Modifier.padding(top = 4.dp)) {
                     Icon(Icons.Filled.Close, contentDescription = "Remove ${line.description.ifBlank { "line" }}")
+                }
+            }
+            Row(Modifier.padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    quantitySuffix(line.quantityMilli, line.unit).orEmpty(),
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.weight(1f).testTag("billLineQuantity"),
+                )
+                IconButton(onClick = onItemDetails, modifier = Modifier.testTag("billLineItemDetails")) {
+                    Icon(Icons.Filled.Inventory2, contentDescription = itemIconDescription(lineNumber))
                 }
             }
             Row(Modifier.padding(start = 12.dp, end = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -637,6 +730,9 @@ private fun LineCard(
                     Text("Suggested. Tap Group to change it.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                 }
             }
+            if (line.systemAdded) {
+                Text("Added by the app", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(start = 16.dp, top = 4.dp))
+            }
             if (!line.included) {
                 Text("Excluded: this line will not be added", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(start = 16.dp, top = 4.dp))
             }
@@ -645,7 +741,7 @@ private fun LineCard(
 }
 
 @Composable
-private fun TotalsCard(state: BillReviewState, onAddDifference: () -> Unit) {
+internal fun TotalsCard(state: BillReviewState) {
     val fmt = LocalMoneyFormatter.current
     val fc = LocalFinanceColors.current
     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
@@ -655,15 +751,12 @@ private fun TotalsCard(state: BillReviewState, onAddDifference: () -> Unit) {
             val diff = state.difference
             when {
                 diff == null || diff == 0L -> if (diff == 0L) Text("Items match the bill total ✓", style = MaterialTheme.typography.bodySmall, color = fc.income)
-                diff > 0 -> {
-                    Text(
-                        "${fmt.format(diff)} of the bill total is not in any line (often tax or charges).",
-                        style = MaterialTheme.typography.bodySmall, color = fc.warning,
-                    )
-                    TextButton(onClick = onAddDifference) { Text("Add ${fmt.format(diff)} as a line") }
-                }
+                diff > 0 -> Text(
+                    "Lines ${fmt.format(state.itemsTotal)} · ${fmt.format(diff)} less than the bill total",
+                    style = MaterialTheme.typography.bodySmall, color = fc.warning,
+                )
                 else -> Text(
-                    "Items add up to ${fmt.format(-diff)} more than the bill total (a discount, or a misread amount). Check the lines.",
+                    "Lines ${fmt.format(state.itemsTotal)} · ${fmt.format(-diff)} more than the bill total",
                     style = MaterialTheme.typography.bodySmall, color = fc.warning,
                 )
             }

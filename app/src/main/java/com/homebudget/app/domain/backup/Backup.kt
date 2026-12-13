@@ -44,8 +44,8 @@ data class BackupFile(
     companion object {
         const val FORMAT_ID = "homebudget.backup"
 
-        /** 1: Phase 1. 2: bill data. 3: recurring rules. 4: staged inventory/proposals. 5: v4 history. 6: family expense attribution. 7: investment values. 8: changing recurring amounts. */
-        const val CURRENT_FORMAT_VERSION = 8
+        /** 1: Phase 1. 2: bill data. 3: recurring rules. 4: staged inventory/proposals. 5: v4 history. 6: family expense attribution. 7: investment values. 8: changing recurring amounts. 9: expense lines, bill line quantity/unit/system-added, bill scanned/receipt number/keep until. */
+        const val CURRENT_FORMAT_VERSION = 9
     }
 }
 
@@ -83,6 +83,22 @@ data class BackupTransaction(
     /** v5. Empty in older formats; assigned during restore. */
     val uid: String = "",
     val isPrivate: Boolean = false,
+    /** v9. Item lines (Add items), nested so they always travel with their expense; empty in older formats. */
+    val lines: List<BackupExpenseLine> = emptyList(),
+)
+
+/** v9. One item line of an expense; [amount] in minor units, lines add up to the expense amount. */
+@Serializable
+data class BackupExpenseLine(
+    val id: Long,
+    val uid: String,
+    val position: Int,
+    val item: String,
+    val categoryId: Long,
+    val amount: Long,
+    val quantityMilli: Long? = null,
+    val unit: String? = null,
+    val systemAdded: Boolean = false,
 )
 
 @Serializable
@@ -105,6 +121,11 @@ data class BackupBill(
     /** v5. Empty in older formats; assigned during restore. */
     val uid: String = "",
     val isPrivate: Boolean = false,
+    /** v9. Older formats restore it as "has a photo", like the v6 migration. */
+    val scanned: Boolean = false,
+    val receiptNumber: String? = null,
+    /** v9. Floating local date-time in ISO-8601, like [billDate]; null = not kept for warranty. */
+    val keepUntil: String? = null,
 )
 
 @Serializable
@@ -113,6 +134,10 @@ data class BackupBillItem(
     val categoryId: Long? = null, val included: Boolean = true,
     /** v5. Empty in older formats; assigned during restore. */
     val uid: String = "",
+    /** v9. */
+    val quantityMilli: Long? = null,
+    val unit: String? = null,
+    val systemAdded: Boolean = false,
 )
 
 @Serializable

@@ -70,7 +70,7 @@ data class MonthCloseState(
     val showReminder: Boolean = false,
     val closed: Boolean = false,
     val summary: MonthSummary = MonthSummary(),
-    /** Family sharing is on: only the Admin can change a closed month. */
+    /** Family sharing is on: only the Admin can reopen a closed month. */
     val familyMode: Boolean = false,
 ) {
     val monthLabel: String get() = month.format(MONTH_LABEL_FORMAT)
@@ -196,8 +196,8 @@ fun MonthCloseConfirmDialog(
                 destructive = false,
                 extraContent = {
                     Text(
-                        if (state.familyMode) "Only the Admin can change it."
-                        else "You can still edit it, but you'll be warned each time.",
+                        if (state.familyMode) "Nobody can change it while it's closed. Only the Admin can reopen it."
+                        else "Nobody can change it while it's closed. Reopen the month to make changes.",
                     )
                 },
             )
@@ -298,9 +298,9 @@ fun MonthCloseReminderBanner(
 fun LockedMonthNotice(modifier: Modifier = Modifier, monthLabel: String? = null) {
     Card(modifier, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {
         Text(
-            // Individual mode has one user, who is the Admin, so a closed month stays editable.
+            // A closed month is locked for everyone, the Admin included; only the Admin reopens it.
             (if (monthLabel == null) "This month is closed." else "$monthLabel is closed.") +
-                if (FeatureFlags.FAMILY_SHARING) " Only the Admin can edit." else " Changes here change a closed month.",
+                if (FeatureFlags.FAMILY_SHARING) " Ask the Admin to reopen it to make changes." else " Reopen the month to make changes.",
             color = MaterialTheme.colorScheme.onErrorContainer,
             modifier = Modifier.padding(16.dp),
         )

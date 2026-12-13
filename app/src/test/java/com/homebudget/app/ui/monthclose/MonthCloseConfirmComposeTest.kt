@@ -56,7 +56,7 @@ class MonthCloseConfirmComposeTest {
         compose.onNodeWithText("Income: ${fmt.format(50_000)}", substring = true).assertExists()
         compose.onNodeWithText("Spent: ${fmt.format(1_734)}", substring = true).assertExists()
         compose.onNodeWithText("Net: ${fmt.formatSigned(48_266)}", substring = true).assertExists()
-        compose.onNodeWithText("You can still edit it, but you'll be warned each time.").assertExists()
+        compose.onNodeWithText("Nobody can change it while it's closed. Reopen the month to make changes.").assertExists()
         compose.onNodeWithText("Close month").assertExists()
         compose.onNodeWithText("Cancel").assertExists()
     }

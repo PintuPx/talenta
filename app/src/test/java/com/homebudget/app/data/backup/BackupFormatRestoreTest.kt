@@ -9,6 +9,7 @@ import com.homebudget.app.data.TestRepositories
 import com.homebudget.app.data.bill.BillImageStore
 import com.homebudget.app.data.bill.BillRepository
 import com.homebudget.app.data.db.AppDatabase
+import com.homebudget.app.data.db.BillItemEntity
 import com.homebudget.app.data.db.FloatingTime
 import com.homebudget.app.data.db.MemberEntity
 import com.homebudget.app.data.db.SeedDefaultsCallback
@@ -38,6 +39,7 @@ import com.homebudget.app.domain.model.Account
 import com.homebudget.app.domain.model.AccountType
 import com.homebudget.app.domain.model.BillItem
 import com.homebudget.app.domain.model.BudgetLimit
+import com.homebudget.app.domain.model.ExpenseLine
 import com.homebudget.app.domain.model.Frequency
 import com.homebudget.app.domain.model.RecurringRule
 import com.homebudget.app.domain.model.Transaction
@@ -763,6 +765,7 @@ class BackupFormatRestoreTest {
         "accounts" to db.accountDao().getAll(),
         "categories" to db.categoryDao().getAll(),
         "transactions" to db.transactionDao().getAll(),
+        "expenseLines" to db.expenseLineDao().getAll(),
         "bills" to db.billDao().getAll(),
         "billItems" to db.billDao().getAllItems(),
         "budgets" to db.budgetDao().getAll().sortedBy { it.id },
@@ -882,7 +885,7 @@ class BackupFormatRestoreTest {
 
         backup.exportTo("full")
         val file = (backup.inspect("full") as BackupDecodeResult.Valid).file
-        assertEquals(8, file.formatVersion)
+        assertEquals(BackupFile.CURRENT_FORMAT_VERSION, file.formatVersion)
         assertEquals(1, file.transactions.count { it.isPrivate })
         assertEquals(2, file.accounts.count { it.isPrivate })
         assertEquals(1, file.investmentValues.count { it.isPrivate })
@@ -959,12 +962,109 @@ class BackupFormatRestoreTest {
     }
 
     // ---------------------------------------------------------------------------------------------
+    // Format 9: expense lines and the new bill fields
+    // ---------------------------------------------------------------------------------------------
+
+    @Test
+    fun v9RoundTripKeepsExpenseLinesAndTheNewBillFields() = runTest {
+        val categories = repos.categories().observeCategories().first()
+        fun cat(name: String) = categories.first { it.name == name }.id
+        val cash = repos.accounts().observeAccounts().first().first().id
+        val txId = repos.transactions().save(
+            Transaction(
+                type = TransactionType.EXPENSE, amount = 10_075, accountId = cash, categoryId = null,
+                occurredAt = LocalDateTime.of(2026, 11, 2, 20, 0),
+                lines = listOf(
+                    ExpenseLine(item = "Fake Tomato", categoryId = cat("Vegetables"), amount = 4_050, quantityMilli = 1_500, unit = "KG"),
+                    ExpenseLine(item = "Fake Milk", categoryId = cat("Dairy & Eggs"), amount = 6_025, systemAdded = true),
+                ),
+            ),
+        )
+        val bills = BillRepository(db, clock, images, noOcr, repos.writer, repos.expenseFamily)
+        val billId = bills.createDraft("fake-photo.jpg", cash)
+        val keepUntil = LocalDateTime.of(2027, 5, 1, 0, 0)
+        db.billDao().update(db.billDao().getById(billId)!!.copy(receiptNumber = "R-100", keepUntil = FloatingTime.toStored(keepUntil)))
+        db.billDao().insertItem(
+            BillItemEntity(
+                billId = billId, position = 0, description = "Fake Rice", amount = 3_000, categoryId = cat("Vegetables"),
+                included = true, quantityMilli = 2_500, unit = "KG", systemAdded = true,
+            ),
+        )
+        val before = dump()
+        assertEquals(2, db.expenseLineDao().getAll().size)
+
+        backup.exportTo("v9")
+        val file = (backup.inspect("v9") as BackupDecodeResult.Valid).file
+        assertEquals(BackupFile.CURRENT_FORMAT_VERSION, file.formatVersion)
+        val exported = file.transactions.single { it.id == txId }
+        assertEquals(listOf("Fake Tomato", "Fake Milk"), exported.lines.map { it.item })
+        assertEquals(listOf(4_050L, 6_025L), exported.lines.map { it.amount })
+        assertEquals(listOf(0, 1), exported.lines.map { it.position })
+        assertEquals(listOf(1_500L, null), exported.lines.map { it.quantityMilli })
+        assertEquals(listOf("KG", null), exported.lines.map { it.unit })
+        assertEquals(listOf(false, true), exported.lines.map { it.systemAdded })
+        val exportedBill = file.bills.single()
+        assertTrue(exportedBill.scanned)
+        assertEquals("R-100", exportedBill.receiptNumber)
+        assertEquals(keepUntil.toString(), exportedBill.keepUntil)
+        val exportedItem = file.billItems.single()
+        assertEquals(2_500L, exportedItem.quantityMilli)
+        assertEquals("KG", exportedItem.unit)
+        assertTrue(exportedItem.systemAdded)
+
+        repos.maintenance(images).clearAllData()
+        assertTrue(db.expenseLineDao().getAll().isEmpty())
+        backup.restore(file)
+
+        // The photo file does not exist on this device (and clearAllData removed photos), so restore drops the
+        // reference; the bill stays scanned. Everything else is identical.
+        val billsWithoutPhoto = before.getValue("bills").map { (it as com.homebudget.app.data.db.BillEntity).copy(imageFile = null) }
+        assertSameDump(before + ("bills" to billsWithoutPhoto), dump())
+        assertEquals(file.copy(bills = file.bills.map { it.copy(imageFile = null) }), backup.createSnapshot())
+        val restoredBill = db.billDao().getAll().single()
+        assertTrue(restoredBill.scanned)
+        assertEquals("R-100", restoredBill.receiptNumber)
+        assertEquals(FloatingTime.toStored(keepUntil), restoredBill.keepUntil)
+        val restoredLines = db.expenseLineDao().getForTransaction(txId)
+        assertEquals(listOf(4_050L, 6_025L), restoredLines.map { it.amount })
+        assertEquals(listOf(1_500L, null), restoredLines.map { it.quantityMilli })
+        assertEquals(listOf(false, true), restoredLines.map { it.systemAdded })
+        assertNull(db.transactionDao().getAll().single { it.id == txId }.categoryId)
+    }
+
+    @Test
+    fun aVersion8FileRestoresWithoutLinesAndMarksBillsWithAPhotoAsScanned() = runTest {
+        val json = fixture(8)
+        val withPhoto = JsonObject(billJson(8) + ("imageFile" to JsonPrimitive("fake-photo.jpg")))
+        val withoutPhoto = buildJsonObject {
+            put("id", 2L); put("merchant", "Fake Shop"); put("billDate", "2026-11-03T10:00:00"); put("status", "DRAFT")
+            put("createdAt", t0); put("updatedAt", t0 + 1); put("uid", "bill-2"); put("isPrivate", false)
+        }
+        val result = load("v8bills", JsonObject(json + ("bills" to arr(listOf(withPhoto, withoutPhoto)))))
+        assertTrue(result.toString(), result is BackupDecodeResult.Valid)
+        val file = (result as BackupDecodeResult.Valid).file
+        assertEquals(8, file.formatVersion)
+        assertTrue(file.transactions.all { it.lines.isEmpty() })
+
+        backup.restore(file)
+
+        assertTrue(db.expenseLineDao().getAll().isEmpty())
+        val restored = db.billDao().getAll().sortedBy { it.id }
+        assertEquals(listOf(1L, 2L), restored.map { it.id })
+        assertEquals(listOf(true, false), restored.map { it.scanned }) // the photo file itself is absent on this device
+        assertTrue(restored.all { it.receiptNumber == null && it.keepUntil == null })
+        val items = db.billDao().getAllItems()
+        assertEquals(2, items.size)
+        assertTrue(items.all { it.quantityMilli == null && it.unit == null && !it.systemAdded })
+    }
+
+    // ---------------------------------------------------------------------------------------------
     // Version gate
     // ---------------------------------------------------------------------------------------------
 
     @Test
     fun aNewerFormatVersionIsRejectedBeforeAnythingIsRead() = runTest {
-        val newer = JsonObject(fixture(8, formatVersion = 9) + ("someFutureList" to JsonArray(listOf(JsonPrimitive("x")))))
+        val newer = JsonObject(fixture(8, formatVersion = BackupFile.CURRENT_FORMAT_VERSION + 1) + ("someFutureList" to JsonArray(listOf(JsonPrimitive("x")))))
         val result = load("v9", newer)
         assertTrue(result.toString(), result is BackupDecodeResult.Invalid)
         assertTrue((result as BackupDecodeResult.Invalid).reason.contains("newer version"))
@@ -983,9 +1083,9 @@ class BackupFormatRestoreTest {
 
     @Test
     fun theCurrentFormatVersionIsStillAccepted() = runTest {
-        val result = load("v8", fixture(8))
+        val result = load("current", fixture(8, formatVersion = BackupFile.CURRENT_FORMAT_VERSION))
         assertTrue(result.toString(), result is BackupDecodeResult.Valid)
-        assertEquals(BackupFile.CURRENT_FORMAT_VERSION, 8)
+        assertEquals(BackupFile.CURRENT_FORMAT_VERSION, (result as BackupDecodeResult.Valid).file.formatVersion)
     }
 
     @Test

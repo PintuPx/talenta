@@ -7,6 +7,8 @@ import com.homebudget.app.data.db.AppDatabase
 import com.homebudget.app.data.db.BillEntity
 import com.homebudget.app.data.db.CategoryEntity
 import com.homebudget.app.data.db.DefaultData
+import com.homebudget.app.data.db.ExpenseLineEntity
+import com.homebudget.app.data.db.TransactionWithLines
 import com.homebudget.app.data.db.FloatingTime
 import com.homebudget.app.data.db.toDomain
 import com.homebudget.app.data.db.toEntity
@@ -19,6 +21,7 @@ import com.homebudget.app.data.settings.SpaceProvider
 import com.homebudget.app.domain.category.CategoryUsage
 import com.homebudget.app.domain.finance.DateRange
 import com.homebudget.app.domain.finance.FinanceRules
+import com.homebudget.app.domain.finance.ExpenseLineRules
 import com.homebudget.app.domain.family.ExpenseFamilyRepository
 import com.homebudget.app.domain.family.ExpenseShare
 import com.homebudget.app.domain.model.Account
@@ -26,6 +29,7 @@ import com.homebudget.app.domain.model.AccountType
 import com.homebudget.app.domain.model.BillStatus
 import com.homebudget.app.domain.model.Category
 import com.homebudget.app.domain.model.CategoryKind
+import com.homebudget.app.domain.model.ExpenseLine
 import com.homebudget.app.domain.model.Transaction
 import com.homebudget.app.domain.model.TransactionType
 import com.homebudget.app.domain.money.Money
@@ -35,6 +39,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import java.time.Clock
 import java.time.YearMonth
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -252,7 +257,10 @@ class CategoryRepository @Inject constructor(
         } else {
             val existing = dao.getById(category.id) ?: throw IntegrityException("Category no longer exists")
             if (existing.kind != category.kind) {
-                if (db.transactionDao().countForCategory(category.id) > 0) {
+                // Expense lines (v6) use a group too, so they count as transactions of this category.
+                if (db.transactionDao().countForCategory(category.id) > 0 ||
+                    db.expenseLineDao().countForCategory(category.id) > 0
+                ) {
                     throw IntegrityException("A category that has transactions cannot change between income and expense")
                 }
                 if (dao.countChildren(category.id) > 0) {
@@ -334,6 +342,7 @@ class TransactionRepository @Inject constructor(
     private val spaceProvider: SpaceProvider = SharedSpaceProvider,
 ) {
     private val dao = db.transactionDao()
+    private val lineDao = db.expenseLineDao()
     private val deletedTransactionUids = ConcurrentHashMap<Long, String>()
 
     /** Bill state seen right after a bill transaction was deleted, so Undo can tell if the bill changed since. */
@@ -341,8 +350,9 @@ class TransactionRepository @Inject constructor(
     private val deletedBillStates = ConcurrentHashMap<Long, DeletedBillState>()
     private val privateSpace get() = spaceProvider.current.value == Space.PRIVATE
 
+    // Readers below carry each expense's item lines (v6), so FinanceRules.categoryParts sees them.
     fun observeAll(): Flow<List<Transaction>> =
-        spaceProvider.current.flatMapLatest { dao.observeInSpace(it == Space.PRIVATE) }
+        spaceProvider.current.flatMapLatest { dao.observeInSpaceWithLines(it == Space.PRIVATE) }
             .map { l -> l.map { it.toDomain() } }
 
     fun observePayees(): Flow<List<String>> =
@@ -350,12 +360,12 @@ class TransactionRepository @Inject constructor(
 
     /** Shared transactions in [range], whatever space is selected (for the widget and launcher icon). */
     fun observeSharedRange(range: DateRange): Flow<List<Transaction>> =
-        dao.observeBetweenInSpace(FloatingTime.toStored(range.start), FloatingTime.toStored(range.endExclusive), false)
+        dao.observeBetweenInSpaceWithLines(FloatingTime.toStored(range.start), FloatingTime.toStored(range.endExclusive), false)
             .map { l -> l.map { it.toDomain() } }
 
     fun observeRange(range: DateRange): Flow<List<Transaction>> =
         spaceProvider.current.flatMapLatest {
-            dao.observeBetweenInSpace(FloatingTime.toStored(range.start), FloatingTime.toStored(range.endExclusive), it == Space.PRIVATE)
+            dao.observeBetweenInSpaceWithLines(FloatingTime.toStored(range.start), FloatingTime.toStored(range.endExclusive), it == Space.PRIVATE)
         }
             .map { l -> l.map { it.toDomain() } }
 
@@ -366,7 +376,7 @@ class TransactionRepository @Inject constructor(
         }
 
     fun observeRecent(limit: Int): Flow<List<Transaction>> =
-        spaceProvider.current.flatMapLatest { dao.observeRecentInSpace(limit, it == Space.PRIVATE) }
+        spaceProvider.current.flatMapLatest { dao.observeRecentInSpaceWithLines(limit, it == Space.PRIVATE) }
             .map { l -> l.map { it.toDomain() } }
 
     fun observeFiltered(f: TransactionFilter): Flow<List<Transaction>> =
@@ -383,7 +393,9 @@ class TransactionRepository @Inject constructor(
             )
         }.map { l -> l.map { it.toDomain() } }
 
-    suspend fun get(id: Long): Transaction? = dao.getByIdInSpace(id, privateSpace)?.toDomain()
+    /** The transaction with its expense lines (v6). */
+    suspend fun get(id: Long): Transaction? =
+        dao.getByIdInSpace(id, privateSpace)?.let { it.toDomain(lineDao.getForTransaction(it.id)) }
 
     suspend fun uid(id: Long): String? = dao.getByIdInSpace(id, privateSpace)?.uid
 
@@ -403,18 +415,24 @@ class TransactionRepository @Inject constructor(
         val previous = if (tx.id == 0L) null else {
             dao.getByIdInSpace(tx.id, privateSpace) ?: throw IntegrityException("Transaction no longer exists")
         }
-        val normalized = normalize(tx, previous)
+        val previousLines = previous?.let { lineDao.getForTransaction(it.id) }.orEmpty()
+        val normalized = normalize(tx, previous, previousLines)
         val now = clock.millis()
         if (previous == null) {
             val entity = normalized.copy(createdAt = now, updatedAt = now).toEntity()
                 .copy(isPrivate = privateOverride ?: privateSpace)
+            val lines = lineRows(normalized.lines, transactionId = 0, previous = emptyList())
             var insertedId = 0L
             val result = writer.apply(
                 writer.change(
-                    "transaction", entity.uid, entity.isPrivate, "ADD", entity,
+                    "transaction", entity.uid, entity.isPrivate, "ADD", TransactionWithLines(entity, lines),
                     month = monthOf(entity),
                     validate = { normalize(normalized) },
-                ) { insertedId = dao.insert(entity) },
+                ) {
+                    // One Room transaction (save runs in withTransaction): the expense and its lines together.
+                    insertedId = dao.insert(entity)
+                    lineDao.insertAll(lines.map { it.copy(transactionId = insertedId) })
+                },
             )
             result.requireAccepted()
             expenseFamily.saveTransactionShares(
@@ -428,12 +446,17 @@ class TransactionRepository @Inject constructor(
         } else {
             val entity = normalized.copy(createdAt = previous.createdAt, updatedAt = now).toEntity()
                 .copy(uid = previous.uid, isPrivate = privateOverride ?: previous.isPrivate)
+            val lines = lineRows(normalized.lines, transactionId = previous.id, previous = previousLines)
             writer.apply(
                 writer.change(
-                    "transaction", entity.uid, entity.isPrivate, "EDIT", entity,
+                    "transaction", entity.uid, entity.isPrivate, "EDIT", TransactionWithLines(entity, lines),
                     month = monthOf(entity),
-                    validate = { normalize(normalized, previous) },
-                ) { dao.update(entity) },
+                    previousMonth = monthOf(previous),
+                    validate = { normalize(normalized, previous, previousLines) },
+                ) {
+                    dao.update(entity)
+                    writeLines(previous.id, previousLines, lines)
+                },
             ).requireAccepted()
             expenseFamily.saveTransactionShares(
                 transactionUid = entity.uid,
@@ -464,22 +487,55 @@ class TransactionRepository @Inject constructor(
     private suspend fun normalize(
         tx: Transaction,
         previous: com.homebudget.app.data.db.TransactionEntity?,
+        previousLines: List<ExpenseLineEntity> = emptyList(),
     ): Transaction = normalize(
         tx,
         keptAccounts = if (previous == null) emptySet() else setOfNotNull(previous.accountId, previous.toAccountId),
         keptCategory = previous?.categoryId,
+        keptLineCategories = previousLines.mapTo(HashSet()) { it.categoryId },
+        keptRefund = previous?.isRefund == true,
     )
+
+    /**
+     * Rows for [lines] of transaction [transactionId]. A line whose uid matches a stored line keeps that
+     * row's id; any other line (new, duplicated from another entry, or a repeated uid) gets a fresh uid,
+     * so a line never takes over another entry's row.
+     */
+    private fun lineRows(
+        lines: List<ExpenseLine>,
+        transactionId: Long,
+        previous: List<ExpenseLineEntity>,
+    ): List<ExpenseLineEntity> {
+        val previousByUid = previous.associateBy { it.uid }
+        val used = HashSet<String>()
+        return lines.mapIndexed { index, line ->
+            val old = previousByUid[line.uid]?.takeIf { used.add(it.uid) }
+            line.toEntity(transactionId, index).copy(id = old?.id ?: 0, uid = old?.uid ?: UUID.randomUUID().toString())
+        }
+    }
+
+    /** Diffs the stored lines of [transactionId] to [lines]: unchanged uids keep their ids. */
+    private suspend fun writeLines(transactionId: Long, previous: List<ExpenseLineEntity>, lines: List<ExpenseLineEntity>) {
+        val keep = lines.mapTo(HashSet()) { it.uid }
+        lineDao.deleteByIds(previous.filter { it.uid !in keep }.map { it.id })
+        lineDao.updateAll(lines.filter { it.id != 0L })
+        lineDao.insertAll(lines.filter { it.id == 0L }.map { it.copy(transactionId = transactionId) })
+    }
 
     /**
      * Archived accounts and categories that are no longer used cannot receive new entries.
      * [keptAccounts] and [keptCategory] are what the edited entry already uses: they stay allowed
      * so old entries remain editable. [restoring] skips the check for Undo of a deleted row.
+     * [keptRefund]: the edited entry is already a refund, so a bill-linked one saved before this rule
+     * stays savable unchanged (or switched off) instead of being blocked.
      */
     private suspend fun normalize(
         tx: Transaction,
         keptAccounts: Set<Long> = emptySet(),
         keptCategory: Long? = null,
         restoring: Boolean = false,
+        keptLineCategories: Set<Long> = emptySet(),
+        keptRefund: Boolean = false,
     ): Transaction {
         if (tx.amount <= 0) throw IntegrityException("Amount must be greater than zero")
         if (tx.amount > Money.MAX_AMOUNT) throw IntegrityException("Amount is too large")
@@ -494,10 +550,15 @@ class TransactionRepository @Inject constructor(
         if (tx.billId != null && db.billDao().getByIdInSpace(tx.billId, privateSpace) == null) {
             throw IntegrityException("Bill not found")
         }
+        // A bill's expenses must keep matching its total, so one of them can't become a refund.
+        if (tx.billId != null && tx.type == TransactionType.EXPENSE && tx.isRefund && !keptRefund && !restoring) {
+            throw IntegrityException("An expense from a bill can't be a refund")
+        }
         if (tx.recurringId != null && db.recurringDao().getByIdInSpace(tx.recurringId, privateSpace) == null) {
             throw IntegrityException("Repeating transaction not found")
         }
         if (tx.note.length > 500 || tx.payee.length > 100) throw IntegrityException("Note or payee is too long")
+        if (tx.lines.isNotEmpty()) return normalizeWithLines(tx, keptLineCategories, restoring)
         return when (tx.type) {
             TransactionType.TRANSFER -> {
                 val to = tx.toAccountId ?: throw IntegrityException("Destination account is required")
@@ -529,6 +590,45 @@ class TransactionRepository @Inject constructor(
         }
     }
 
+    /**
+     * Add items (v6): an expense has either one group or lines, never both; lines add up to the amount,
+     * each above 0, each in an active expense group. A line that already had a group which is no longer
+     * used may keep it on edit ([keptLineCategories]); Undo ([restoring]) skips that check.
+     */
+    private suspend fun normalizeWithLines(
+        tx: Transaction,
+        keptLineCategories: Set<Long>,
+        restoring: Boolean,
+    ): Transaction {
+        ExpenseLineRules.problem(
+            isExpense = tx.type == TransactionType.EXPENSE,
+            isRefund = tx.isRefund,
+            isRepeating = tx.recurringId != null,
+            hasOwnGroup = tx.categoryId != null,
+            fromBill = tx.billId != null,
+            amount = tx.amount,
+            lines = tx.lines.map { ExpenseLineRules.Line(it.item, it.amount, it.quantityMilli, it.unit) },
+        )?.let { throw IntegrityException(it) }
+        val lines = tx.lines.map { line ->
+            val item = line.item.trim()
+            val unit = line.unit?.trim()?.ifEmpty { null }
+            val cat = db.categoryDao().getById(line.categoryId) ?: throw IntegrityException("Category not found")
+            if (cat.kind != CategoryKind.EXPENSE) throw IntegrityException("An item's group must be an expense group")
+            val retired = !cat.active || cat.parentId?.let { db.categoryDao().getById(it)?.active == false } == true
+            if (retired && !restoring && line.categoryId !in keptLineCategories) {
+                throw IntegrityException("This category is no longer used")
+            }
+            line.copy(item = item, unit = unit)
+        }
+        return tx.copy(
+            toAccountId = null,
+            isRefund = false,
+            note = tx.note.trim(),
+            payee = tx.payee.trim(),
+            lines = lines,
+        )
+    }
+
     private fun monthOf(entity: com.homebudget.app.data.db.TransactionEntity): Int =
         YearMonth.from(FloatingTime.fromStored(entity.occurredAt)).toStoredMonth()
 
@@ -538,6 +638,8 @@ class TransactionRepository @Inject constructor(
      */
     suspend fun delete(id: Long): Transaction? = db.withTransaction {
         val existing = dao.getByIdInSpace(id, privateSpace) ?: return@withTransaction null
+        // Read before the delete: the lines go with the row (CASCADE) and come back on Undo.
+        val existingLines = lineDao.getForTransaction(id)
         val result = writer.apply(
             writer.change(
                 "transaction", existing.uid, existing.isPrivate, "DELETE", existing,
@@ -559,7 +661,7 @@ class TransactionRepository @Inject constructor(
                 }
             }
         }
-        existing.toDomain()
+        existing.toDomain(existingLines)
     }
 
     /**
@@ -574,12 +676,17 @@ class TransactionRepository @Inject constructor(
                 val billToRepost = tx.billId?.let { billId -> checkBillRestorable(tx, billId, privateOverride) }
                 val restored = tx.toEntity()
                 val entity = restored.copy(uid = deletedTransactionUids[tx.id] ?: restored.uid, isPrivate = privateOverride)
+                // Undo puts the lines back with their original ids and uids (CASCADE removed them).
+                val lines = tx.lines.mapIndexed { index, line -> line.toEntity(tx.id, index) }
                 writer.apply(
                     writer.change(
-                        "transaction", entity.uid, entity.isPrivate, "RESTORE", entity,
+                        "transaction", entity.uid, entity.isPrivate, "RESTORE", TransactionWithLines(entity, lines),
                         month = monthOf(entity),
                         validate = { normalize(tx, restoring = true) },
-                    ) { dao.insert(entity) },
+                    ) {
+                        dao.insert(entity)
+                        lineDao.insertAll(lines)
+                    },
                 ).requireAccepted()
                 billToRepost?.let { writeBillStatus(it, BillStatus.POSTED) }
                 deletedTransactionUids.remove(tx.id)
@@ -628,6 +735,12 @@ class TransactionRepository @Inject constructor(
 
     private suspend fun billVersion(bill: BillEntity): Int =
         db.entityVersionDao().latestApprovedForSpace("bill", bill.uid, bill.isPrivate)?.version ?: 0
+
+    companion object {
+        /** Add items limits (v6); item text matches a bill line's description limit. */
+        const val MAX_LINES = ExpenseLineRules.MAX_LINES
+        const val MAX_LINE_ITEM = ExpenseLineRules.MAX_ITEM
+    }
 }
 
 /** Data maintenance operations that touch several tables. */
@@ -661,6 +774,7 @@ class DataMaintenanceRepository @Inject constructor(
             db.familyAllocationDao().deleteAllTagMembers()
             db.familyAllocationDao().deleteAllTags()
             db.familyAllocationDao().deleteAllPeople()
+            db.expenseLineDao().deleteAll()
             db.transactionDao().deleteAll()
             db.recurringDao().deleteAll()
             db.billDao().deleteAllItems()

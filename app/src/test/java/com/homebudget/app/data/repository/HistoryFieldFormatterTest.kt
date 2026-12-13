@@ -60,6 +60,28 @@ class HistoryFieldFormatterTest {
         assertEquals("120000", formatter.value("transaction", "note", json("""{"note":"120000"}""")))
     }
 
+    private val linesJson = """{"lines":[
+        {"id":1,"uid":"l1","position":0,"item":"Tomato","categoryUid":"cat-veg","amount":4050},
+        {"id":2,"uid":"l2","position":1,"item":"","categoryUid":"cat-gone","amount":120000,"systemAdded":true}
+    ]}"""
+
+    @Test
+    fun itemsAreOneReadableLineEachWithGroupAndFlag() {
+        val f = formatter.withCategoryLabels(mapOf("cat-veg" to "Vegetables"))
+        assertEquals("Items", f.label("lines"))
+        assertFalse(f.isHidden("lines"))
+        assertEquals(
+            "Tomato · ₹40.50 · Vegetables\nItem 2 · ₹1,200.00 · Linked entry cat-gone (added by the app)",
+            f.value("transaction", "lines", json(linesJson)),
+        )
+    }
+
+    @Test
+    fun noItemsIsADash() {
+        assertEquals("—", formatter.value("transaction", "lines", json("""{"lines":[]}""")))
+        assertEquals("—", formatter.value("transaction", "lines", json("""{}""")))
+    }
+
     @Test
     fun internalFieldsAreHiddenAndLabelsAreSentenceCase() {
         listOf(

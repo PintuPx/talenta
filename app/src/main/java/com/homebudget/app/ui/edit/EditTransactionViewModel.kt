@@ -24,6 +24,14 @@ import com.homebudget.app.domain.model.AccountType
 import com.homebudget.app.domain.category.CategoryUsage
 import com.homebudget.app.domain.model.Category
 import com.homebudget.app.domain.model.CategoryKind
+import com.homebudget.app.domain.bill.CategorySuggester
+import com.homebudget.app.domain.finance.FinanceRules
+import com.homebudget.app.domain.finance.LineQuantity
+import com.homebudget.app.domain.finance.MissedItem
+import com.homebudget.app.domain.finance.MissedItemGroupReason
+import com.homebudget.app.domain.finance.MissedItemLine
+import com.homebudget.app.domain.finance.MissedItemResult
+import com.homebudget.app.domain.model.ExpenseLine
 import com.homebudget.app.domain.model.Transaction
 import com.homebudget.app.domain.model.TransactionType
 import com.homebudget.app.domain.money.AmountExpression
@@ -60,7 +68,35 @@ import javax.inject.Inject
 
 const val ALL_FAMILY_TAG_UID = "all"
 private const val CATEGORY_QUERY_KEY = "categoryQuery"
+private const val FORM_KEY = "editForm"
+private const val FORM_BASELINE_KEY = "editFormBaseline"
+private const val SAVE_DIALOG_KEY = "editFormDialog"
 internal const val MAX_CATEGORY_QUERY = 60
+
+/** A confirmation the form asks for on Save; kept in the saved state so it survives rotation and process death. */
+enum class SaveDialog { MISSED_ITEM, DUPLICATE }
+
+/**
+ * One item line of an expense on the form. [quantityMilli] and [unit] have no screen yet but are carried
+ * unchanged from load to save. [groupPicked] is true once the group was chosen (or loaded) rather than
+ * inherited or suggested, so a suggestion never overwrites a choice.
+ */
+data class EditLineState(
+    val uid: String,
+    val id: Long = 0,
+    val item: String = "",
+    val amountText: String = "",
+    val categoryId: Long? = null,
+    val quantityMilli: Long? = null,
+    val unit: String? = null,
+    val systemAdded: Boolean = false,
+    val groupPicked: Boolean = false,
+    /** What was typed in the amount before it was replaced by its result (`5*30`); screen state only, never saved to the database. */
+    val typedText: String? = null,
+)
+
+/** Item text of the line added by the Missed item check. */
+internal const val MISSED_ITEM_TEXT = "Missed item"
 
 /** A repeat schedule given as frequency and interval, for schedules the Repeat list does not offer. */
 data class RepeatSchedule(val frequency: Frequency, val interval: Int)
@@ -110,7 +146,57 @@ data class EditFormState(
     val categoryUsage: Map<Long, CategoryUsage> = emptyMap(),
     /** Text typed in the category panel's search field. */
     val categoryQuery: String = "",
+    /** The Optional information section is open; open by default on every entry (owner, 2026-12-08). */
+    val optionalExpanded: Boolean = true,
+    /** The entry was a refund when it was opened; an expense from a bill can only stay a refund then. */
+    val initiallyRefund: Boolean = false,
+    /** Item lines (Add items); kept in the form even while hidden, saved only while [showLines]. */
+    val lines: List<EditLineState> = emptyList(),
+    /** Line uid -> message shown on that line after a failed Save. */
+    val lineErrors: Map<String, String> = emptyMap(),
+    /** Line whose item field should take focus (once); not saved. */
+    val pendingFocusUid: String? = null,
+    /** Confirmation open on top of the form. */
+    val pendingDialog: SaveDialog? = null,
+    /** Expense this form was copied from by Duplicate; 0 otherwise. */
+    val duplicateOfId: Long = 0,
 ) {
+    /** Item lines can be used: an expense that is not a refund, repeating entry, rule or bill expense. */
+    val linesAllowed: Boolean
+        get() = type == TransactionType.EXPENSE && !isRefund && repeat == null && !isRule && billId == null
+    val showLines: Boolean get() = linesAllowed && lines.isNotEmpty()
+
+    /** Refund or Repeat is on (or this is a rule) on an expense that is not from a bill: say why items are unavailable. */
+    val linesUnavailableReason: Boolean
+        get() = type == TransactionType.EXPENSE && billId == null && (isRefund || repeat != null || isRule)
+
+    /** Active expense groups, the ones a line may be put in. */
+    val lineCategories: List<Category>
+        get() = activeExpenseCategories(allCategories)
+
+    /** What the line's group picker offers: the active groups plus the line's own (possibly inactive) group. */
+    fun categoriesForLine(line: EditLineState): List<Category> {
+        val own = allCategories.firstOrNull { it.id == line.categoryId } ?: return lineCategories
+        val ids = lineCategories.mapTo(hashSetOf()) { it.id }
+        return lineCategories + allCategories.filter { (it.id == own.id || it.id == own.parentId) && it.id !in ids }
+    }
+
+    /** Group name on a line; "<name> (inactive)" for its own group that is no longer used. */
+    fun lineCategoryLabel(line: EditLineState): String {
+        val c = allCategories.firstOrNull { it.id == line.categoryId } ?: return ""
+        val active = lineCategories.any { it.id == c.id }
+        val parent = c.parentId?.let { p -> allCategories.firstOrNull { it.id == p } }
+        val name = if (parent == null) c.name else "${c.name} · ${parent.name}"
+        return if (active) name else "$name (inactive)"
+    }
+
+    /** Evaluated amount of a line, null when it is not a valid amount above 0. */
+    fun lineAmount(line: EditLineState): Long? =
+        (AmountExpression.evaluate(line.amountText, allowNegative = false, maxFractionDigits = fractionDigits) as? ExpressionResult.Valid)?.minor
+
+    /** Sum of the lines that have a valid amount. */
+    val linesSum: Long get() = FinanceRules.linesTotal(lines.map { lineAmount(it) ?: 0L })
+
     /** Label of the schedule that will be saved; null = does not repeat. */
     val repeatLabel: String?
         get() = customSchedule?.let { RepeatOption.label(it.frequency, it.interval) } ?: repeat?.label
@@ -165,6 +251,136 @@ data class EditFormState(
         }
 }
 
+internal fun activeExpenseCategories(all: List<Category>): List<Category> {
+    val byId = all.associateBy { it.id }
+    return all.filter { c ->
+        c.kind == CategoryKind.EXPENSE && c.active && (c.parentId?.let { byId[it]?.active } ?: true)
+    }
+}
+
+/** First problem on each line ("Line 3: pick a group"), by line uid. Empty when every line is fine. */
+internal fun EditFormState.lineProblems(): Map<String, String> {
+    val problems = linkedMapOf<String, String>()
+    lines.forEachIndexed { index, line ->
+        val n = index + 1
+        val result = AmountExpression.evaluate(line.amountText, allowNegative = false, maxFractionDigits = fractionDigits)
+        val message = when {
+            result !is ExpressionResult.Valid -> {
+                val warning = if (result is ExpressionResult.Empty || result is ExpressionResult.NotPositive) null else amountWarning(result, fractionDigits)
+                "Line $n: " + (warning?.replaceFirstChar { it.lowercase() } ?: "enter an amount above ${currencySymbol}0.")
+            }
+            line.categoryId == null -> "Line $n: pick a group"
+            else -> LineQuantity.problem(line.quantityMilli, line.unit)?.let { "Line $n: $it" }
+        }
+        if (message != null) problems[line.uid] = message
+    }
+    return problems
+}
+
+/**
+ * Called when a line's amount is committed (field left, Save, Add line). A typed `q × r` sets the amount
+ * and quantity (the unit stays; a quantity that does not fit it is shown as the line's error); any other
+ * sum is worked out and the line keeps its quantity and unit. The typed text is kept for the field.
+ */
+internal fun EditFormState.commitLine(uid: String): EditFormState {
+    val index = lines.indexOfFirst { it.uid == uid }
+    if (index < 0) return this
+    val line = lines[index]
+    val typed = LineQuantity.parse(line.amountText, fractionDigits)
+    val updated = if (typed != null) {
+        val reopened = line.amountText == LineQuantity.typedText(typed.amount, typed.quantityMilli, fractionDigits) &&
+            line.quantityMilli == typed.quantityMilli
+        if (reopened) line else line.copy(
+            amountText = Money.toEditableText(typed.amount), typedText = line.amountText.trim(), quantityMilli = typed.quantityMilli,
+        )
+    } else {
+        val r = AmountExpression.evaluate(line.amountText, allowNegative = false, maxFractionDigits = fractionDigits)
+        if (r is ExpressionResult.Valid && r.wasExpression) line.copy(amountText = Money.toEditableText(r.minor), typedText = null) else line
+    }
+    val problem = LineQuantity.problem(updated.quantityMilli, updated.unit)
+    return copy(
+        lines = lines.map { if (it.uid == uid) updated else it },
+        lineErrors = if (problem != null && typed != null) lineErrors + (uid to "Line ${index + 1}: $problem") else lineErrors,
+    )
+}
+
+/**
+ * Called when the Amount of an expense without lines is committed: a typed `q × r` makes the expense one
+ * line (item empty, the typed text kept, the typed group moved to the line) and the amount becomes the Total.
+ */
+internal fun EditFormState.commitAmountToLine(): EditFormState {
+    val typed = if (linesAllowed && lines.isEmpty() && !monthLocked) LineQuantity.parse(amountText, fractionDigits) else null
+    if (typed == null) {
+        val r = amountResult
+        return if (r is ExpressionResult.Valid && r.wasExpression) copy(amountText = Money.toEditableText(r.minor)) else this
+    }
+    val group = categoryId?.takeIf { id -> lineCategories.any { it.id == id } }
+    val line = EditLineState(
+        uid = java.util.UUID.randomUUID().toString(), amountText = Money.toEditableText(typed.amount),
+        categoryId = group, quantityMilli = typed.quantityMilli, groupPicked = group != null, typedText = amountText.trim(),
+    )
+    return copy(
+        amountText = Money.toEditableText(typed.amount), categoryId = null, lines = listOf(line), pendingFocusUid = line.uid,
+        errors = errors - TxField.AMOUNT - TxField.CATEGORY,
+    )
+}
+
+/** What the Missed item check says for the form as it is now; null when it cannot run (no lines, or a line or the total is invalid). */
+internal fun EditFormState.missedItemCheck(): MissedItemResult? {
+    if (!showLines) return null
+    val total = (amountResult as? ExpressionResult.Valid)?.minor ?: return null
+    val checked = lines.map { line ->
+        MissedItemLine(line.categoryId ?: return null, lineAmount(line) ?: return null)
+    }
+    return MissedItem.check(total, checked)
+}
+
+/** The reason text in the Missed item dialog, in brackets. */
+internal fun missedReasonText(reason: MissedItemGroupReason): String = when (reason) {
+    MissedItemGroupReason.MOST_LINES -> "(the group with the most lines)"
+    MissedItemGroupReason.TIED_FIRST_LINE_FIRST -> "(tied for most lines; its first line comes first)"
+    MissedItemGroupReason.FIRST_LINE, MissedItemGroupReason.NO_GROUP -> "(the first line's group)"
+}
+
+/** The values Duplicate confirmation compares: not date, time, bill or repeating links, nor ids and uids. */
+private data class DuplicateKey(
+    val type: TransactionType,
+    val amount: Long?,
+    val amountText: String?,
+    val categoryId: Long?,
+    val lines: List<List<Any?>>,
+    val accountId: Long?,
+    val toAccountId: Long?,
+    val payee: String,
+    val note: String,
+    val people: Set<String>,
+    val refund: Boolean,
+    val repeat: RepeatOption?,
+    val schedule: RepeatSchedule?,
+)
+
+private fun EditFormState.duplicateKey(): DuplicateKey {
+    val minor = (amountResult as? ExpressionResult.Valid)?.minor
+    return DuplicateKey(
+        type = type,
+        amount = minor,
+        amountText = if (minor == null) amountText.trim() else null,
+        categoryId = if (showLines) null else categoryId,
+        lines = if (showLines) lines.map { listOf(it.item.trim(), lineAmount(it), it.categoryId, it.quantityMilli, it.unit, it.systemAdded) } else emptyList(),
+        accountId = accountId,
+        toAccountId = toAccountId,
+        payee = payee.trim(),
+        note = note.trim(),
+        people = selectedFamilyMemberUids,
+        refund = isRefund,
+        repeat = repeat,
+        schedule = customSchedule,
+    )
+}
+
+/** True when [other] (the copied original) and this form agree on everything Duplicate confirmation compares. */
+internal fun EditFormState.sameAsCopiedOriginal(other: EditFormState): Boolean = duplicateKey() == other.duplicateKey()
+
 internal fun suggestPayees(payees: List<String>, query: String): List<String> {
     val normalizedQuery = query.trim()
     return payees
@@ -188,12 +404,19 @@ class EditTransactionViewModel @Inject constructor(
     private val userMessages: UserMessages,
     private val monthLocks: MonthLockRepository,
     private val expenseFamily: ExpenseFamilyRepository,
+    private val discardedEntries: DiscardedEntryStore = DiscardedEntryStore(),
 ) : ViewModel() {
 
     private val route = savedStateHandle.toRoute<EditTransactionRoute>()
-    private val _state = MutableStateFlow(EditFormState(categoryQuery = savedStateHandle.get<String>(CATEGORY_QUERY_KEY).orEmpty()))
+    private val _state = MutableStateFlow(
+        EditFormState(
+            categoryQuery = savedStateHandle.get<String>(CATEGORY_QUERY_KEY).orEmpty(),
+            pendingDialog = savedStateHandle.get<String>(SAVE_DIALOG_KEY)?.let { name -> SaveDialog.entries.firstOrNull { it.name == name } },
+        ),
+    )
     val state: StateFlow<EditFormState> = _state.asStateFlow()
     private var allPayees: List<String> = emptyList()
+    private var baselineDraft: EditFormDraft? = null
 
     private val _done = Channel<Unit>(Channel.CONFLATED)
     val done = _done.receiveAsFlow()
@@ -230,9 +453,60 @@ class EditTransactionViewModel @Inject constructor(
         viewModelScope.launch { load(accounts) }
     }
 
+    /**
+     * Shows the loaded form, remembers what it looked like when it opened (the Back rule compares against
+     * it) and saves both. The baseline is taken in the same step that ends loading, so no edit can slip in.
+     */
+    private fun applyLoaded(baselineOf: (EditFormState) -> EditFormDraft = { it.toDraft() }, build: (EditFormState) -> EditFormState) {
+        _state.update { s ->
+            val built = build(s)
+            baselineDraft = baselineOf(built)
+            built
+        }
+        baselineDraft?.let { savedStateHandle[FORM_BASELINE_KEY] = it.encode() }
+        persist()
+    }
+
+    private fun persist() {
+        val s = _state.value
+        if (s.loading || s.notFound) return
+        savedStateHandle[FORM_KEY] = s.toDraft().encode()
+    }
+
+    private fun mutate(transform: (EditFormState) -> EditFormState) {
+        _state.update(transform)
+        persist()
+    }
+
     private suspend fun load(accounts: AccountRepository) {
         val fmt = MoneyFormatter(settings.settings.first().currencyCode)
         val defaultAccount = accounts.defaultAccountId().first()
+        // After rotation or process death the form comes back from the saved state, not from the database.
+        val saved = decodeEditFormDraft(savedStateHandle.get<String>(FORM_KEY))
+        if (saved != null) {
+            val baseline = decodeEditFormDraft(savedStateHandle.get<String>(FORM_BASELINE_KEY)) ?: saved
+            applyLoaded(baselineOf = { baseline }) {
+                it.withDraft(saved).copy(
+                    loading = false, fractionDigits = fmt.fractionDigits, currencySymbol = fmt.symbol,
+                    initiallyRefund = baseline.isRefund,
+                )
+            }
+            return
+        }
+        // "Restore" after an entry was left half-filled: a new entry that starts with what was typed.
+        val restored = if (route.restoreToken > 0) discardedEntries.take(route.restoreToken) else null
+        if (restored != null) {
+            val opening = _state.value
+            val baseline = EditFormDraft(
+                type = restored.type, accountId = defaultAccount, date = opening.date.toString(), time = opening.time.toString(),
+            )
+            applyLoaded(baselineOf = { baseline }) {
+                it.withDraft(restored.copy(editingId = 0, recurringId = 0, duplicateOfId = 0)).copy(
+                    loading = false, fractionDigits = fmt.fractionDigits, currencySymbol = fmt.symbol,
+                )
+            }
+            return
+        }
         if (route.recurringId > 0) {
             val rule = recurring.get(route.recurringId)
             if (rule == null) {
@@ -240,7 +514,7 @@ class EditTransactionViewModel @Inject constructor(
                 return
             }
             val next = Recurrence.nextDue(rule)
-            _state.update {
+            applyLoaded {
                 it.copy(
                     loading = false, fractionDigits = fmt.fractionDigits, currencySymbol = fmt.symbol,
                     recurringId = rule.id, repeat = RepeatOption.of(rule.frequency, rule.interval) ?: RepeatOption.MONTHLY,
@@ -249,7 +523,7 @@ class EditTransactionViewModel @Inject constructor(
                     type = rule.type, amountText = Money.toEditableText(rule.amount), accountId = rule.accountId,
                     toAccountId = rule.toAccountId, categoryId = rule.categoryId, isRefund = rule.isRefund,
                     date = next.toLocalDate(), time = next.toLocalTime(), note = rule.note, payee = rule.payee,
-                    amountChanges = rule.amountChanges,
+                    amountChanges = rule.amountChanges, initiallyRefund = rule.isRefund,
                 )
             }
             return
@@ -263,9 +537,9 @@ class EditTransactionViewModel @Inject constructor(
         val sourceMemberUids = source?.let { tx ->
             transactions.memberShares(tx.id).mapTo(linkedSetOf()) { it.personUid }
         }.orEmpty()
-        _state.update { s ->
+        applyLoaded { s ->
             val base = s.copy(loading = false, fractionDigits = fmt.fractionDigits, currencySymbol = fmt.symbol)
-            if (source == null) {
+            val loaded = if (source == null) {
                 val type = runCatching { TransactionType.valueOf(route.type) }.getOrDefault(TransactionType.EXPENSE)
                 base.copy(type = type, accountId = defaultAccount, repeat = if (route.repeat) RepeatOption.MONTHLY else null)
             } else {
@@ -285,15 +559,32 @@ class EditTransactionViewModel @Inject constructor(
                     selectedFamilyMemberUids = sourceMemberUids,
                     billId = if (isDuplicate) null else source.billId,
                     sourceRecurringId = if (isDuplicate) null else source.recurringId,
+                    initiallyRefund = source.isRefund,
+                    duplicateOfId = if (isDuplicate) source.id else 0,
+                    lines = source.lines.map { line ->
+                        EditLineState(
+                            uid = if (isDuplicate) java.util.UUID.randomUUID().toString() else line.uid,
+                            id = if (isDuplicate) 0 else line.id,
+                            item = line.item,
+                            amountText = LineQuantity.typedText(line.amount, line.quantityMilli, fmt.fractionDigits)
+                                ?: Money.toEditableText(line.amount),
+                            categoryId = line.categoryId,
+                            quantityMilli = line.quantityMilli,
+                            unit = line.unit,
+                            systemAdded = line.systemAdded,
+                            groupPicked = true,
+                        )
+                    },
                 )
             }
+            loaded
         }
     }
 
     suspend fun historyUid(): String? =
         _state.value.editingId.takeIf { it > 0 }?.let { transactions.uid(it) }
 
-    fun setType(t: TransactionType) = _state.update { s ->
+    fun setType(t: TransactionType) = mutate { s ->
         val kind = if (t == TransactionType.INCOME) CategoryKind.INCOME else CategoryKind.EXPENSE
         val keepCategory = t != TransactionType.TRANSFER && s.category?.kind == kind
         val accountId = if (t != TransactionType.TRANSFER && s.account?.type == AccountType.INVESTMENT) {
@@ -314,20 +605,17 @@ class EditTransactionViewModel @Inject constructor(
         )
     }
 
-    fun setAmount(text: String) = _state.update {
+    fun setAmount(text: String) = mutate {
         it.copy(amountText = text.take(AmountExpression.MAX_LENGTH), errors = it.errors - TxField.AMOUNT)
     }
 
     /** Called when the amount field is left: a typed sum is replaced by its result. */
-    fun commitAmount() = _state.update { s ->
-        val r = s.amountResult
-        if (r is ExpressionResult.Valid && r.wasExpression) s.copy(amountText = Money.toEditableText(r.minor)) else s
-    }
+    fun commitAmount() = mutate { s -> s.commitAmountToLine() }
 
-    fun setAccount(id: Long) = _state.update { it.copy(accountId = id, errors = it.errors - TxField.ACCOUNT - TxField.TO_ACCOUNT) }
-    fun setToAccount(id: Long) = _state.update { it.copy(toAccountId = id, errors = it.errors - TxField.TO_ACCOUNT) }
+    fun setAccount(id: Long) = mutate { it.copy(accountId = id, errors = it.errors - TxField.ACCOUNT - TxField.TO_ACCOUNT) }
+    fun setToAccount(id: Long) = mutate { it.copy(toAccountId = id, errors = it.errors - TxField.TO_ACCOUNT) }
     fun setCategory(id: Long) {
-        _state.update { it.copy(categoryId = id, errors = it.errors - TxField.CATEGORY) }
+        mutate { it.copy(categoryId = id, errors = it.errors - TxField.CATEGORY) }
         setCategoryQuery("")
     }
 
@@ -337,17 +625,20 @@ class EditTransactionViewModel @Inject constructor(
         savedStateHandle[CATEGORY_QUERY_KEY] = q
         _state.update { it.copy(categoryQuery = q) }
     }
-    fun setRefund(r: Boolean) = _state.update {
-        it.copy(isRefund = r, amountChanges = if (r) false else it.amountChanges)
+    fun setRefund(r: Boolean) = mutate {
+        // An expense made from a bill can't become a refund (an old one that already is can be switched off).
+        if (r && it.billId != null && !it.initiallyRefund) it
+        else it.copy(isRefund = r, amountChanges = if (r) false else it.amountChanges)
     }
-    fun setDate(d: LocalDate) = _state.update { it.copy(date = d) }
-    fun setTime(t: LocalTime) = _state.update { it.copy(time = t) }
-    fun setNote(n: String) = _state.update { it.copy(note = n.take(500)) }
-    fun setPayee(p: String) = _state.update {
+    fun setDate(d: LocalDate) = mutate { it.copy(date = d) }
+    fun setTime(t: LocalTime) = mutate { it.copy(time = t) }
+    fun setNote(n: String) = mutate { it.copy(note = n.take(500)) }
+    fun setOptionalExpanded(expanded: Boolean) = mutate { it.copy(optionalExpanded = expanded) }
+    fun setPayee(p: String) = mutate {
         val payee = p.take(100)
         it.copy(payee = payee, payeeSuggestions = suggestPayees(allPayees, payee))
     }
-    fun toggleFamilyMember(uid: String) = _state.update { state ->
+    fun toggleFamilyMember(uid: String) = mutate { state ->
         val selected = if (uid in state.selectedFamilyMemberUids) {
             state.selectedFamilyMemberUids - uid
         } else {
@@ -356,7 +647,7 @@ class EditTransactionViewModel @Inject constructor(
         state.copy(selectedFamilyMemberUids = selected)
     }
 
-    fun toggleFamilyTag(tagUid: String) = _state.update { state ->
+    fun toggleFamilyTag(tagUid: String) = mutate { state ->
         val memberUids = if (tagUid == ALL_FAMILY_TAG_UID) {
             state.familyPeople.mapTo(linkedSetOf()) { it.uid }
         } else {
@@ -369,22 +660,164 @@ class EditTransactionViewModel @Inject constructor(
         }
         state.copy(selectedFamilyMemberUids = selected)
     }
-    fun setRepeat(r: RepeatOption?) = _state.update { s ->
+    fun setRepeat(r: RepeatOption?) = mutate { s ->
         if (s.isRule && r == null) s else s.copy(repeat = r, customSchedule = null, amountChanges = r != null && s.amountChanges)
     }
-    fun setAmountChanges(value: Boolean) = _state.update {
+    fun setAmountChanges(value: Boolean) = mutate {
         it.copy(amountChanges = value && it.repeat != null && it.type == TransactionType.EXPENSE && !it.isRefund)
     }
 
-    fun save() {
+    // Item lines
+
+    /** Add items: the amount becomes the total and the form gets its first line. */
+    fun addItems() = mutate { s ->
+        if (!s.linesAllowed || s.lines.isNotEmpty() || s.monthLocked) return@mutate s
+        val r = s.amountResult
+        val amountText = if (r is ExpressionResult.Valid && r.wasExpression) Money.toEditableText(r.minor) else s.amountText
+        val typed = s.categoryId?.takeIf { id -> s.lineCategories.any { it.id == id } }
+        val line = EditLineState(uid = java.util.UUID.randomUUID().toString(), categoryId = typed, groupPicked = typed != null)
+        s.copy(
+            amountText = amountText, categoryId = null, lines = listOf(line), pendingFocusUid = line.uid,
+            errors = s.errors - TxField.AMOUNT - TxField.CATEGORY,
+        )
+    }
+
+    fun onLineFocusHandled() = _state.update { it.copy(pendingFocusUid = null) }
+
+    fun addLine() = mutate { current ->
+        // Adding a line commits the amounts typed so far (a `5*30` sets its quantity).
+        val s = current.lines.fold(current) { acc, line -> acc.commitLine(line.uid) }
+        if (s.lines.size >= TransactionRepository.MAX_LINES) return@mutate s
+        val inherited = s.lines.lastOrNull()?.categoryId?.takeIf { id -> s.lineCategories.any { it.id == id } }
+        s.copy(lines = s.lines + EditLineState(uid = java.util.UUID.randomUUID().toString(), categoryId = inherited))
+    }
+
+    /** Removing the last line goes back to one Amount and one Group: the total stays. */
+    fun removeLine(uid: String) = mutate { s ->
+        val line = s.lines.firstOrNull { it.uid == uid } ?: return@mutate s
+        val rest = s.lines - line
+        val errors = s.lineErrors - uid
+        if (rest.isNotEmpty()) return@mutate s.copy(lines = rest, lineErrors = errors)
+        val group = line.categoryId?.takeIf { id -> s.lineCategories.any { it.id == id } }
+        s.copy(lines = emptyList(), lineErrors = emptyMap(), categoryId = group)
+    }
+
+    private fun changeLine(uid: String, transform: (EditFormState, EditLineState) -> EditLineState) = mutate { s ->
+        s.copy(
+            lines = s.lines.map { if (it.uid == uid) transform(s, it) else it },
+            lineErrors = s.lineErrors - uid,
+        )
+    }
+
+    fun setLineItem(uid: String, text: String) = changeLine(uid) { s, line ->
+        val item = text.take(TransactionRepository.MAX_LINE_ITEM)
+        // A group the user has not picked follows the item name (the same suggestions bill review starts from).
+        val suggested = if (line.groupPicked) null else CategorySuggester.suggest(item, emptyMap(), s.allCategories)
+        line.copy(item = item, categoryId = suggested ?: line.categoryId)
+    }
+
+    fun setLineAmount(uid: String, text: String) = changeLine(uid) { _, line ->
+        line.copy(amountText = text.take(AmountExpression.MAX_LENGTH), typedText = null)
+    }
+
+    /**
+     * Called when a line's amount field is left: a typed `q × r` sets the quantity, any other sum is
+     * replaced by its result and the line keeps its quantity.
+     */
+    fun commitLineAmount(uid: String) = mutate { s -> s.commitLine(uid) }
+
+    /** Called when a line's amount field gets focus: a field that shows the result of a typed `5*30` shows the typed text again. */
+    fun onLineAmountFocus(uid: String) = mutate { s ->
+        s.copy(
+            lines = s.lines.map { line ->
+                val typed = line.typedText
+                val same = typed != null && LineQuantity.parse(typed, s.fractionDigits)?.amount == s.lineAmount(line)
+                if (line.uid == uid && typed != null && same) line.copy(amountText = typed) else line
+            },
+        )
+    }
+
+    /** Done on the item sheet: the line gets the sheet's amount, quantity and unit (the typed text is dropped). */
+    fun applyItemSheet(uid: String, result: com.homebudget.app.ui.common.ItemSheetResult) = changeLine(uid) { _, line ->
+        line.copy(amountText = result.amountText, quantityMilli = result.quantityMilli, unit = result.unit, typedText = null)
+    }
+
+    fun setLineCategory(uid: String, id: Long) {
+        changeLine(uid) { _, line -> line.copy(categoryId = id, groupPicked = true) }
+        setCategoryQuery("")
+    }
+
+    // Confirmations on Save
+
+    private fun setDialog(dialog: SaveDialog?) {
+        if (dialog == null) savedStateHandle.remove<String>(SAVE_DIALOG_KEY) else savedStateHandle[SAVE_DIALOG_KEY] = dialog.name
+        _state.update { it.copy(pendingDialog = dialog) }
+    }
+
+    /** Cancel on any confirmation: nothing changes. */
+    fun dismissDialog() = setDialog(null)
+
+    private fun appendMissedItem(): Boolean {
+        val s = _state.value
+        val offer = s.missedItemCheck() as? MissedItemResult.Short ?: return false
+        val group = offer.categoryId ?: return false
+        if (s.lines.size >= TransactionRepository.MAX_LINES) return false
+        val line = EditLineState(
+            uid = java.util.UUID.randomUUID().toString(), item = MISSED_ITEM_TEXT, amountText = Money.toEditableText(offer.difference),
+            categoryId = group, systemAdded = true, groupPicked = true,
+        )
+        mutate { it.copy(lines = it.lines + line) }
+        return true
+    }
+
+    /** "Add and Save" on the Missed item dialog. */
+    fun addMissedItemAndSave() {
+        setDialog(null)
+        if (appendMissedItem()) attemptSave(skipDuplicateAsk = false)
+    }
+
+    /** "Add" on the Missed item dialog: the line is added, the form stays open. */
+    fun addMissedItem() {
+        setDialog(null)
+        appendMissedItem()
+    }
+
+    /** "Use the lines' total": the total becomes the lines' sum, then Save goes on. */
+    fun useLinesTotal() {
+        setDialog(null)
+        val s = _state.value
+        val sum = s.linesSum
+        if (s.missedItemCheck() !is MissedItemResult.Over || sum > Money.MAX_AMOUNT) return
+        mutate { it.copy(amountText = Money.toEditableText(sum), errors = it.errors - TxField.AMOUNT) }
+        attemptSave(skipDuplicateAsk = false)
+    }
+
+    /** "Duplicate" on the Duplicate confirmation. */
+    fun confirmDuplicate() {
+        setDialog(null)
+        attemptSave(skipDuplicateAsk = true)
+    }
+
+    fun save() = attemptSave(skipDuplicateAsk = false)
+
+    private fun attemptSave(skipDuplicateAsk: Boolean) {
+        if (_state.value.saving || _state.value.loading) return
+        // Save commits what was typed: a `5*30` in a line sets its quantity, in the Amount of an expense without lines it makes one line.
+        mutate { current ->
+            val withLines = current.commitAmountToLine()
+            withLines.lines.fold(withLines) { acc, line -> acc.commitLine(line.uid) }
+        }
         var s = _state.value
-        if (s.saving || s.loading) return
+        if (s.type == TransactionType.EXPENSE && s.isRefund && s.billId != null && !s.initiallyRefund) {
+            _state.update { it.copy(generalError = "An expense from a bill can't be a refund") }
+            return
+        }
         when (val amount = s.amountResult) {
             is ExpressionResult.Valid -> {
                 val text = Money.toEditableText(amount.minor)
                 if (text != s.amountText) {
                     s = s.copy(amountText = text)
-                    _state.update { it.copy(amountText = text) }
+                    mutate { it.copy(amountText = text) }
                 }
             }
             ExpressionResult.Empty -> Unit
@@ -392,23 +825,51 @@ class EditTransactionViewModel @Inject constructor(
                 val message = amountWarning(amount, s.fractionDigits) ?: return
                 // Show every field's problem at once, with the sum's own message for the amount.
                 val others = (TransactionValidator.validate(TransactionDraft(s.type, s.amountText, s.account, s.toAccount, s.category), s.fractionDigits)
-                    as? ValidationResult.Invalid)?.errors?.associate { e -> e.field to e.message }.orEmpty()
-                _state.update { it.copy(errors = others + (TxField.AMOUNT to message)) }
+                    as? ValidationResult.Invalid)?.errors?.filter { !s.showLines || it.field != TxField.CATEGORY }
+                    ?.associate { e -> e.field to e.message }.orEmpty()
+                _state.update { it.copy(errors = others + (TxField.AMOUNT to message), lineErrors = if (s.showLines) s.lineProblems() else emptyMap()) }
                 return
             }
         }
         val draft = TransactionDraft(s.type, s.amountText, s.account, s.toAccount, s.category)
-        when (val r = TransactionValidator.validate(draft, s.fractionDigits)) {
-            is ValidationResult.Invalid -> _state.update { it.copy(errors = r.errors.associate { e -> e.field to e.message }) }
-            is ValidationResult.Valid -> viewModelScope.launch {
-                _state.update { it.copy(saving = true, generalError = null) }
+        val validation = TransactionValidator.validate(draft, s.fractionDigits)
+        // With item lines the lines carry the groups, so the expense's own group is not demanded.
+        val fieldErrors = (validation as? ValidationResult.Invalid)?.errors.orEmpty()
+            .filter { !s.showLines || it.field != TxField.CATEGORY }
+        val lineProblems = if (s.showLines) s.lineProblems() else emptyMap()
+        if (fieldErrors.isNotEmpty() || lineProblems.isNotEmpty()) {
+            _state.update { it.copy(errors = fieldErrors.associate { e -> e.field to e.message }, lineErrors = lineProblems) }
+            return
+        }
+        val amountMinor = (validation as? ValidationResult.Valid)?.amountMinor ?: (s.amountResult as ExpressionResult.Valid).minor
+        if (s.showLines) {
+            when (val check = s.missedItemCheck()) {
+                is MissedItemResult.Short -> { setDialog(SaveDialog.MISSED_ITEM); return }
+                is MissedItemResult.Over -> {
+                    if (s.linesSum > Money.MAX_AMOUNT) {
+                        _state.update { it.copy(errors = it.errors + (TxField.AMOUNT to "Amount is too large"), lineErrors = emptyMap()) }
+                    } else {
+                        setDialog(SaveDialog.MISSED_ITEM)
+                    }
+                    return
+                }
+                else -> check
+            }
+        }
+        if (!skipDuplicateAsk && isUnchangedDuplicate(s)) {
+            setDialog(SaveDialog.DUPLICATE)
+            return
+        }
+        run {
+            viewModelScope.launch {
+                _state.update { it.copy(saving = true, generalError = null, errors = emptyMap(), lineErrors = emptyMap()) }
                 try {
                     val repeat = s.repeat
                     if (repeat != null && s.canRepeat) {
                         val rule = RecurringRule(
                             id = s.recurringId,
                             type = s.type,
-                            amount = r.amountMinor,
+                            amount = amountMinor,
                             accountId = s.accountId!!,
                             toAccountId = if (s.type == TransactionType.TRANSFER) s.toAccountId else null,
                             categoryId = if (s.type == TransactionType.TRANSFER) null else s.categoryId,
@@ -433,16 +894,23 @@ class EditTransactionViewModel @Inject constructor(
                         Transaction(
                             id = s.editingId,
                             type = s.type,
-                            amount = r.amountMinor,
+                            amount = amountMinor,
                             accountId = s.accountId!!,
                             toAccountId = if (s.type == TransactionType.TRANSFER) s.toAccountId else null,
-                            categoryId = if (s.type == TransactionType.TRANSFER) null else s.categoryId,
+                            categoryId = if (s.showLines || s.type == TransactionType.TRANSFER) null else s.categoryId,
                             isRefund = s.type == TransactionType.EXPENSE && s.isRefund,
                             occurredAt = LocalDateTime.of(s.date, s.time),
                             note = s.note,
                             payee = s.payee,
                             billId = s.billId,
                             recurringId = s.sourceRecurringId,
+                            lines = if (s.showLines) s.lines.map { line ->
+                                ExpenseLine(
+                                    id = line.id, uid = line.uid, item = line.item.trim(), categoryId = line.categoryId!!,
+                                    amount = s.lineAmount(line)!!, quantityMilli = line.quantityMilli, unit = line.unit,
+                                    systemAdded = line.systemAdded,
+                                )
+                            } else emptyList(),
                         ),
                         memberUids = if (s.type == TransactionType.TRANSFER) emptySet() else s.selectedFamilyMemberUids,
                     )
@@ -455,6 +923,46 @@ class EditTransactionViewModel @Inject constructor(
                 }
             }
         }
+    }
+
+    /** Duplicate confirmation applies only to a form opened by Duplicate whose compared values still equal the copy. */
+    private fun isUnchangedDuplicate(s: EditFormState): Boolean {
+        if (s.duplicateOfId == 0L) return false
+        val baseline = baselineDraft ?: decodeEditFormDraft(savedStateHandle.get<String>(FORM_BASELINE_KEY)) ?: return false
+        return s.sameAsCopiedOriginal(s.withDraft(baseline))
+    }
+
+    /**
+     * Back (the arrow or the system gesture). Tells the screen what to do; for a half-filled new entry it
+     * also keeps a copy and shows "Entry discarded" with Restore.
+     */
+    fun onBack(): BackDecision {
+        val s = _state.value
+        // A saved entry in a closed month is read-only, so nothing can have changed; a new one keeps the normal rule.
+        if (s.loading || s.notFound || (s.monthLocked && s.isEdit)) return BackDecision.LEAVE
+        val draft = s.toDraft()
+        val baseline = baselineDraft ?: decodeEditFormDraft(savedStateHandle.get<String>(FORM_BASELINE_KEY)) ?: draft
+        val decision = backDecision(
+            editingSaved = s.isEdit,
+            changed = !draft.sameFormAs(baseline),
+            requiredFieldsValid = requiredFieldsValid(s),
+        )
+        if (decision == BackDecision.LEAVE_AND_KEEP) {
+            val token = discardedEntries.keep(draft)
+            userMessages.show(UserMessage("Entry discarded", actionLabel = "Restore") { discardedEntries.requestRestore(token) })
+        }
+        return decision
+    }
+
+    private fun requiredFieldsValid(s: EditFormState): Boolean {
+        val amount = s.amountResult as? ExpressionResult.Valid ?: return false
+        val draft = TransactionDraft(s.type, Money.toEditableText(amount.minor), s.account, s.toAccount, s.category)
+        if (s.showLines) {
+            val onlyGroupMissing = (TransactionValidator.validate(draft, s.fractionDigits) as? ValidationResult.Invalid)
+                ?.errors?.all { it.field == TxField.CATEGORY } ?: true
+            return onlyGroupMissing && s.lineProblems().isEmpty()
+        }
+        return TransactionValidator.validate(draft, s.fractionDigits) is ValidationResult.Valid
     }
 
     fun delete() {

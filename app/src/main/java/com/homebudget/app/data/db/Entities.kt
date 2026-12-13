@@ -17,7 +17,7 @@ import com.homebudget.app.domain.proposal.ProposalStatus
 import java.util.UUID
 
 /*
- * Room schema v5 (v2 added category groups, bills, bill items and item rules; v3 added recurring rules; v4 adds identity, private-space and history tables; v5 adds expense attribution, investment values and changing recurring amounts). Money columns are INTEGER minor units (hundredths). Enums are stored as TEXT names.
+ * Room schema v6 (v2 added category groups, bills, bill items and item rules; v3 added recurring rules; v4 adds identity, private-space and history tables; v5 adds expense attribution, investment values and changing recurring amounts; v6 adds expense lines, bill line quantity/unit/system_added and bill scanned/receipt number/keep until). Money columns are INTEGER minor units (hundredths). Enums are stored as TEXT names.
  * Dates are stored as "floating local" epoch seconds: LocalDateTime.toEpochSecond(ZoneOffset.UTC).
  * Exported schema JSON lives in app/schemas and must be committed; every schema change needs a
  * version bump plus a Migration (see docs/ARCHITECTURE.md -> "Schema migrations").
@@ -130,6 +130,12 @@ data class BillEntity(
     @ColumnInfo(name = "updated_at") val updatedAt: Long,
     @ColumnInfo(defaultValue = "''") val uid: String = newEntityUid(),
     @ColumnInfo(name = "is_private", defaultValue = "0") val isPrivate: Boolean = false,
+    /** v6: started from Scan bill (only these get a bill card). */
+    @ColumnInfo(defaultValue = "0") val scanned: Boolean = false,
+    /** v6: receipt or invoice number printed on the bill. */
+    @ColumnInfo(name = "receipt_number") val receiptNumber: String? = null,
+    /** v6: keep the bill photo until this floating local date (epoch seconds); null = normal clean-up. */
+    @ColumnInfo(name = "keep_until") val keepUntil: Long? = null,
 )
 
 /** v2. One line of a bill. Lines are deleted with their bill. */
@@ -149,6 +155,39 @@ data class BillItemEntity(
     val amount: Long,
     @ColumnInfo(name = "category_id") val categoryId: Long?,
     val included: Boolean,
+    @ColumnInfo(defaultValue = "''") val uid: String = newEntityUid(),
+    /** v6: quantity in thousandths (1.5 kg = 1500); null = not given. */
+    @ColumnInfo(name = "quantity_milli") val quantityMilli: Long? = null,
+    /** v6: unit of [quantityMilli], e.g. "kg"; null = not given. */
+    val unit: String? = null,
+    /** v6: added by the Missed item check, never by typing; left out of Item prices. */
+    @ColumnInfo(name = "system_added", defaultValue = "0") val systemAdded: Boolean = false,
+)
+
+/**
+ * v6. One item line of an expense entered with Add items. Lines add up to the expense amount, and the
+ * expense then has no category of its own. Lines are deleted with their expense (CASCADE); Undo
+ * re-inserts them with the same ids and uids.
+ */
+@Entity(
+    tableName = "expense_lines",
+    foreignKeys = [
+        ForeignKey(entity = TransactionEntity::class, parentColumns = ["id"], childColumns = ["transaction_id"], onDelete = ForeignKey.CASCADE),
+        ForeignKey(entity = CategoryEntity::class, parentColumns = ["id"], childColumns = ["category_id"], onDelete = ForeignKey.RESTRICT),
+    ],
+    indices = [Index("transaction_id"), Index("category_id"), Index(value = ["uid"], unique = true)],
+)
+data class ExpenseLineEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    @ColumnInfo(name = "transaction_id") val transactionId: Long,
+    val position: Int,
+    val item: String,
+    @ColumnInfo(name = "category_id") val categoryId: Long,
+    /** Always > 0, minor units. */
+    val amount: Long,
+    @ColumnInfo(name = "quantity_milli") val quantityMilli: Long? = null,
+    val unit: String? = null,
+    @ColumnInfo(name = "system_added", defaultValue = "0") val systemAdded: Boolean = false,
     @ColumnInfo(defaultValue = "''") val uid: String = newEntityUid(),
 )
 

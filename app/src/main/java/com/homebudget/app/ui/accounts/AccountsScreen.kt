@@ -36,9 +36,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -259,11 +261,12 @@ private fun InvestmentValueDialog(accountId: Long, accountName: String, onDismis
 
 @Composable
 private fun AccountEditorDialog(e: AccountEditorState, vm: AccountsViewModel) {
-    var pickType by remember { mutableStateOf(false) }
-    var confirmDelete by remember { mutableStateOf(false) }
+    var pickType by rememberSaveable { mutableStateOf(false) }
+    var confirmDelete by rememberSaveable { mutableStateOf(false) }
     val isCard = e.type == AccountType.CREDIT_CARD
     val amountInput = rememberAmountInputController()
     val fmt = LocalMoneyFormatter.current
+    val focusManager = LocalFocusManager.current
     AlertDialog(
         onDismissRequest = vm::dismissEditor,
         title = { Text(if (e.isNew) "New account" else "Edit account") },
@@ -278,7 +281,7 @@ private fun AccountEditorDialog(e: AccountEditorState, vm: AccountsViewModel) {
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                SelectField(label = "Type", value = e.type.label(), onClick = { pickType = true })
+                SelectField(label = "Type", value = e.type.label(), onClick = { focusManager.clearFocus(); pickType = true })
                 if (FeatureFlags.INVESTMENTS && e.type == AccountType.INVESTMENT) {
                     Text(
                         "Add or withdraw money with a transfer. Transfers are not income or expenses.",
@@ -295,7 +298,8 @@ private fun AccountEditorDialog(e: AccountEditorState, vm: AccountsViewModel) {
                     prefix = "",
                     error = e.openingError ?: vm.openingTypingWarning(e.openingText),
                     preview = AmountExpression.evaluate(e.openingText, true, 2)
-                        .let { amountPreview(it) { m -> fmt.format(m) } } ?: hint,
+                        .let { amountPreview(it) { m -> fmt.format(m) } },
+                    supporting = hint,
                     decimalKeyboard = true,
                     controller = amountInput,
                     modifier = Modifier.fillMaxWidth(),
@@ -305,7 +309,7 @@ private fun AccountEditorDialog(e: AccountEditorState, vm: AccountsViewModel) {
                 ToggleRow("Include in total balance", e.includeInTotal) { v -> vm.updateEditor { it.copy(includeInTotal = v) } }
                 if (!e.isNew) {
                     ToggleRow("Archived (hidden from pickers)", e.archived) { v -> vm.updateEditor { it.copy(archived = v) } }
-                    TextButton(onClick = { confirmDelete = true }) {
+                    TextButton(onClick = { focusManager.clearFocus(); confirmDelete = true }) {
                         Text("Delete account", color = MaterialTheme.colorScheme.error)
                     }
                 }

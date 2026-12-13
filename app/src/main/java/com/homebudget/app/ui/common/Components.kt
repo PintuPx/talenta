@@ -163,8 +163,10 @@ fun SelectField(
     error: String? = null,
     leading: (@Composable () -> Unit)? = null,
     showArrow: Boolean = true,
+    /** Set when the field cannot be changed (for example a closed month): the tap does nothing and this is read out. */
+    readOnlyReason: String? = null,
 ) {
-    Box(modifier) {
+    Box(if (readOnlyReason != null) modifier.semantics(mergeDescendants = true) { stateDescription = readOnlyReason } else modifier) {
         OutlinedTextField(
             value = value,
             onValueChange = {},
@@ -182,7 +184,7 @@ fun SelectField(
             Modifier
                 .matchParentSize()
                 .padding(top = 8.dp, bottom = if (error != null) 24.dp else 0.dp)
-                .clickable(role = Role.DropdownList, onClickLabel = "Choose $label", onClick = onClick),
+                .clickable(enabled = readOnlyReason == null, role = Role.DropdownList, onClickLabel = "Choose $label", onClick = onClick),
         )
     }
 }

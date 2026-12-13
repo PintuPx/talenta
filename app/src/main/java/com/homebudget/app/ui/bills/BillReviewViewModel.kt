@@ -14,6 +14,10 @@ import com.homebudget.app.domain.bill.BillSplit
 import com.homebudget.app.domain.bill.CategorySuggester
 import com.homebudget.app.domain.bill.SplitGroup
 import com.homebudget.app.domain.category.CategoryUsage
+import com.homebudget.app.domain.finance.LineQuantity
+import com.homebudget.app.domain.finance.MissedItem
+import com.homebudget.app.domain.finance.MissedItemLine
+import com.homebudget.app.domain.finance.MissedItemResult
 import com.homebudget.app.domain.model.Account
 import com.homebudget.app.domain.model.Bill
 import com.homebudget.app.domain.model.BillItem
@@ -58,7 +62,17 @@ data class BillLineUi(
     val included: Boolean = true,
     /** True while the category is the app's suggestion and the user has not changed it. */
     val suggested: Boolean = false,
+    /** v6 fields carried through review so a save or approve does not wipe them. */
+    val quantityMilli: Long? = null,
+    val unit: String? = null,
+    /** True for the line the Missed item check added; kept when the line is renamed or its amount changes. */
+    val systemAdded: Boolean = false,
+    /** What was typed in the amount before it became its result (`5*30`); screen state only, never saved. */
+    val typedText: String? = null,
 )
+
+/** Item text of the line added by the Missed item check on a bill. */
+internal const val BILL_MISSED_ITEM_TEXT = "Missed item"
 
 data class BillReviewState(
     val loading: Boolean = true,
@@ -95,6 +109,8 @@ data class BillReviewState(
     val categoryUsage: Map<Long, CategoryUsage> = emptyMap(),
     /** Text typed in the category panel's search field. */
     val categoryQuery: String = "",
+    /** True while the Missed item dialog is open; the dialog's content is recomputed from the lines. */
+    val missedItemDialog: Boolean = false,
 ) {
     val categoriesById: Map<Long, Category> get() = allCategories.associateBy { it.id }
     val account: Account? get() = allAccounts.firstOrNull { it.id == accountId }
@@ -140,8 +156,18 @@ data class BillReviewState(
     /** Lines as domain items; an invalid amount becomes 0 so that validation reports it. */
     val items: List<BillItem>
         get() = lines.mapIndexed { i, l ->
-            BillItem(billId = billId, position = i, description = l.description, amount = amountOf(l) ?: 0, categoryId = l.categoryId, included = l.included)
+            BillItem(
+                billId = billId, position = i, description = l.description, amount = amountOf(l) ?: 0,
+                categoryId = l.categoryId, included = l.included,
+                quantityMilli = l.quantityMilli, unit = l.unit, systemAdded = l.systemAdded,
+            )
         }
+
+    /** What the Missed item check says for the included lines; null when the bill total is unknown. */
+    fun missedItemCheck(): MissedItemResult? {
+        val t = total ?: return null
+        return MissedItem.check(t, items.filter { it.included }.map { MissedItemLine(it.categoryId, it.amount) })
+    }
 
     val itemsTotal: Long get() = BillSplit.includedTotal(items)
 
@@ -155,7 +181,9 @@ data class BillReviewState(
             items, accountId, categoriesById,
             accountArchived = account?.archived == true && accountId != keptAccountId,
             keptCategoryIds = keptCategoryIds,
-        )
+        ) + lines.mapIndexedNotNull { i, l ->
+            LineQuantity.problem(l.quantityMilli, l.unit)?.let { "${l.description.ifBlank { "Line ${i + 1}" }}: $it" }
+        }
     val isPosted: Boolean get() = status == BillStatus.POSTED
 }
 
@@ -260,7 +288,10 @@ class BillReviewViewModel @Inject constructor(
         if (bill.status == BillStatus.DRAFT && bill.imageFile != null && bill.ocrText == null && items.isEmpty()) readText()
     }
 
-    private fun BillItem.toLine() = BillLineUi(nextKey++, description, if (amount > 0) Money.toEditableText(amount) else "", categoryId, included)
+    private fun BillItem.toLine() = BillLineUi(
+        nextKey++, description, if (amount > 0) Money.toEditableText(amount) else "", categoryId, included,
+        quantityMilli = quantityMilli, unit = unit, systemAdded = systemAdded,
+    )
 
     /** Reads the photo on the device and replaces the line items with what was found. */
     fun readText() {
@@ -315,9 +346,44 @@ class BillReviewViewModel @Inject constructor(
         return if (r is ExpressionResult.Valid && r.wasExpression) Money.toEditableText(r.minor) else text
     }
 
-    /** Called when a line amount field is left: a typed sum is replaced by its result. */
+    /**
+     * A line whose amount was left: a typed `q × r` sets the amount and quantity (the unit stays, a quantity
+     * that does not fit it blocks Approve through the problems list); any other sum is worked out and the
+     * line keeps its quantity. The typed text is kept for the field.
+     */
+    private fun committedLine(s: BillReviewState, line: BillLineUi): BillLineUi {
+        val typed = LineQuantity.parse(line.amountText, s.fractionDigits)
+        if (typed != null) {
+            val reopened = line.amountText == LineQuantity.typedText(typed.amount, typed.quantityMilli, s.fractionDigits) &&
+                line.quantityMilli == typed.quantityMilli
+            return if (reopened) line else line.copy(
+                amountText = Money.toEditableText(typed.amount), typedText = line.amountText.trim(), quantityMilli = typed.quantityMilli,
+            )
+        }
+        val text = committed(s, line.amountText)
+        return if (text != line.amountText) line.copy(amountText = text, typedText = null) else line
+    }
+
+    /** Called when a line amount field is left: a typed `q × r` sets the quantity, another sum is replaced by its result. */
     fun commitAmount(key: Long) = _state.update { s ->
-        s.copy(lines = s.lines.map { if (it.key == key) it.copy(amountText = committed(s, it.amountText)) else it })
+        s.copy(lines = s.lines.map { if (it.key == key) committedLine(s, it) else it })
+    }
+
+    /** Called when a line amount field gets focus: a result of a typed `5*30` shows the typed text again. */
+    fun onAmountFocus(key: Long) = _state.update { s ->
+        s.copy(
+            lines = s.lines.map { line ->
+                val typed = line.typedText
+                if (line.key == key && typed != null && LineQuantity.parse(typed, s.fractionDigits)?.amount == s.amountOf(line)) {
+                    line.copy(amountText = typed)
+                } else line
+            },
+        )
+    }
+
+    /** Done on the item sheet: the line gets the sheet's amount, quantity and unit. */
+    fun applyItemSheet(key: Long, result: com.homebudget.app.ui.common.ItemSheetResult) = editLine(key) {
+        it.copy(amountText = result.amountText, quantityMilli = result.quantityMilli, unit = result.unit, typedText = null)
     }
 
     /** Called when the bill total field is left. */
@@ -328,7 +394,7 @@ class BillReviewViewModel @Inject constructor(
         _state.update { s ->
             s.copy(
                 totalText = committed(s, s.totalText),
-                lines = s.lines.map { it.copy(amountText = committed(s, it.amountText)) },
+                lines = s.lines.map { committedLine(s, it) },
             )
         }
         return _state.value
@@ -338,7 +404,7 @@ class BillReviewViewModel @Inject constructor(
         edit { s -> s.copy(lines = s.lines.map { if (it.key == key) block(it) else it }) }
 
     fun setDescription(key: Long, v: String) = editLine(key) { it.copy(description = v.take(BillRepository.MAX_DESCRIPTION)) }
-    fun setAmount(key: Long, v: String) = editLine(key) { it.copy(amountText = v.take(AmountExpression.MAX_LENGTH)) }
+    fun setAmount(key: Long, v: String) = editLine(key) { it.copy(amountText = v.take(AmountExpression.MAX_LENGTH), typedText = null) }
     fun setCategory(key: Long, id: Long) {
         val s = _state.value
         val line = s.lines.firstOrNull { it.key == key } ?: return
@@ -457,12 +523,6 @@ class BillReviewViewModel @Inject constructor(
         s.copy(lines = s.lines + BillLineUi(nextKey++, description, amount?.let(Money::toEditableText) ?: "", null))
     }
 
-    /** Adds the unexplained part of the bill total (e.g. tax) as its own line. */
-    fun addDifferenceLine() {
-        val diff = _state.value.difference ?: return
-        if (diff > 0) addLine("Tax / other charges", diff)
-    }
-
     /** Applies [categoryId] to every included line that has no category yet. */
     fun applyToUnassigned(categoryId: Long) = edit { s ->
         s.copy(lines = s.lines.map { if (it.included && it.categoryId == null) it.copy(categoryId = categoryId, suggested = false) else it })
@@ -503,6 +563,55 @@ class BillReviewViewModel @Inject constructor(
             _state.update { it.copy(showProblems = true) }
             return
         }
+        if (s.missedItemCheck().let { it is MissedItemResult.Short || it is MissedItemResult.Over }) {
+            _state.update { it.copy(missedItemDialog = true) }
+            return
+        }
+        postBill(s)
+    }
+
+    /** Cancel on the Missed item dialog: nothing changes. */
+    fun dismissMissedItem() = _state.update { it.copy(missedItemDialog = false) }
+
+    /** Appends the Missed item line for the current short difference; false when nothing was added. */
+    private fun appendMissedItem(): Boolean {
+        val offer = _state.value.missedItemCheck() as? MissedItemResult.Short ?: return false
+        _state.update { s ->
+            s.copy(
+                lines = s.lines + BillLineUi(
+                    nextKey++, BILL_MISSED_ITEM_TEXT, Money.toEditableText(offer.difference), offer.categoryId,
+                    included = true, suggested = false, systemAdded = true,
+                ),
+                dirty = true,
+                missedItemDialog = false,
+            )
+        }
+        // No group can only happen if the problems check was bypassed: the line is added without a group.
+        return offer.categoryId != null
+    }
+
+    /** "Add and Approve" on the Missed item dialog. */
+    fun addMissedItemAndApprove() {
+        if (appendMissedItem()) approve()
+    }
+
+    /** "Add" on the Missed item dialog: the line is added and the review stays open. */
+    fun addMissedItem() {
+        appendMissedItem()
+    }
+
+    /** "Use the lines' total": the bill total becomes the included lines' sum, then approve goes on. */
+    fun useLinesTotal() {
+        val s = _state.value
+        if (s.missedItemCheck() !is MissedItemResult.Over || s.itemsTotal > Money.MAX_AMOUNT) {
+            _state.update { it.copy(missedItemDialog = false) }
+            return
+        }
+        _state.update { it.copy(totalText = Money.toEditableText(s.itemsTotal), dirty = true, missedItemDialog = false) }
+        approve()
+    }
+
+    private fun postBill(s: BillReviewState) {
         viewModelScope.launch {
             _state.update { it.copy(saving = true) }
             try {

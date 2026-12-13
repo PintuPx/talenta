@@ -30,14 +30,16 @@ object Reports {
 
     /**
      * Spending inside one main group, split by its groups. Expenses booked on the main group itself
-     * are reported under the main group's id.
+     * are reported under the main group's id. For an expense with item lines only the lines inside
+     * the main group count.
      */
     fun spendingWithin(
         transactions: List<Transaction>,
         range: DateRange,
         mainGroupId: Long,
         rollUp: (Long?) -> Long?,
-    ): List<CategorySpend> = FinanceRules.spendingByCategory(transactions.filter { rollUp(it.categoryId) == mainGroupId }, range)
+    ): List<CategorySpend> =
+        FinanceRules.spendingByCategoryWhere(transactions, range, includePart = { rollUp(it) == mainGroupId })
 
     /**
      * Savings rate in whole percent (savings ÷ income), or null when there is no income.

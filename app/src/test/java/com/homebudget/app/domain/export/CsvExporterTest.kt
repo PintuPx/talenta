@@ -4,6 +4,7 @@ import com.homebudget.app.domain.model.Account
 import com.homebudget.app.domain.model.AccountType
 import com.homebudget.app.domain.model.Category
 import com.homebudget.app.domain.model.CategoryKind
+import com.homebudget.app.domain.model.ExpenseLine
 import com.homebudget.app.domain.model.Transaction
 import com.homebudget.app.domain.model.TransactionType
 import org.junit.Assert.assertEquals
@@ -45,7 +46,7 @@ class CsvExporterTest {
         val csv = export()
         assertTrue(csv.startsWith(bom))
         assertEquals(
-            "Date,Time,Type,Amount,Signed amount,Currency,Account,To account,Main group,Group,Payee,Note",
+            "Date,Time,Type,Amount,Signed amount,Currency,Account,To account,Main group,Group,Payee,Note,Item",
             rows(csv).single(),
         )
         assertEquals(CsvExporter.HEADER.joinToString(","), rows(csv).single())
@@ -62,31 +63,31 @@ class CsvExporterTest {
     @Test
     fun `expense row has plain decimal amount and negative signed amount`() {
         val row = rows(export(expense()))[1]
-        assertEquals("2026-11-05,14:30,Expense,123.45,-123.45,INR,Cash,,Groceries,,,", row)
+        assertEquals("2026-11-05,14:30,Expense,123.45,-123.45,INR,Cash,,Groceries,,,,", row)
     }
 
     @Test
     fun `income row is positive`() {
         val t = Transaction(0, TransactionType.INCOME, 5_000_000, 2, categoryId = 100, occurredAt = time)
-        assertEquals("2026-11-05,14:30,Income,50000.00,50000.00,INR,Bank,,Salary,,,", rows(export(t))[1])
+        assertEquals("2026-11-05,14:30,Income,50000.00,50000.00,INR,Bank,,Salary,,,,", rows(export(t))[1])
     }
 
     @Test
     fun `refund is labelled Refund and positive`() {
         val row = rows(export(expense(amount = 1_200, refund = true)))[1]
-        assertEquals("2026-11-05,14:30,Refund,12.00,12.00,INR,Cash,,Groceries,,,", row)
+        assertEquals("2026-11-05,14:30,Refund,12.00,12.00,INR,Cash,,Groceries,,,,", row)
     }
 
     @Test
     fun `transfer is negative with a destination account and no category`() {
         val t = Transaction(0, TransactionType.TRANSFER, 50, 1, toAccountId = 2, occurredAt = time)
-        assertEquals("2026-11-05,14:30,Transfer,0.50,-0.50,INR,Cash,Bank,,,,", rows(export(t))[1])
+        assertEquals("2026-11-05,14:30,Transfer,0.50,-0.50,INR,Cash,Bank,,,,,", rows(export(t))[1])
     }
 
     @Test
     fun `group category fills main group and group columns`() {
         val row = rows(export(expense(cat = 11)))[1]
-        assertEquals("2026-11-05,14:30,Expense,123.45,-123.45,INR,Cash,,Groceries,Vegetables,,", row)
+        assertEquals("2026-11-05,14:30,Expense,123.45,-123.45,INR,Cash,,Groceries,Vegetables,,,", row)
     }
 
     @Test
@@ -101,7 +102,7 @@ class CsvExporterTest {
     fun `formula-like text is prefixed with an apostrophe`() {
         val csv = export(expense().copy(note = "=SUM(A1)", payee = "@evil"))
         val row = rows(csv)[1]
-        assertTrue(row.endsWith(",'@evil,'=SUM(A1)"))
+        assertTrue(row.endsWith(",'@evil,'=SUM(A1),"))
         assertEquals("'=SUM(A1)", CsvExporter.text("=SUM(A1)"))
         assertEquals("'+1", CsvExporter.text("+1"))
         assertEquals("'-1", CsvExporter.text("-1"))
@@ -128,8 +129,44 @@ class CsvExporterTest {
     }
 
     @Test
+    fun `header ends with the Item column`() {
+        assertEquals("Item", CsvExporter.HEADER.last())
+        assertTrue(rows(export()).single().endsWith(",Note,Item"))
+    }
+
+    @Test
+    fun `an expense with lines gives one row per line`() {
+        val t = Transaction(
+            0, TransactionType.EXPENSE, 10_000, 1, categoryId = null, occurredAt = time,
+            lines = listOf(
+                ExpenseLine(id = 1, uid = "u1", item = "Tomato", categoryId = 11, amount = 4_050),
+                ExpenseLine(id = 2, uid = "u2", item = "Rent", categoryId = 10, amount = 5_950),
+            ),
+        )
+        val r = rows(export(t))
+        assertEquals(3, r.size)
+        assertEquals("2026-11-05,14:30,Expense,40.50,-40.50,INR,Cash,,Groceries,Vegetables,,,Tomato", r[1])
+        assertEquals("2026-11-05,14:30,Expense,59.50,-59.50,INR,Cash,,Groceries,,,,Rent", r[2])
+    }
+
+    @Test
+    fun `a plain expense has an empty Item cell`() {
+        assertTrue(rows(export(expense()))[1].endsWith(",,"))
+        assertEquals("", rows(export(expense()))[1].split(',').last())
+    }
+
+    @Test
+    fun `an item starting with an equals sign is prefixed with an apostrophe`() {
+        val t = Transaction(
+            0, TransactionType.EXPENSE, 100, 1, categoryId = null, occurredAt = time,
+            lines = listOf(ExpenseLine(id = 1, uid = "u1", item = "=SUM(A1)", categoryId = 10, amount = 100)),
+        )
+        assertEquals("2026-11-05,14:30,Expense,1.00,-1.00,INR,Cash,,Groceries,,,,'=SUM(A1)", rows(export(t))[1])
+    }
+
+    @Test
     fun `unknown account and category give empty cells`() {
         val t = Transaction(0, TransactionType.EXPENSE, 100, 99, categoryId = 55, occurredAt = time)
-        assertEquals("2026-11-05,14:30,Expense,1.00,-1.00,INR,,,,,,", rows(export(t))[1])
+        assertEquals("2026-11-05,14:30,Expense,1.00,-1.00,INR,,,,,,,", rows(export(t))[1])
     }
 }

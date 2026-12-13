@@ -223,8 +223,12 @@ fun ExpenseFamilyMembersScreen(
     var personName by rememberSaveable { mutableStateOf("") }
     var tagName by rememberSaveable { mutableStateOf("") }
     var scrollToPerson by remember { mutableStateOf<String?>(null) }
-    var confirmPerson by remember { mutableStateOf<ExpensePerson?>(null) }
-    var confirmTag by remember { mutableStateOf<ExpenseTag?>(null) }
+    // Only the id is saved, so the Make inactive question survives rotation and process death; an id that
+    // is no longer in the list shows nothing.
+    var confirmPersonUid by rememberSaveable { mutableStateOf<String?>(null) }
+    var confirmTagUid by rememberSaveable { mutableStateOf<String?>(null) }
+    val confirmPerson = confirmPersonUid?.let { uid -> state.people.firstOrNull { it.uid == uid } }
+    val confirmTag = confirmTagUid?.let { uid -> state.tags.firstOrNull { it.uid == uid } }
     val listState = rememberLazyListState()
     val keyboard = LocalSoftwareKeyboardController.current
     LaunchedEffect(viewModel) {
@@ -255,12 +259,12 @@ fun ExpenseFamilyMembersScreen(
             destructive = false,
             onConfirm = {
                 if (confirmPerson != null) viewModel.deactivatePerson(target.uid) else viewModel.deactivateTag(target.uid)
-                confirmPerson = null
-                confirmTag = null
+                confirmPersonUid = null
+                confirmTagUid = null
             },
             onDismiss = {
-                confirmPerson = null
-                confirmTag = null
+                confirmPersonUid = null
+                confirmTagUid = null
             },
         )
     }
@@ -320,7 +324,7 @@ fun ExpenseFamilyMembersScreen(
                     items(state.people, key = { "person-" + it.uid }) { person ->
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text(person.name, Modifier.align(Alignment.CenterVertically))
-                            TextButton(onClick = { confirmPerson = person }) { Text("Make inactive") }
+                            TextButton(onClick = { confirmPersonUid = person.uid }) { Text("Make inactive") }
                         }
                     }
                     if (state.people.isEmpty()) {
@@ -349,7 +353,7 @@ fun ExpenseFamilyMembersScreen(
                             ) {
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                     Text(tag.name, style = MaterialTheme.typography.titleSmall)
-                                    TextButton(onClick = { confirmTag = tag }) { Text("Make inactive") }
+                                    TextButton(onClick = { confirmTagUid = tag.uid }) { Text("Make inactive") }
                                 }
                                 FlowRow(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),

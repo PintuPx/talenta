@@ -17,6 +17,7 @@ import com.homebudget.app.data.db.RecurringRuleEntity
 import com.homebudget.app.data.db.SnapshotReferences
 import com.homebudget.app.data.db.TransactionEntity
 import com.homebudget.app.data.db.TransactionMemberEntity
+import com.homebudget.app.data.db.TransactionWithLines
 import com.homebudget.app.data.db.toSnapshot
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -34,7 +35,10 @@ class SnapshotJsonCodec @Inject constructor(
         return when (entity) {
             is AccountEntity -> json.encodeToString(entity.toSnapshot())
             is CategoryEntity -> json.encodeToString(entity.toSnapshot(references))
-            is TransactionEntity -> json.encodeToString(entity.toSnapshot(references))
+            // A stored transaction's snapshot always carries its stored lines (v6), so a delete, space
+            // move or approval never records the expense without them.
+            is TransactionEntity -> json.encodeToString(entity.toSnapshot(references, storedLines(entity.id)))
+            is TransactionWithLines -> json.encodeToString(entity.transaction.toSnapshot(references, entity.lines))
             is BillEntity -> json.encodeToString(entity.toSnapshot(references))
             is BillItemEntity -> json.encodeToString(entity.toSnapshot(references))
             is BudgetEntity -> json.encodeToString(entity.toSnapshot(references))
@@ -66,7 +70,7 @@ class SnapshotJsonCodec @Inject constructor(
             "category" -> db.categoryDao().getAll().firstOrNull { it.uid == uid }
                 ?.let { json.encodeToString(it.toSnapshot(references)) }
             "transaction" -> db.transactionDao().getAll().firstOrNull { it.uid == uid }
-                ?.let { json.encodeToString(it.toSnapshot(references)) }
+                ?.let { json.encodeToString(it.toSnapshot(references, storedLines(it.id))) }
             "bill" -> db.billDao().getAll().firstOrNull { it.uid == uid }
                 ?.let { json.encodeToString(it.toSnapshot(references)) }
             "bill_item" -> db.billDao().getAllItems().firstOrNull { it.uid == uid }
@@ -94,6 +98,9 @@ class SnapshotJsonCodec @Inject constructor(
             else -> throw IllegalArgumentException("Unsupported versioned entity type")
         }
     }
+
+    private suspend fun storedLines(transactionId: Long) =
+        if (transactionId == 0L) emptyList() else db.expenseLineDao().getForTransaction(transactionId)
 
     private suspend fun references(): SnapshotReferences {
         val accounts = db.accountDao().getAll()
