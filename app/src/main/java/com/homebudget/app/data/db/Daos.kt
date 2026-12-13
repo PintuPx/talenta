@@ -231,7 +231,7 @@ interface TransactionDao {
     fun observeRecentInSpaceWithLines(limit: Int, privateSpace: Boolean): Flow<List<TransactionWithLinesRow>>
 
     /**
-     * Filtered list. Null filter arguments mean "any". [query] matches note, payee or category name.
+     * Filtered list. Null filter arguments mean "any". [query] matches note, payee, category name or an expense line's item name or category name.
      * Sort keys: 0 = newest first, 1 = oldest first, 2 = largest amount, 3 = smallest amount.
      */
     @Query(
@@ -247,8 +247,9 @@ interface TransactionDao {
                           WHERE l.transaction_id = t.id AND (l.category_id = :categoryId OR lc.parent_id = :categoryId)))
           AND (:query = '' OR t.note LIKE '%' || :query || '%' OR t.payee LIKE '%' || :query || '%'
                OR c.name LIKE '%' || :query || '%'
-               OR EXISTS (SELECT 1 FROM expense_lines l JOIN categories lc ON lc.id = l.category_id
-                          WHERE l.transaction_id = t.id AND lc.name LIKE '%' || :query || '%'))
+               OR EXISTS (SELECT 1 FROM expense_lines l LEFT JOIN categories lc ON lc.id = l.category_id
+                          WHERE l.transaction_id = t.id
+                            AND (l.item LIKE '%' || :query || '%' OR lc.name LIKE '%' || :query || '%')))
         ORDER BY
           CASE WHEN :sort = 0 THEN t.occurred_at END DESC,
           CASE WHEN :sort = 1 THEN t.occurred_at END ASC,
@@ -281,8 +282,9 @@ interface TransactionDao {
                           WHERE l.transaction_id = t.id AND (l.category_id = :categoryId OR lc.parent_id = :categoryId)))
           AND (:query = '' OR t.note LIKE '%' || :query || '%' OR t.payee LIKE '%' || :query || '%'
                OR c.name LIKE '%' || :query || '%'
-               OR EXISTS (SELECT 1 FROM expense_lines l JOIN categories lc ON lc.id = l.category_id
-                          WHERE l.transaction_id = t.id AND lc.name LIKE '%' || :query || '%'))
+               OR EXISTS (SELECT 1 FROM expense_lines l LEFT JOIN categories lc ON lc.id = l.category_id
+                          WHERE l.transaction_id = t.id
+                            AND (l.item LIKE '%' || :query || '%' OR lc.name LIKE '%' || :query || '%')))
         ORDER BY
           CASE WHEN :sort = 0 THEN t.occurred_at END DESC,
           CASE WHEN :sort = 1 THEN t.occurred_at END ASC,
@@ -448,21 +450,6 @@ interface BillDao {
      * Included lines of approved bills and item lines of expenses (v6), for item price trends.
      * Missed item lines (system_added) are not items, so they are left out.
      */
-    @Query(
-        """
-        SELECT i.description AS description, i.amount AS amount, b.bill_date AS bill_date, b.merchant AS merchant,
-               i.quantity_milli AS quantity_milli, i.unit AS unit, b.id AS bill_id, NULL AS transaction_id
-        FROM bill_items i JOIN bills b ON b.id = i.bill_id
-        WHERE b.status = 'POSTED' AND i.included = 1 AND i.amount > 0 AND i.system_added = 0
-        UNION ALL
-        SELECT l.item AS description, l.amount AS amount, t.occurred_at AS bill_date, t.payee AS merchant,
-               l.quantity_milli AS quantity_milli, l.unit AS unit, NULL AS bill_id, t.id AS transaction_id
-        FROM expense_lines l JOIN transactions t ON t.id = l.transaction_id
-        WHERE t.type = 'EXPENSE' AND t.is_refund = 0 AND l.amount > 0 AND l.system_added = 0
-        """
-    )
-    fun observePurchasedLines(): Flow<List<PurchasedLineRow>>
-
     @Query(
         """
         SELECT i.description AS description, i.amount AS amount, b.bill_date AS bill_date, b.merchant AS merchant,

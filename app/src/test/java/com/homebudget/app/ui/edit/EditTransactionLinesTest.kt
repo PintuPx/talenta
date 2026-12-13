@@ -282,10 +282,16 @@ class EditTransactionLinesTest {
 
     @Test
     fun linesStayButAreHiddenAndNotSavedWhileRefundRepeatOrAnotherTypeIsOn() {
-        val vm = withLines("500", Triple("a", "500", veg))
-        assertTrue(vm.state.value.showLines)
-
-        vm.setRefund(true)
+        // Refund and Repeat can't be switched on while lines exist, so the forms start from a saved state that has both.
+        fun withLinesAnd(isRefund: Boolean, repeat: RepeatOption?): EditTransactionViewModel {
+            val d = EditFormDraft(
+                type = "EXPENSE", amountText = "500", accountId = accountId, date = "2026-11-20", time = "10:00",
+                isRefund = isRefund, repeat = repeat?.name, privateSpace = false,
+                lines = listOf(DraftLine(uid = "l1", item = "a", amountText = "500", categoryId = veg, groupPicked = true)),
+            )
+            return open(handle().also { it["editForm"] = d.encode(); it["editFormBaseline"] = d.encode() })
+        }
+        val vm = withLinesAnd(isRefund = true, repeat = null)
         assertFalse(vm.state.value.showLines)
         assertEquals(1, vm.state.value.lines.size)
         vm.setCategory(dairy)
@@ -295,8 +301,7 @@ class EditTransactionLinesTest {
         assertTrue(tx.lines.isEmpty())
         assertEquals(dairy, tx.categoryId)
 
-        val other = withLines("500", Triple("a", "500", veg))
-        other.setRepeat(RepeatOption.MONTHLY)
+        val other = withLinesAnd(isRefund = false, repeat = RepeatOption.MONTHLY)
         assertFalse(other.state.value.showLines)
         assertTrue(other.state.value.linesUnavailableReason)
         other.setRepeat(null)
@@ -406,7 +411,7 @@ class EditTransactionLinesTest {
 
     @Test
     fun aRestoredEntryIsNotADuplicate() {
-        val token = store.keep(EditFormDraft(amountText = "5", duplicateOfId = 9, accountId = accountId, date = "2026-11-20", time = "10:00"))
+        val token = store.keep(EditFormDraft(amountText = "5", duplicateOfId = 9, accountId = accountId, date = "2026-11-20", time = "10:00", privateSpace = false))
         val vm = open(handle(restoreToken = token))
         assertEquals(0L, vm.state.value.duplicateOfId)
     }
@@ -656,5 +661,66 @@ class EditTransactionLinesTest {
         assertNull(vm.state.value.pendingDialog)
         assertEquals(1, stored().size)
         assertNotEquals(0, runBlocking { recurring.observeRules().first() }.size)
+    }
+
+    // A group that is no longer used
+
+    private val retiredOnLine2 = "Line 2: this group is no longer used, pick another"
+
+    private fun twoLinesOneInOldGroup() = saveOriginal(
+        lines = listOf(
+            ExpenseLine(item = "Rice", categoryId = veg, amount = 30_000),
+            ExpenseLine(item = "Soap", categoryId = oldGroup, amount = 20_000),
+        ),
+    )
+
+    @Test
+    fun aDuplicateWithALineInARetiredGroupIsFlaggedOnThatLine() {
+        val id = twoLinesOneInOldGroup()
+        retireOldGroup()
+        val vm = open(handle(duplicateOf = id))
+        vm.save()
+        assertEquals(retiredOnLine2, vm.state.value.lineErrors[uid(vm, 1)])
+        assertNull(vm.state.value.generalError)
+        assertNull(vm.state.value.pendingDialog)
+        assertEquals(1, stored().size)
+    }
+
+    @Test
+    fun anExistingExpenseMayKeepItsOwnRetiredLineGroup() {
+        val id = twoLinesOneInOldGroup()
+        retireOldGroup()
+        val vm = open(handle(id = id))
+        vm.setPayee("Shop B")
+        saveAndWait(vm)
+        assertEquals("Shop B", stored().single().payee)
+    }
+
+    @Test
+    fun quantityTimesRateTypedOnAnExistingExpenseKeepsItsGroup() {
+        val id = saveOriginal(amount = 10_000, category = veg)
+        val vm = open(handle(id = id))
+        vm.setAmount("2*50")
+        vm.commitAmount()
+        assertEquals(veg, vm.state.value.lines.single().categoryId)
+        assertTrue(vm.state.value.lineErrors.isEmpty())
+        saveAndWait(vm)
+        assertEquals(veg, stored().single().lines.single().categoryId)
+    }
+
+    @Test
+    fun quantityTimesRateInARetiredGroupKeepsTheGroupAndFlagsTheLine() {
+        retireOldGroup()
+        val vm = open()
+        vm.setCategory(oldGroup)
+        vm.setAmount("2*50")
+        vm.commitAmount()
+        val line = vm.state.value.lines.single()
+        assertEquals(oldGroup, line.categoryId)
+        val message = "Line 1: this group is no longer used, pick another"
+        assertEquals(message, vm.state.value.lineErrors[line.uid])
+        vm.save()
+        assertEquals(message, vm.state.value.lineErrors[line.uid])
+        assertTrue(stored().isEmpty())
     }
 }

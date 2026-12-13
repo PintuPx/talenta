@@ -37,6 +37,10 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
+import java.util.WeakHashMap
 import java.time.Clock
 import java.time.YearMonth
 import java.util.UUID
@@ -351,6 +355,12 @@ class TransactionRepository @Inject constructor(
     /** Bill state seen right after a bill transaction was deleted, so Undo can tell if the bill changed since. */
     private data class DeletedBillState(val billVersion: Int, val revertedToDraft: Boolean)
     private val deletedBillStates = ConcurrentHashMap<Long, DeletedBillState>()
+
+    /** Deletes [restore] can still put back. They hold ids of the current data: see [dropReplacedUndos]. */
+    private val undoableDeletes: MutableSet<Transaction> = ConcurrentHashMap.newKeySet()
+
+    /** The replacement count the Undo state above belongs to. */
+    private var undoReplacements = 0L
     private val privateSpace get() = spaceProvider.current.value == Space.PRIVATE
 
     // Readers below carry each expense's item lines (v6), so FinanceRules.categoryParts sees them.
@@ -552,14 +562,16 @@ class TransactionRepository @Inject constructor(
         if (tx.type != TransactionType.TRANSFER && sourceAccount.type == AccountType.INVESTMENT) {
             throw IntegrityException("Use a transfer to add or withdraw investment money.")
         }
-        if (tx.billId != null && db.billDao().getByIdInSpace(tx.billId, privateSpace) == null) {
+        val linkedBill = tx.billId
+        if (linkedBill != null && db.billDao().getByIdInSpace(linkedBill, privateSpace) == null) {
             throw IntegrityException("Bill not found")
         }
         // A bill's expenses must keep matching its total, so one of them can't become a refund.
         if (tx.billId != null && tx.type == TransactionType.EXPENSE && tx.isRefund && !keptRefund && !restoring) {
             throw IntegrityException("An expense from a bill can't be a refund")
         }
-        if (tx.recurringId != null && db.recurringDao().getByIdInSpace(tx.recurringId, privateSpace) == null) {
+        val linkedRule = tx.recurringId
+        if (linkedRule != null && db.recurringDao().getByIdInSpace(linkedRule, privateSpace) == null) {
             throw IntegrityException("Repeating transaction not found")
         }
         if (tx.note.length > 500 || tx.payee.length > 100) throw IntegrityException("Note or payee is too long")
@@ -654,7 +666,10 @@ class TransactionRepository @Inject constructor(
             ) { dao.delete(id) },
         )
         result.requireAccepted()
+        val removed = existing.toDomain(existingLines)
+        dropReplacedUndos()
         deletedTransactionUids[id] = existing.uid
+        undoableDeletes.add(removed)
         deletedBillStates.remove(id)
         deletedShares.remove(id)
         // A pending (not yet approved) delete leaves the row in place, so the bill keeps its state.
@@ -669,16 +684,23 @@ class TransactionRepository @Inject constructor(
                 }
             }
         }
-        existing.toDomain(existingLines)
+        removed
     }
 
     /**
      * Re-inserts a previously deleted transaction with its original id and timestamps. A bill that
      * went back to draft on delete is marked posted again; if the bill was posted or changed again
-     * in the meantime, Undo is refused so the bill is not counted twice.
+     * in the meantime, Undo is refused so the bill is not counted twice. It is also refused when all
+     * data was replaced (backup restore, Clear all data) since the delete: its ids are from the old data.
      */
     suspend fun restore(tx: Transaction, privateOverride: Boolean = privateSpace) {
         db.withTransaction {
+            // After a replacement only a delete made since can be undone; a row already put back stays as is.
+            if (dropReplacedUndos() > 0 && tx !in undoableDeletes &&
+                dao.getByIdInSpace(tx.id, privateSpace)?.createdAt != tx.createdAt
+            ) {
+                throw IntegrityException("The data was restored or cleared, so undo is no longer possible.")
+            }
             normalize(tx, restoring = true)
             if (dao.getByIdInSpace(tx.id, privateSpace) == null) {
                 val billToRepost = tx.billId?.let { billId -> checkBillRestorable(tx, billId, privateOverride) }
@@ -702,6 +724,20 @@ class TransactionRepository @Inject constructor(
                 deletedBillStates.remove(tx.id)
             }
         }
+        undoableDeletes.remove(tx)
+    }
+
+    /** Forgets every pending Undo once all data was replaced; returns the current replacement count. */
+    private fun dropReplacedUndos(): Long {
+        val current = DataMaintenanceRepository.replacements(db).value
+        if (current != undoReplacements) {
+            undoableDeletes.clear()
+            deletedTransactionUids.clear()
+            deletedShares.clear()
+            deletedBillStates.clear()
+            undoReplacements = current
+        }
+        return current
     }
 
     /**
@@ -772,10 +808,24 @@ class DataMaintenanceRepository @Inject constructor(
                 insertDefaults(db, clock.millis())
             }
         }
+        // Only once the replacement is committed.
+        markDataReplaced(db)
         billImages.deleteAllExcept(emptySet())
     }
 
+    /** Goes up each time all data is replaced; anything holding ids from before then must drop them. */
+    val dataReplacements: StateFlow<Long> get() = replacements(db)
+
     companion object {
+        private val replacementCounts = WeakHashMap<AppDatabase, MutableStateFlow<Long>>()
+
+        /** The replacement count of [db], shared by every repository over it. */
+        fun replacements(db: AppDatabase): MutableStateFlow<Long> =
+            synchronized(replacementCounts) { replacementCounts.getOrPut(db) { MutableStateFlow(0L) } }
+
+        /** Call after the database transaction that replaces all data has committed. */
+        fun markDataReplaced(db: AppDatabase) = replacements(db).update { it + 1 }
+
         /** Deletes all rows in child-to-parent order so foreign keys never block. */
         suspend fun deleteAllRows(db: AppDatabase) {
             db.investmentValueDao().deleteAll()

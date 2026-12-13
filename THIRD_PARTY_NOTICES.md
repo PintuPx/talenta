@@ -48,6 +48,6 @@ Talenta uses the libraries below. Every library in `gradle/libs.versions.toml` m
 | `androidx.test:runner` | Apache-2.0 |
 | `org.robolectric:robolectric` | MIT |
 
-Gradle plugins (Android Gradle Plugin, Kotlin, KSP, Hilt, Room) are Apache-2.0.
+Gradle plugins (Android Gradle Plugin, Kotlin, KSP, Hilt, Room) are Apache-2.0. The shared build setup (`build-logic`) compiles against `com.android.tools.build:gradle-api` and `org.jetbrains.kotlin:kotlin-gradle-plugin` (Apache-2.0); both run on the build machine only and are not part of the app.
 
 Transitive dependencies are pulled in by the libraries above. ML Kit brings Google Play services components, which are covered by Google's terms. Run `gradlew :app:dependencies --configuration releaseRuntimeClasspath` to list them.

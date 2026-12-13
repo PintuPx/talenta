@@ -1,6 +1,6 @@
 # Talenta user guide
 
-Applies to version 0.3.1.
+Applies to version 0.4.0.
 
 Talenta works offline and keeps your records on your phone. It starts in Individual mode. Family sharing and syncing between phones are not part of this release. Money is entered in the currency chosen in Settings.
 
@@ -18,7 +18,7 @@ To update, install the new APK over the old one; your data is kept when the new 
 
 ## Home
 
-Home shows your total balance, this month's income and spending, spending by category, recent transactions and your budget status. Use **Income**, **Expense** or **Transfer** to add an entry. Transfers move money between accounts and are not income or spending. **Scan bill** and **Bills** open the bill screens. At the start of a month, a card asking "Close ... now?" may appear (see Month close).
+Home shows your total balance, this month's income and spending, spending by category, recent transactions and your budget status. An expense with item lines shows its groups and "N items". Use **Income**, **Expense** or **Transfer** to add an entry. Transfers move money between accounts and are not income or spending. **Scan bill** and **Bills** open the bill screens. At the start of a month, a card asking "Close ... now?" may appear (see Month close).
 
 <p>
 <img src="images/home.png" alt="Home screen with total balance, income and expense buttons, month summary and budget card" width="280">
@@ -26,26 +26,56 @@ Home shows your total balance, this month's income and spending, spending by cat
 
 ## Add or edit a transaction
 
-Choose a type, enter the amount, account and category, then save. **Save** sits right under the required fields (amount, category, account and date); the optional fields come after it. New entries start with your default account (see Accounts). Turn on **This is a refund** for money returned for a purchase. Payee suggestions appear as you type. You can add a note, pick a date and time, and set it to repeat (see Repeating transactions).
+Choose **Expense**, **Income** or **Transfer**. The fields you must fill come first: amount, category, account (for a transfer, **From account** and **To account**), date and time. New entries start with your default account (see Accounts). Then tap **Save expense**, **Save income** or **Save transfer**; on a saved entry the button says **Save changes**, with **Delete** next to it. The Save bar stays at the bottom of the screen once you reach it.
 
-**Sums in amount fields.** Type a sum such as `150+50*2` in an amount and the app works it out (here = 250). Use + − × ÷ and brackets. While an amount field has focus, a row of keys above the keyboard gives the signs your keyboard may not show. The result replaces the sum when you leave the field or save. Sums also work for account opening balances, budget limits and amounts on bill review. If the sum is unfinished or can't be worked out, a warning appears under the field and saving is blocked until you fix it.
+Tap **Optional information**, below Save, for payee or payer (suggestions appear as you type), **Repeat** (see Repeating transactions), **For (optional)**, the note and, for an expense, the refund switch.
+
+**Sums in amount fields.** Type a sum such as `150+50*2` in an amount and the app works it out (here = 250). While an amount field has focus, a row of keys above the keyboard gives + − × ÷, brackets and delete; the row goes away when you close the keyboard. The result shows inside the field, and replaces the sum when you leave the field, open the category panel or another picker, or save. Sums also work for account opening balances, budget limits and amounts on bill review. If the sum is unfinished or can't be worked out, a warning appears under the field and saving is blocked until you fix it.
 
 **Category panel.** Tap **Category** to open a panel of category icons.
 - The **Recent** tab lists the categories you used last; the **Default** tab uses the order set in Settings → Categories.
 - On the **Default** tab the main groups show first. Tap one to see its groups, with "All <main group>" first. **Back** goes up to the main groups, and **Back** again closes the panel.
 - Tap the keyboard button (**Type to search**) to type. The list finds a main group or group by part of its name. Tap the grid button (**Show category grid**) to go back to icons.
-- If nothing matches, tap **Create "…"** to open the category editor with your text filled in.
-- Bill review uses the same panel for each line's group. Open a saved transaction to edit, duplicate or delete it. After a delete, **Undo** is offered.
+- If nothing matches, tap **Create "…"** to open the category editor with your text filled in. This is not offered when you pick the group of an item line.
+- Item lines and bill review use the same panel.
 
-**For (optional)** lets you assign an entry to expense members or a tag (see Expense members and tags). **History** in the top bar of an edit screen lists the earlier versions of that entry.
+**Refunds.** Turn on **This is a refund** (the last optional field) for money returned for a purchase. The line under the switch says what it will do, and Save says **Save refund**. You can turn it off again. While it is off, the info button next to it explains refunds.
+
+**For (optional)** lets you assign an entry to expense members or a tag (see Expense members and tags). A tag shows how many active members it has, for example "Fam (3)".
+
+**Edit, duplicate and delete.** Tap a saved transaction to edit it. After a delete, **Undo** is offered; it also brings back who the entry was for. **History** in the top bar lists the earlier versions of the entry. The **Duplicate transaction** button starts a copy. If you have unsaved changes, it first asks **Discard changes?**. If you save the copy without changing anything, the app asks first, for example "Duplicate this expense on …?".
+
+**Leaving without saving.** If you changed a saved entry, or filled in all the required fields of a new one, going back asks **Discard changes?** (**Discard** or **Keep editing**). If a new entry is still missing something, the screen closes and shows **Entry discarded** with **Restore**, which brings back what you typed.
 
 <p>
 <img src="images/transaction-form.png" alt="New transaction form with payee suggestion chips under the payee field" width="280">
 </p>
 
+## Items on an expense
+
+Use items when one payment covers several things, for example one shop visit with rice, soap and vegetables.
+
+1. On an expense, tap **Add items** ("split into item lines").
+2. The amount becomes the **Total**. Each line has **Item**, **Amount** and **Group**. Tap **+ Add line** for more, or the remove button on a line to take it out. Removing the last line goes back to one amount and one category.
+3. Under the lines you can see their sum and whether they match the total.
+
+The expense stays one entry. Totals, budgets, reports and item prices count each line under its own group. The Transactions list shows the groups and "N items".
+
+**Quantity and rate.** Type `5*30` in a line's amount (5 at 30 each) and the line becomes 150 with quantity 5. You can also tap the item button on a line to open the item sheet: **Quantity**, **Rate**, **Unit** (pcs, pack, kg, g, L or ml) and **Amount (what you paid)**. Type a quantity and a rate to work out the amount, or a quantity and an amount to work out the rate. **Clear quantity** removes the quantity, rate and unit and keeps the amount. Tap **Done** to apply. If you type `5*30` in the amount of an expense that has no lines, it becomes one line.
+
+**Missed item.** If the lines add up to less than the total when you save, the app asks **Add a Missed item?** for the difference and names the group it will use. Choose **Add and Save**, **Add** (to check it first) or **Cancel**. If the lines add up to more than the total, you can **Use the lines' total** or **Cancel**.
+
+Item lines can't be used on a refund or a repeating entry. Once an expense has item lines, the refund switch and **Repeat** are unavailable ("Remove the item lines first.").
+
+## Expenses from a scanned bill
+
+An expense made from a scanned bill shows a **Bill** card: shop, receipt number, date, account, bill total and the bill's lines, with the lines of this expense marked "this expense". The type, amount, category, account, date, time and payee come from the bill, so you can't change them here. Tap **Edit bill** to change them. **For** and the note can still be changed here.
+
+You can't delete one of these expenses on its own. Remove its lines with **Edit bill**, or delete the whole bill from **Bills**.
+
 ## Transactions
 
-Search by note, payee or category. Filter by date, type, account or category, and sort by date or amount. Each day heading shows that day's spending and income. Tap a transaction to edit it.
+Search by note, payee, category or item name. Filter by date, type, account or category, and sort by date or amount. Each day heading shows that day's spending and income. With a category filter, the day headings, the totals and sorting by amount count only the matching item lines of an expense; the row still shows the whole expense. Tap a transaction to edit it.
 
 <p>
 <img src="images/transactions.png" alt="Transactions list grouped by day with search box and filter chips" width="280">
@@ -57,7 +87,7 @@ See each account's balance, add an account with **Add account**, or edit one wit
 
 **Default account.** Tap **Set as default** on an account to make it the one new income, expenses and scanned bills start with; you can still change it on each entry. The default is marked "Default" in the list. Shared and private spaces each have their own default. If you archive the default account, the app asks **Choose a new default account**; pick one or tap **Skip**.
 
-Investment accounts: money you add is recorded by transfer and is not spending. The account shows contributions, and **Update current value** lets you enter its current value, so the account shows a gain or loss.
+Investment accounts: money you add is recorded by transfer and is not spending. The account shows contributions, and **Update current value** lets you enter its current value, so the account shows a gain or loss. A bill can't be paid from an investment account.
 
 <p>
 <img src="images/accounts.png" alt="Accounts list with cash, savings and credit card balances" width="280">
@@ -65,18 +95,25 @@ Investment accounts: money you add is recorded by transfer and is not spending. 
 
 ## Bills
 
-Tap **Scan bill** on Home (new bills start with your default account), then choose **Take a photo**, **Choose a photo** or **Enter manually**. Text is read on the phone; the photo is not uploaded. On the review screen, check the shop, date, total and item lines. Correct descriptions and amounts, choose groups, and exclude or add lines. Tap **Approve & add** when ready. The bill becomes expenses by group.
+Tap **Bills** on Home, then **Add bill**, or tap **Scan bill** on Home (new bills start with your default account). Choose **Take a photo**, **Choose a photo** or **Enter manually**. Text is read on the phone; the photo is not uploaded. On the review screen, check the shop, date, total and item lines. Correct descriptions and amounts, choose groups, and exclude or add lines. Tap **Approve & add** when ready. The bill becomes one expense per group. Use **Save draft** to finish later.
 
+- **Receipt no. (optional)** records the number printed on the bill. It shows in the Bills list and on the bill card.
+- **Quantity:** as on an expense, you can type `5*30` in a line's amount, or tap the item button on the line to set quantity, rate and unit.
+- **Missed item:** if the included lines add up to less than the bill total, approving asks **Add a Missed item?** (**Add and Approve**, **Add** or **Cancel**). If they add up to more, you can **Use the lines' total**.
 - **Bill text** opens the recognised lines. Pick a line to fill the shop name, or the selected item's name or amount. These are suggestions for you to check.
 - If the photo seems to show a card number, PIN, OTP, CVV or card expiry, a warning suggests retaking it without that. It is a best-effort check and may miss things.
-- If you change the group of an item Talenta has learned, it asks **Only this time** or **Always**. After **Always**, **Change past entries too?** can update earlier entries for that item (**Change past entries too** / **Not now**). Changes to past entries offer **Undo**.
+- If you change the group of an item Talenta has learned, it asks **Only this time** or **Always**. After **Always**, **Change past entries too?** can update earlier entries for that item (**Change past entries too** / **Not now**). Changes to past entries offer **Undo**. A bill with an entry in a closed month is skipped as a whole.
+
+**Changing an approved bill.** Open it from **Bills**, or with **Edit bill** on one of its expenses. Make your changes and tap **Update expenses**. The bill's expenses are updated rather than added again, and who they are for and any note you typed are kept. If a group no longer has any lines, its expense is removed.
+
+**Keep for warranty.** Turn on **Keep for warranty** in a bill and set the **Keep until** date (5 years after the bill date unless you change it), then save the bill. A kept bill can't be deleted. To delete it, first turn the switch off and tap **Stop keeping**. The date passing does not unlock it; the label then says **Warranty ended**. **Clear all data** and **Restore from backup** still replace everything.
 
 <p>
 <img src="images/bill-review.png" alt="Bill review page with shop, date, total and line items with groups" width="280">
 <img src="images/bill-text.png" alt="Bill text sheet listing the recognised lines of the bill" width="280">
 </p>
 
-**Bills** on Home lists all your bills.
+The **Bills** list shows all your bills. Use the **Kept for warranty** filter to see only the kept ones.
 
 <p>
 <img src="images/bills.png" alt="List of bills with shop, date and total" width="280">
@@ -92,11 +129,11 @@ Open Budgets from Settings or from the button on Reports. Add a budget for **All
 
 ## Reports
 
-Switch between **Month** and **Year** and move between periods. The Summary shows income, expenses and saved or overspent amounts. If you have an investment account, it also shows **Invested this month** or **Invested this year**. Charts and category breakdowns open for details; **Item prices** comes from approved bill lines, including lines written in any script (for example Malayalam).
+Switch between **Month** and **Year** and move between periods. The Summary shows income, expenses and saved or overspent amounts. If you have an investment account, it also shows **Invested this month** or **Invested this year**. Charts and category breakdowns open for details; **Item prices** comes from approved bill lines and the item lines of expenses, including names written in any script (for example Malayalam). Search for an item and open it. Where lines have a quantity and unit, prices are compared per kg, L, pcs or pack (g counts towards kg, ml towards L). Tap a purchase to open its bill or expense.
 
 If you have added expense members or tags, a **Family shares** card lets you filter the report by **All transactions**, **Not assigned**, a member or a tag.
 
-The download button at the top exports transactions as CSV, for this period or **All transactions**. CSV files are not encrypted.
+The download button at the top exports transactions as CSV, for this period or **All transactions**. In the CSV file, an expense with item lines has one row per line. CSV files are not encrypted.
 
 <p>
 <img src="images/reports.png" alt="Reports summary with savings rate and six-month income and expense chart" width="280">
@@ -105,7 +142,7 @@ The download button at the top exports transactions as CSV, for this period or *
 
 ## Repeating transactions
 
-Settings, Planning, **Repeating transactions**. Add rent, salary, subscriptions or EMIs once. In **Repeat**, choose how often, including **Every 2 months** for bills such as electricity and water. Due ones are added when you open the app, and **Bills due** lists items that need you to record a payment. Amounts are fixed. Paused items are not added, and missed dates are skipped when resumed. Deleting a rule keeps transactions it already added.
+Settings, Planning, **Repeating transactions**. Add rent, salary, subscriptions or EMIs once. In **Repeat**, choose how often, including **Every 2 months** for bills such as electricity and water. Due ones are added when you open the app, and **Bills due** lists items that need you to record a payment. Amounts are fixed. Paused items are not added, and missed dates are skipped when resumed. Deleting a rule keeps transactions it already added. Entries that fall in a closed month wait until you reopen it.
 
 <p>
 <img src="images/repeating.png" alt="Repeating transactions list showing monthly rent" width="280">
@@ -117,11 +154,13 @@ Settings, **Expense members and tags**. Add members by name and create tags. **A
 
 ## Month close
 
-Settings, **Month close**, lets you close the previous month with **Close now** or **Remind me later**. Closing is optional and never automatic. Closing or reopening a month asks first and shows the month's entries, income, spending and net; afterwards a message offers **Undo**. The reminder card on Home uses the same question. A closed month shows a notice that it is closed, and can be reopened with **Reopen month**. There is a single user in this release, and that user can still edit or delete entries in a closed month: closing marks the month as finished, it does not lock it.
+Settings, **Month close**, lets you close the previous month with **Close now** or **Remind me later**. Closing is optional and never automatic. Closing or reopening a month asks first; closing shows the month's entries, income, spending and net. Afterwards a message offers **Undo**. The reminder card on Home uses the same question.
+
+A closed month is locked: its entries can't be added, changed or deleted (**Clear all data** and **Restore from backup** still replace everything.) Its entries open read-only with a notice. To make changes, use **Reopen month**. If you pick a date in a closed month for another entry, the app asks you to pick a date in an open month.
 
 ## History
 
-Settings, **History** shows saved changes to entries. It is titled "Household history" on screen and has **Filter by member**, **Filter by entry** and **Filter by date**. Each entry's own history is under **History** on its edit screen.
+Settings, **History** shows saved changes to entries. It is titled "Household history" on screen and has **Filter by member**, **Filter by entry** and **Filter by date**. Each entry's own history is under **History** on its edit screen, including its item lines.
 
 ## Private mode
 
@@ -132,6 +171,10 @@ Settings, **Private mode** switch.
 - **Ask for device lock** (on by default) asks for your fingerprint or phone PIN when you turn Private mode on, when you turn **Ask for device lock** off, and before **Export backup** (a backup includes private entries). If your phone has no screen lock, you can continue without confirmation.
 - On Android 9 and 10 the confirmation accepts any fingerprint or face unlock the phone offers, or your phone PIN, pattern or password.
 - This is a view filter plus a confirmation step. It does not encrypt your data.
+
+## What you typed is kept
+
+If you turn the phone, or Android closes the app in the background, what you typed is still there on the add or edit transaction screen, bill review, the account, category and budget editors, and the filters on Budgets, Reports and Transactions.
 
 ## Wallet icon and widget
 

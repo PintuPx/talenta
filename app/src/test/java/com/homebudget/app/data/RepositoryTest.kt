@@ -1,5 +1,9 @@
 package com.homebudget.app.data
 
+import kotlinx.coroutines.launch
+import com.homebudget.app.ui.edit.EditFormDraft
+import com.homebudget.app.ui.edit.DiscardedEntryStore
+import com.homebudget.app.clearDiscardedEntryOnReplacement
 import android.content.Context
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.room.Room
@@ -300,6 +304,81 @@ class RepositoryTest {
         assertTrue(transactions.observeAll().first().isEmpty())
         assertEquals(listOf("Cash"), accounts.observeAccounts().first().map { it.name })
         assertEquals(30, categories.observeCategories().first().size)
+    }
+
+    private suspend fun expectUndoRefused(removed: Transaction) {
+        try {
+            transactions.restore(removed)
+            fail("expected IntegrityException")
+        } catch (e: IntegrityException) {
+            assertEquals("The data was restored or cleared, so undo is no longer possible.", e.message)
+        }
+    }
+
+    private suspend fun addExpense(amount: Long) = transactions.save(
+        Transaction(type = TransactionType.EXPENSE, amount = amount, accountId = cashId(), categoryId = expenseCat(), occurredAt = nov10),
+    )
+
+    @Test
+    fun undoIsRefusedAfterClearAllData() = runTest {
+        val removed = transactions.delete(addExpense(5_000))!!
+        repos.maintenance(images).clearAllData()
+
+        expectUndoRefused(removed)
+        assertTrue(transactions.observeAll().first().isEmpty())
+
+        // A delete made after the clear can still be undone.
+        val again = transactions.delete(addExpense(700))!!
+        transactions.restore(again)
+        assertEquals(listOf(700L), transactions.observeAll().first().map { it.amount })
+    }
+
+    @Test
+    fun undoIsRefusedAfterABackupRestore() = runTest {
+        val storage = MemoryStorage()
+        val settings = SettingsRepository(PreferenceDataStoreFactory.create(scope = dsScope) { File(tmp.root, "undo.preferences_pb") })
+        val backup = repos.backup(storage, settings, images)
+        val id = addExpense(5_000)
+        val removed = transactions.delete(id)!!
+        backup.exportTo("without-it")
+        backup.restore((backup.inspect("without-it") as BackupDecodeResult.Valid).file)
+
+        expectUndoRefused(removed)
+        assertNull(transactions.get(id))
+    }
+
+    @Test
+    fun anUndoFromBeforeClearAllDataStaysRefusedAfterLaterUndos() = runTest {
+        val old = transactions.delete(addExpense(5_000))!!
+        repos.maintenance(images).clearAllData()
+        val later = transactions.delete(addExpense(700))!!
+        transactions.restore(later)
+        transactions.restore(later) // a second Undo of the same delete changes nothing
+
+        expectUndoRefused(old)
+        assertEquals(listOf(700L), transactions.observeAll().first().map { it.amount })
+    }
+
+    @Test
+    fun theDiscardedEntryIsDroppedWhenAllDataIsReplaced() = runTest {
+        val store = DiscardedEntryStore()
+        val maintenance = repos.maintenance(images)
+        val watcher = launch(Dispatchers.Unconfined) { clearDiscardedEntryOnReplacement(maintenance.dataReplacements, store) }
+        val storage = MemoryStorage()
+        val settings = SettingsRepository(PreferenceDataStoreFactory.create(scope = dsScope) { File(tmp.root, "drop.preferences_pb") })
+        val backup = repos.backup(storage, settings, images)
+
+        val kept = store.keep(EditFormDraft(amountText = "1"))
+        maintenance.clearAllData()
+        testScheduler.advanceUntilIdle()
+        assertNull(store.take(kept))
+
+        backup.exportTo("b")
+        val again = store.keep(EditFormDraft(amountText = "2"))
+        backup.restore((backup.inspect("b") as BackupDecodeResult.Valid).file)
+        testScheduler.advanceUntilIdle()
+        assertNull(store.take(again))
+        watcher.cancel()
     }
 
     private class MemoryStorage : BackupStorage {

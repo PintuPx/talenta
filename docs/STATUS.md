@@ -1,8 +1,6 @@
-# Project status (2026-12-06)
+# Project status (2026-12-13)
 
-Current: **0.3.1, GitHub pre-release** (tag `v0.3.1`, 2026-12-06). Not on Google Play.
-
-In progress: **0.4.0 batches A and B are built on `release/0.4.0`, uncommitted (weekday)**. Batch A (Expense screen): Add items, quantity on lines, Missed item check, Duplicate confirmation, Expense screen layout, refund row, operator row, tag chips, Discard/Restore, screen state for the add/edit and editor screens, closed-month lock for every role. Batch B (Bills): bill card with Edit bill, receipt number, Keep for warranty, bill review fixes (line ids, re-approve in place, investment accounts, Undo, change past entries, For shares) and bill review screen state. Remaining: batch C (Process: personal-data check fix, modules step 1). Only targeted unit tests have been run. The full done rule and MigrationTest 5→6 on an emulator have not been run yet.
+Current: **0.4.0, GitHub pre-release** (tag `v0.4.0`, 2026-12-13). Not on Google Play.
 
 ## Next
 Plan: [FEATURES.md → Release plan](FEATURES.md#release-plan). Work order: P0 items first, then features; other bugs go in patches or with the feature that changes their code (owner, 2026-12-06).
@@ -20,6 +18,22 @@ Plan: [FEATURES.md → Release plan](FEATURES.md#release-plan). Work order: P0 i
 - **0.8.0 money planning:** prepaid card account with reloads you confirm (P2), expense and income forecast (P2), mode badge and version label (P2), move entries to another category and delete or merge categories (P2), shop page (P3), what's new after an update (P3, from 0.6.0), encrypted backup (P1, from 0.13.0), choose and order Home cards with an upcoming bills card (P3, owner 2026-12-02); process: automated accessibility checks in tests (P2) and static analysis (P3), owner 2026-12-03. No schema change; backup v12.
 - **0.9.0 family sharing over Wi-Fi** (owner decision 2026-11-26): network guard with the Connections screen, family setup, roles, Admin approval, local Wi-Fi sync, "No income recorded" instead of a loss (7 items, owner 2026-12-02 and 2026-12-06; swipe to approve or reject and an approval limit added 2026-12-02). Local Wi-Fi sync is not built yet. **0.10.0** household requests and opt-in encrypted Drive sync, buying list, purchase suggestions, delete bill photo after approval (P2), app lock (P2, off by default; both owner 2026-12-02); one schema bump (v10) for the request and proposal tables (stock items moved to 0.6.0, owner 2026-12-02), no backup format change (emoji icons moved to 0.14.0, owner 2026-12-02).
 - **0.11.0** money tools (fuel mileage, money lent and borrowed, account types including your own, credit card statement and due day, calculations: keep the typed sum, calculator with Insert result, open the phone's calculator, fixed deposit and loan types, balance correction with a reason, tax on bills with a totals check before saving and tax paid in Reports, reminders before bills are due (owner 2026-12-02); one schema bump (v11, backup v14)), **0.12.0** payments and item names (share a payment with payee-to-shop mapping and duplicate check, pay a bill in parts, payment method, item names and varieties), **0.13.0** organise and tidy (archive old years, place, price checks, feature suggestions, number and date format, category list export (P4); owner 2026-12-02); one schema bump (v13, backup v16). **0.14.0** people on entries (owner, 2026-11-30: last release): faster "For" (All selected and recent people chips), people and tags on transfers, split by amount or percent, @name in the note, default "For" per category, who paid and settling up, people on bill and expense lines, category icon with an emoji or your own picture (moved from 0.10.0 and 0.15.0, owner 2026-12-02); one schema bump (v14, backup v17). **0.15.0** performance (owner, 2026-12-02): performance test data, benchmarks and a baseline profile, totals and lists read only what they show, smoother lists; no schema change. **0.16.0** fast search with a full-text index, and bills with several pages, a clearer-photo prompt and photos on any entry (owner, 2026-12-02; Keep for warranty moved to 0.4.0 and 0.6.0, owner 2026-12-07); one schema bump (v15, backup v18). **0.17.0** budgets and goals (owner, 2026-12-02): budget periods, warning levels, carry forward and month comparison, savings goals; one schema bump (v16, backup v19).
+
+## 0.4.0 (2026-12-13, GitHub pre-release)
+Version in `gradle.properties`: 0.4.0, version code 8. Schema v6 and backup format v9; older backups restore. Changes: [CHANGELOG](../CHANGELOG.md).
+
+| Check | Result |
+|---|---|
+| Unit tests, lint, debug build (final code) | 1221 run, 0 failed, 0 skipped; lint 0 errors, 7 warnings, 1 hint |
+| Device tests (API 36 emulator) | 10 run, 0 failed. One earlier run had one smoke-test failure (a tap did not register) and passed on rerun |
+| Dependency locks and checksums | Refreshed from an empty cache with no change; Linux and macOS `aapt2` 9.5.3 checksums added |
+| Signed release APK and AAB | Built; same signing certificate as 0.3.1; no `INTERNET` permission; APK 46.42 MB (+0.3%) |
+| Upgrade 0.3.1 → 0.4.0 (published 0.3.1 APK, then the 0.4.0 release APK) | Income, expense, repeating rule, totals, balances and History kept |
+| Release APK smoke test | Add items, Missed item, group filter, item search, Item prices, Scan bill and bill card, Keep for warranty, backup and restore, rotation; no crash |
+| Screen check | Done by the owner |
+| Release reviews | Bug hunt, security (changes; roles and integrity) and performance run 2026-12-13; sync review skipped (no change since v0.3.1). Fixes made after them were not reviewed again, and the final readiness check was skipped (owner) |
+| Open code-scanning and Dependabot alerts | **Not checked** for this release |
+| Not checked | Camera capture, real phone for the final build, Android 8-10, cold-start time, TalkBack |
 
 ## 0.3.1 (2026-12-06, GitHub pre-release)
 Version in `gradle.properties`: 0.3.1, version code 7. Schema v5 and backup format v8 unchanged. Only fixes already built ship (owner, 2026-12-05); the rest moved to 0.4.1, 0.4.2 and 0.4.4.
@@ -115,7 +129,7 @@ Feature list: [FEATURES.md](FEATURES.md). Release notes: [CHANGELOG](../CHANGELO
 - **Budgets:** monthly overall and category/group limits; warning at 80%, over at 100% (icon and text); amount per day left; copy from an earlier month; spending without a budget.
 - **Reports:** month or year; income, expenses, savings, savings rate, change from previous period; income-vs-expense chart; category drill-down.
 - **Item price history:** line chart per item from approved bill lines.
-- **CSV export:** formula injection guarded; UTF-8 BOM.
+- **CSV export:** text cells that start with = + - @ are shown as text, not formulas; UTF-8 BOM.
 - **Repeating transactions:** daily to yearly; added when the app opens; pause/resume; edit or delete.
 - Charts use Compose Canvas (no chart library), with TalkBack descriptions and numbers as text.
 - `GuardrailTest` fails the build on: network or dangerous permissions, tracking/ads SDKs, Logcat logging, Android imports in `domain/`, floating point in money code, a schema version without exported file/migration/migration test, a new table missing from backup or clear-all, secrets files not git-ignored, a dependency without a license entry.

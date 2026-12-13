@@ -23,7 +23,9 @@ import com.homebudget.app.domain.finance.FinanceRules
 import com.homebudget.app.domain.finance.PeriodSummary
 import com.homebudget.app.domain.model.Account
 import com.homebudget.app.domain.model.Category
+import com.homebudget.app.domain.model.Transaction
 import com.homebudget.app.domain.model.TransactionType
+import com.homebudget.app.domain.model.mainGroupId
 import com.homebudget.app.ui.common.TransactionRowModel
 import com.homebudget.app.ui.navigation.TransactionsRoute
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -40,6 +42,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.YearMonth
 import javax.inject.Inject
@@ -120,16 +123,26 @@ class TransactionListViewModel @Inject constructor(
 
     private fun inPrivateSpace() = spaceProvider.current.value == Space.PRIVATE
 
+    /** The space the filters and search text belong to. */
+    private var openedInPrivateSpace = inPrivateSpace()
+
     private val filters = MutableStateFlow(
         // Opening an account's history shows all of its transactions, not just this month.
         ListFilters(accountId = initialAccount, month = if (initialAccount != null) null else YearMonth.now())
             // After rotation or process death the chosen filters come back; ones from the other space are dropped.
-            .restoreFrom(savedStateHandle.readDraft(FILTERS_KEY, ListFiltersDraft.serializer())?.takeIf { it.privateSpace == inPrivateSpace() })
+            .restoreFrom(savedStateHandle.readDraft(FILTERS_KEY, ListFiltersDraft.serializer())?.takeIf { it.privateSpace == openedInPrivateSpace })
     )
 
     private fun updateFilters(transform: (ListFilters) -> ListFilters) {
+        if (dropChoicesFromOtherSpace()) return
         filters.update(transform)
-        savedStateHandle.writeDraft(FILTERS_KEY, ListFiltersDraft.serializer(), filters.value.toDraft(inPrivateSpace()))
+        savedStateHandle.writeDraft(FILTERS_KEY, ListFiltersDraft.serializer(), filters.value.toDraft(openedInPrivateSpace))
+    }
+
+    init {
+        // Saved search text from the other space is dropped, before the search box reads it.
+        val querySpace = savedStateHandle.get<Boolean>(QUERY_SPACE_KEY) ?: false
+        if (querySpace != openedInPrivateSpace && savedStateHandle.contains(QUERY_KEY)) savedStateHandle[QUERY_KEY] = ""
     }
 
     /**
@@ -169,11 +182,16 @@ class TransactionListViewModel @Inject constructor(
     ) { accounts, categories, (f, txns) ->
         val accountMap = accounts.associateBy { it.id }
         val categoryMap = categories.associateBy { it.id }
-        val rows = txns.map { TransactionRowModel.from(it, accountMap, categoryMap) }
+        // Under a group filter, totals and amount sorting count only an expense's lines in that group.
+        // The rows themselves still show the whole transaction.
+        val group = f.categoryId
+        val counted = if (group == null) txns else txns.map { FinanceRules.withinGroups(it, setOf(group), categoryMap::mainGroupId) }
+        val shown = if (group == null) txns else sortByCounted(txns, counted, f.sort)
+        val rows = shown.map { TransactionRowModel.from(it, accountMap, categoryMap) }
         val grouped = f.sort == TransactionSort.NEWEST || f.sort == TransactionSort.OLDEST
         val items = if (grouped) {
             // Rows grouped by day once, so each header sums only its own day's rows (not every row per header).
-            val byDay = txns.groupBy { it.occurredAt.toLocalDate() }
+            val byDay = counted.groupBy { it.occurredAt.toLocalDate() }
             buildList<ListItem> {
                 var last: LocalDate? = null
                 rows.forEach { r ->
@@ -191,7 +209,7 @@ class TransactionListViewModel @Inject constructor(
             filters = f,
             items = items,
             count = txns.size,
-            summary = FinanceRules.summarize(txns, DateRange.ALL),
+            summary = FinanceRules.summarize(counted, DateRange.ALL),
             accounts = accounts,
             categories = categories,
         )
@@ -199,9 +217,45 @@ class TransactionListViewModel @Inject constructor(
         .catch { emit(TransactionListUiState(loading = false, error = "Could not load transactions")) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), TransactionListUiState(filters = filters.value))
 
+    init {
+        viewModelScope.launch { spaceProvider.current.collect { dropChoicesFromOtherSpace() } }
+    }
+
+    /** Clears filters and search text chosen in the other space, with their saved copies; true when it did. */
+    private fun dropChoicesFromOtherSpace(): Boolean {
+        if (openedInPrivateSpace == inPrivateSpace()) return false
+        openedInPrivateSpace = inPrivateSpace()
+        searchText = ""
+        // Set, not removed: removing would disconnect the [query] flow.
+        savedStateHandle[QUERY_KEY] = ""
+        savedStateHandle.remove<Boolean>(QUERY_SPACE_KEY)
+        filters.value = ListFilters()
+        // A screen opened for one account keeps the cleared choices, so that account is not applied again.
+        savedStateHandle.writeDraft(
+            FILTERS_KEY,
+            ListFiltersDraft.serializer(),
+            filters.value.toDraft(openedInPrivateSpace).takeIf { initialAccount != null },
+        )
+        return true
+    }
+
+    /** The database sorts by the full amount; this re-sorts the amount sorts by the counted one (ties: newest id). */
+    private fun sortByCounted(txns: List<Transaction>, counted: List<Transaction>, sort: TransactionSort): List<Transaction> {
+        if (sort != TransactionSort.LARGEST && sort != TransactionSort.SMALLEST) return txns
+        val amounts = counted.associate { it.id to it.amount }
+        val order = if (sort == TransactionSort.LARGEST) {
+            compareByDescending<Transaction> { amounts.getValue(it.id) }
+        } else {
+            compareBy<Transaction> { amounts.getValue(it.id) }
+        }
+        return txns.sortedWith(order.thenByDescending { it.id })
+    }
+
     fun setQuery(q: String) {
+        if (dropChoicesFromOtherSpace()) return
         searchText = q
         savedStateHandle[QUERY_KEY] = q
+        savedStateHandle[QUERY_SPACE_KEY] = openedInPrivateSpace
     }
     fun setType(t: TransactionType?) = updateFilters {
         // Clearing type-incompatible category filter avoids an impossible empty combination.
@@ -222,6 +276,7 @@ class TransactionListViewModel @Inject constructor(
     private companion object {
         const val FILTERS_KEY = "transactions_filters"
         const val QUERY_KEY = "transactions_query"
+        const val QUERY_SPACE_KEY = "transactions_query_private"
         const val SEARCH_DEBOUNCE_MS = 250L
     }
 }

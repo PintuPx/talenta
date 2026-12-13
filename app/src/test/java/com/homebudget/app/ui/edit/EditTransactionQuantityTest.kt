@@ -11,6 +11,7 @@ import com.homebudget.app.data.db.AppDatabase
 import com.homebudget.app.data.repository.RecurringRepository
 import com.homebudget.app.data.settings.SettingsRepository
 import com.homebudget.app.data.settings.SharedSpaceProvider
+import com.homebudget.app.domain.finance.LineQuantity
 import com.homebudget.app.domain.model.Account
 import com.homebudget.app.domain.model.AccountType
 import com.homebudget.app.domain.model.Category
@@ -18,8 +19,10 @@ import com.homebudget.app.domain.model.CategoryKind
 import com.homebudget.app.domain.model.ExpenseLine
 import com.homebudget.app.domain.model.Transaction
 import com.homebudget.app.domain.model.TransactionType
+import com.homebudget.app.domain.money.ExpressionResult
 import com.homebudget.app.domain.recurring.RepeatOption
 import com.homebudget.app.ui.common.ItemSheetResult
+import com.homebudget.app.ui.common.ItemSheetState
 import com.homebudget.app.ui.common.UserMessages
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -406,5 +409,47 @@ class EditTransactionQuantityTest {
         assertEquals(2_500L, line.quantityMilli)
         assertEquals("KG", line.unit)
         assertNull(line.typedText)
+    }
+
+    // A quantity with more decimals than the currency
+
+    @Test
+    fun aThreeDecimalQuantityLineReopensAndSavesUnchanged() {
+        val (vm, _) = oneLine("50", "0.125*400")
+        saveAndWait(vm)
+        val saved = stored().single()
+
+        val again = open(handle(id = saved.id))
+        val line = again.state.value.lines.single()
+        assertEquals("0.125×400", line.amountText)
+        assertEquals(5_000L, again.state.value.lineAmount(line))
+        assertTrue(again.state.value.lineProblems().isEmpty())
+        val sheet = ItemSheetState.forLine(line.amountText, line.quantityMilli, line.unit, again.state.value.fractionDigits)
+        assertNull(sheet.amountError)
+        assertEquals("400", sheet.rateText)
+        assertTrue(sheet.canApply)
+
+        saveAndWait(again)
+        val after = stored().single().lines.single()
+        assertEquals(5_000L, after.amount)
+        assertEquals(125L, after.quantityMilli)
+    }
+
+    @Test
+    fun aThreeDecimalQuantityIsReadButMoneyKeepsTheCurrencysDecimals() {
+        assertEquals(5_000L, (LineQuantity.evaluate("0.125*400", 2) as ExpressionResult.Valid).minor)
+        assertEquals(ExpressionResult.TooManyDecimals, LineQuantity.evaluate("12.345", 2))
+        assertEquals(ExpressionResult.TooManyDecimals, LineQuantity.evaluate("2*4.005", 2))
+        assertEquals(ExpressionResult.TooManyDecimals, LineQuantity.evaluate("0.125*400+1", 2))
+        val sheet = ItemSheetState(fractionDigits = 2).withAmount("0.125*400")
+        assertTrue(sheet.canApply)
+        assertEquals("50", sheet.commitAmount().amountText)
+    }
+
+    @Test
+    fun aThreeDecimalQuantityBeingTypedIsUnfinishedAndAHugeProductIsTooLarge() {
+        assertEquals(ExpressionResult.Unfinished, LineQuantity.evaluate("1.255*", 2))
+        assertEquals(ExpressionResult.Unfinished, LineQuantity.evaluate("1.255 ×", 2))
+        assertEquals(ExpressionResult.TooLarge, LineQuantity.evaluate("1.255*900000000000", 2))
     }
 }

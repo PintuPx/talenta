@@ -1,6 +1,6 @@
 package com.homebudget.app.ui.reports
 
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.test.assertCountEquals
@@ -47,7 +47,7 @@ class PriceHistoryViewComposeTest {
     private fun show(item: ItemPriceHistory, selected: Int? = null, opened: MutableList<PurchaseSource?> = mutableListOf()) {
         compose.setContent {
             AppTheme {
-                Column { PriceHistoryView(item, selected, onSelect = {}, onOpenPurchase = { opened += it }) }
+                LazyColumn { priceHistoryItems(item, selected, onSelect = {}, onOpenPurchase = { opened += it }) }
             }
         }
     }
@@ -91,6 +91,18 @@ class PriceHistoryViewComposeTest {
         val newest = compose.onNodeWithTag("purchase1").fetchSemanticsNode().positionInRoot.y
         val oldest = compose.onNodeWithTag("purchase0").fetchSemanticsNode().positionInRoot.y
         assertTrue(newest < oldest)
+    }
+
+    @Test
+    fun aLongPurchaseHistoryComposesOnlyTheRowsOnScreen() {
+        val lines = (0 until 300).map {
+            PurchasedLine("Sugar", 9_000, nov10.minusDays(it.toLong()), "Corner Shop", 2_000, "KG", PurchaseSource.Expense(41))
+        }
+        show(PriceHistory.build(lines).single())
+
+        // Index 299 is the newest and on screen; index 0 is the oldest, far below it.
+        compose.onNodeWithTag("purchase299").assertExists()
+        compose.onNodeWithTag("purchase0").assertDoesNotExist()
     }
 
     @Test

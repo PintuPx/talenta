@@ -169,6 +169,19 @@ object FinanceRules {
         }
 
     /**
+     * [t] as counted under a group filter: an expense with item lines keeps only the lines in
+     * [groupIds] (a main group includes its groups, matched through [rollUp]) and its amount becomes
+     * their sum; a line matching more than one of them is counted once. A transaction without lines
+     * is returned unchanged, so pass only transactions the filter already matched. For totals and
+     * sorting; the result is never saved.
+     */
+    fun withinGroups(t: Transaction, groupIds: Set<Long>, rollUp: (Long?) -> Long?): Transaction {
+        if (t.lines.isEmpty()) return t
+        val lines = t.lines.filter { it.categoryId in groupIds || rollUp(it.categoryId) in groupIds }
+        return t.copy(amount = linesTotal(lines.map { it.amount }), lines = lines)
+    }
+
+    /**
      * [t] counted at [amount] instead of its full amount, e.g. one person's "For" share in Reports.
      * Item lines are scaled in proportion so they still add up exactly to [amount]: each line gets
      * the whole-paisa floor of its share, and the paise left over go one each to the lines with the

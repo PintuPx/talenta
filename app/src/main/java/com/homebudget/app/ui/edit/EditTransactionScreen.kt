@@ -84,6 +84,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -94,6 +95,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.homebudget.app.FeatureFlags
 import com.homebudget.app.domain.model.AccountType
 import com.homebudget.app.data.repository.TransactionRepository
+import com.homebudget.app.domain.finance.FinanceRules
+import com.homebudget.app.domain.finance.LineQuantity
 import com.homebudget.app.domain.finance.MissedItemResult
 import com.homebudget.app.domain.model.CategoryKind
 import com.homebudget.app.domain.model.TransactionType
@@ -158,7 +161,10 @@ fun EditTransactionScreen(
         createdCategoryId?.let { vm.setCategory(it); onCreatedCategoryHandled() }
     }
 
-    BackGuard(onBack = vm::onBack, onLeave = onDone) { requestBack ->
+    BackGuardWithDuplicate(
+        onBack = vm::onBack, onLeave = onDone, onDuplicate = { onDuplicate(vm.state.value.editingId) },
+        canDuplicate = { !vm.state.value.loading },
+    ) { requestBack, requestDuplicate ->
         Scaffold(
             topBar = {
                 TopAppBar(
@@ -179,7 +185,7 @@ fun EditTransactionScreen(
                             TextButton(onClick = {
                                 scope.launch { vm.historyUid()?.let(onOpenHistory) }
                             }) { Text("History") }
-                            IconButton(onClick = { onDuplicate(state.editingId) }) {
+                            IconButton(onClick = requestDuplicate) {
                                 Icon(Icons.Filled.ContentCopy, contentDescription = "Duplicate transaction")
                             }
                         }
@@ -257,26 +263,55 @@ fun BackGuard(
     onBack: () -> BackDecision,
     onLeave: () -> Unit,
     content: @Composable (requestBack: () -> Unit) -> Unit,
+) = BackGuardWithDuplicate(onBack, onLeave, onDuplicate = onLeave) { requestBack, _ -> content(requestBack) }
+
+/**
+ * [BackGuard] plus Duplicate: [requestDuplicate] asks the same question as Back ("Discard changes?" when
+ * something changed) and calls [onDuplicate] only after Discard, or at once when nothing would be lost.
+ */
+@Composable
+fun BackGuardWithDuplicate(
+    onBack: () -> BackDecision,
+    onLeave: () -> Unit,
+    onDuplicate: () -> Unit,
+    /** False while the form is still loading: Discard from a Duplicate question then does nothing and the dialog stays. */
+    canDuplicate: () -> Boolean = { true },
+    content: @Composable (requestBack: () -> Unit, requestDuplicate: () -> Unit) -> Unit,
 ) {
-    var asking by rememberSaveable { mutableStateOf(false) }
+    // 0 = not asking, 1 = asking before Back, 2 = asking before Duplicate; kept across rotation and process death.
+    var asking by rememberSaveable { mutableStateOf(0) }
     val requestBack = {
         when (onBack()) {
-            BackDecision.ASK_DISCARD -> asking = true
+            BackDecision.ASK_DISCARD -> asking = 1
             BackDecision.LEAVE, BackDecision.LEAVE_AND_KEEP -> onLeave()
         }
     }
+    val requestDuplicate = {
+        when (onBack()) {
+            BackDecision.ASK_DISCARD -> asking = 2
+            BackDecision.LEAVE, BackDecision.LEAVE_AND_KEEP -> onDuplicate()
+        }
+    }
     BackHandler { requestBack() }
-    content(requestBack)
-    if (asking) {
+    content(requestBack, requestDuplicate)
+    if (asking != 0) {
         AlertDialog(
-            onDismissRequest = { asking = false },
+            onDismissRequest = { asking = 0 },
             title = { Text("Discard changes?") },
             text = { Text("What you changed on this screen will be lost.") },
             confirmButton = {
-                TextButton(onClick = { asking = false; onLeave() }, modifier = Modifier.testTag("discard")) { Text("Discard") }
+                TextButton(
+                    onClick = {
+                        val then = asking
+                        if (then == 2 && !canDuplicate()) return@TextButton
+                        asking = 0
+                        if (then == 2) onDuplicate() else onLeave()
+                    },
+                    modifier = Modifier.testTag("discard"),
+                ) { Text("Discard") }
             },
             dismissButton = {
-                TextButton(onClick = { asking = false }, modifier = Modifier.testTag("keepEditing")) { Text("Keep editing") }
+                TextButton(onClick = { asking = 0 }, modifier = Modifier.testTag("keepEditing")) { Text("Keep editing") }
             },
         )
     }
@@ -330,6 +365,7 @@ data class EditFormActions(
 private enum class FormDialog { ACCOUNT, TO_ACCOUNT, CATEGORY, DATE, TIME, REPEAT, LINE_CATEGORY }
 
 internal const val READ_ONLY_MONTH_CLOSED = "Read-only: month closed"
+internal const val REMOVE_ITEM_LINES_FIRST = "Remove the item lines first."
 private val FormPadding = 16.dp
 
 /** Label of the Save button; the first matching rule wins. */
@@ -398,8 +434,12 @@ fun EditTransactionForm(state: EditFormState, actions: EditFormActions, modifier
                     Modifier.fillMaxWidth().padding(FormPadding),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    if (locked) {
-                        LockedMonthNotice(monthLabel = state.date.month.name.lowercase().replaceFirstChar { it.uppercase() })
+                    if (locked || state.dateMonthClosed) {
+                        LockedMonthNotice(
+                            monthLabel = state.date.month.name.lowercase().replaceFirstChar { it.uppercase() },
+                            // Only the picked date is closed: the entry itself can still be changed.
+                            advice = if (locked) null else "Pick a date in an open month.",
+                        )
                     }
                     if (state.billLoading) BillCardPlaceholder()
                     state.billCard?.let { BillCard(state, it, actions.onOpenBill) }
@@ -755,6 +795,10 @@ private fun ItemLines(
 ) {
     val formatter = LocalMoneyFormatter.current
     val count = state.lines.size
+    val groups = remember(state.allCategories) { LineCategoryLookup(state.allCategories) }
+    // Each line is worked out once, for its field and for the footer.
+    val results = state.lines.map { LineQuantity.evaluate(it.amountText, state.fractionDigits) }
+    val linesSum = FinanceRules.linesTotal(results.map { (it as? ExpressionResult.Valid)?.minor ?: 0L })
     var sheetUid by rememberSaveable { mutableStateOf<String?>(null) }
     state.lines.withIndex().firstOrNull { it.value.uid == sheetUid }?.let { (index, line) ->
         ItemSheet(
@@ -814,9 +858,7 @@ private fun ItemLines(
                             }
                         }
                     }
-                    val result = com.homebudget.app.domain.money.AmountExpression.evaluate(
-                        line.amountText, allowNegative = false, maxFractionDigits = state.fractionDigits,
-                    )
+                    val result = results[index]
                     val suffix = quantitySuffix(line.quantityMilli, line.unit)
                     Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         AmountField(
@@ -843,10 +885,10 @@ private fun ItemLines(
                             )
                         }
                     }
-                    val cat = state.allCategories.firstOrNull { it.id == line.categoryId }
+                    val cat = groups.category(line.categoryId)
                     SelectField(
                         label = "Group",
-                        value = state.lineCategoryLabel(line),
+                        value = groups.label(line.categoryId),
                         onClick = { actions.onCategoryQuery(""); openLineGroup(line.uid) },
                         leading = cat?.let { { CategoryBadge(CategoryIcons.of(it.iconKey), Color(it.colorArgb), null, size = 28) } },
                         modifier = Modifier.semantics { contentDescription = "Line $n group" }.testTag("line${n}Group"),
@@ -867,17 +909,16 @@ private fun ItemLines(
         }
         val total = (state.amountResult as? ExpressionResult.Valid)?.minor
         Column(Modifier.testTag("linesFooter")) {
-            Text("Lines ${formatter.format(state.linesSum)}", style = MaterialTheme.typography.bodyMedium)
+            Text("Lines ${formatter.format(linesSum)}", style = MaterialTheme.typography.bodyMedium)
             if (total != null) {
-                val sum = state.linesSum
                 Text(
                     when {
-                        sum < total -> "${formatter.format(total - sum)} less than the total"
-                        sum > total -> "${formatter.format(sum - total)} more than the total"
+                        linesSum < total -> "${formatter.format(total - linesSum)} less than the total"
+                        linesSum > total -> "${formatter.format(linesSum - total)} more than the total"
                         else -> "✓ Lines match the total"
                     },
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (sum == total) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
+                    color = if (linesSum == total) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
                 )
             }
         }
@@ -1021,8 +1062,16 @@ private fun OptionalSection(
             onClick = { open(FormDialog.REPEAT) },
             leading = { Icon(Icons.Filled.Repeat, contentDescription = null) },
             modifier = Modifier.testTag("repeat"),
-            readOnlyReason = readOnlyReason,
+            readOnlyReason = readOnlyReason ?: if (state.repeatBlockedByLines) REMOVE_ITEM_LINES_FIRST else null,
         )
+        if (state.repeatBlockedByLines) {
+            Text(
+                REMOVE_ITEM_LINES_FIRST,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.testTag("repeatBlockedNote").clearAndSetSemantics { },
+            )
+        }
         if (state.repeat != null) {
             Text(
                 "Each time it is due, the transaction is added automatically when you open the app. " +
@@ -1162,6 +1211,8 @@ private fun RefundRow(
 ) {
     val formatter = LocalMoneyFormatter.current
     var titleWidthPx by remember { mutableIntStateOf(0) }
+    // Item lines first: Refund on would hide them (a refund that is already on can still be switched off).
+    val itemLinesBlock = state.refundBlockedByLines
     Column {
         Box(Modifier.fillMaxWidth()) {
             Row(
@@ -1170,7 +1221,7 @@ private fun RefundRow(
                     .heightIn(min = 48.dp)
                     .toggleable(
                         value = state.isRefund,
-                        enabled = !locked,
+                        enabled = !locked && !itemLinesBlock,
                         role = Role.Switch,
                         onValueChange = actions.onRefund,
                     )
@@ -1192,8 +1243,16 @@ private fun RefundRow(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
+                    if (itemLinesBlock) {
+                        Text(
+                            REMOVE_ITEM_LINES_FIRST,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.testTag("refundBlockedNote"),
+                        )
+                    }
                 }
-                Switch(checked = state.isRefund, onCheckedChange = null)
+                Switch(checked = state.isRefund, onCheckedChange = null, enabled = !locked && !itemLinesBlock)
             }
             if (!state.isRefund) {
                 // A button of its own (not part of the toggle), so tapping it never switches the refund on.

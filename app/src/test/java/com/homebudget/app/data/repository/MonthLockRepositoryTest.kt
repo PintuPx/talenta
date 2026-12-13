@@ -22,6 +22,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
@@ -159,34 +160,34 @@ class MonthLockRepositoryTest {
         assertEquals(listOf(november), locks.observeLocks().first().map { it.month })
     }
 
+    // Owner rule 2026-12-01, enforced from 0.4.0: a closed month is locked for everyone, the Admin included.
     @Test
-    fun adminCanStillAddEditAndDeleteInAClosedMonth() = runTest {
+    fun adminCannotAddEditOrDeleteInAClosedMonthUntilItIsReopened() = runTest {
         val account = fakeAccount()
         val txns = repos.transactions()
         val id = txns.save(expenseIn(november, account))
         locks.close(november)
+        val versionsBefore = db.entityVersionDao().getAll().size
 
-        // Add
-        val addedId = txns.save(expenseIn(november, account, amount = 500))
-        assertTrue(addedId > 0)
-        // Edit
-        val edited = txns.get(id)!!
-        txns.save(edited.copy(amount = 2_000))
+        expectIntegrity("closed") { txns.save(expenseIn(november, account, amount = 500)) }
+        expectIntegrity("closed") { txns.save(txns.get(id)!!.copy(amount = 2_000)) }
+        expectIntegrity("closed") { txns.delete(id) }
+        assertEquals(1_234L, db.transactionDao().getAll().single().amount)
+        assertEquals(versionsBefore, db.entityVersionDao().getAll().size)
+
+        locks.reopen(november)
+        txns.save(txns.get(id)!!.copy(amount = 2_000))
         assertEquals(2_000L, txns.get(id)!!.amount)
-        // Delete
-        assertNotNull(txns.delete(addedId))
-        assertEquals(null, txns.get(addedId))
-        assertTrue(locks.isClosed(november))
     }
 
     @Test
-    fun adminInPersonalModeIsNotBlockedEvenWithANonAdminRole() = runTest {
-        // The writer treats every mode other than SHARED as Admin (VersionedWriter.writeInTransaction).
+    fun theSingleUserInPersonalModeIsBlockedToo() = runTest {
+        // The writer treats every mode other than SHARED as Admin; the lock still applies.
         val account = fakeAccount()
         locks.close(november)
         val (_, _, txns) = roleBasedRepositories(FamilyRole.REVIEWER, AppMode.PERSONAL)
-        val id = txns.save(expenseIn(november, account))
-        assertTrue(id > 0)
+        expectIntegrity("closed") { txns.save(expenseIn(november, account)) }
+        assertTrue(db.transactionDao().getAll().isEmpty())
     }
 
     @Test
@@ -233,7 +234,7 @@ class MonthLockRepositoryTest {
     }
 
     @Test
-    fun bulkChangesSkipClosedMonthsForNonAdminAndNotForAdmin() = runTest {
+    fun bulkChangesSkipClosedMonthsForEveryoneTheAdminIncluded() = runTest {
         locks.close(november)
         val closed = november.toStoredMonth()
         val openMonth = october.toStoredMonth()
@@ -252,9 +253,9 @@ class MonthLockRepositoryTest {
             listOf(bulkChange(writer, "admin-bulk-closed", closed)),
             bulkId = "admin-batch",
         )
-        assertEquals(0, adminResult.skippedClosedMonths)
-        assertEquals(1, adminResult.applied)
-        assertNotNull(db.entityVersionDao().latestApprovedForSpace("transaction", "admin-bulk-closed", false))
+        assertEquals(1, adminResult.skippedClosedMonths)
+        assertEquals(0, adminResult.applied)
+        assertNull(db.entityVersionDao().latestApprovedForSpace("transaction", "admin-bulk-closed", false))
     }
 
     private suspend fun bulkChange(writer: VersionedWriter, uid: String, month: Int) = writer.change(

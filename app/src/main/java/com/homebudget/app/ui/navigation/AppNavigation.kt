@@ -358,6 +358,7 @@ fun AppRoot(
                         nav.previousBackStackEntry?.savedStateHandle?.set(BILL_CHANGED_KEY, true)
                         nav.popBackStack()
                     },
+                    onClose = { nav.popBackStack() },
                     onManageCategories = { nav.navigate(CategoriesRoute()) },
                     onCreateCategory = { name, kind -> nav.navigate(CategoriesRoute(createName = name, createKind = kind)) },
                     createdCategoryId = createdId,

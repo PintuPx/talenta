@@ -191,6 +191,12 @@ object BackupValidator {
                 }
                 TransactionType.INCOME, TransactionType.EXPENSE -> {
                     if (accountTypesById[t.accountId] == AccountType.INVESTMENT.name) {
+                        val bill = t.billId?.let { id -> f.bills.firstOrNull { it.id == id } }
+                        if (bill != null) {
+                            val merchant = bill.merchant.trim()
+                            val name = if (merchant.isEmpty()) "Bill ${bill.id}" else "$merchant, ${bill.billDate.take(10)}"
+                            return "The bill $name is paid from an investment account. Choose another Paid from account for it."
+                        }
                         return "Income or expense ${t.id} cannot use an investment account"
                     }
                     if (t.toAccountId != null) return "Transaction ${t.id} must not have a destination account"

@@ -7,9 +7,14 @@ import androidx.navigation.toRoute
 import com.homebudget.app.data.bill.BillImageStore
 import com.homebudget.app.data.bill.BillRepository
 import com.homebudget.app.data.repository.AccountRepository
+import com.homebudget.app.data.repository.BulkWriteResult
 import com.homebudget.app.data.repository.CategoryRepository
 import com.homebudget.app.data.repository.IntegrityException
+import com.homebudget.app.data.repository.WriteResult
 import com.homebudget.app.data.settings.SettingsRepository
+import com.homebudget.app.data.settings.SharedSpaceProvider
+import com.homebudget.app.data.settings.Space
+import com.homebudget.app.data.settings.SpaceProvider
 import com.homebudget.app.domain.bill.BillSplit
 import com.homebudget.app.domain.bill.CategorySuggester
 import com.homebudget.app.domain.bill.SplitGroup
@@ -68,6 +73,19 @@ internal fun investmentSkippedNote(count: Int): String = when {
     else -> " $count entries on bills paid from an investment account were left unchanged. Change their Paid from first."
 }
 internal const val UNDO_UNAVAILABLE = "Undo is no longer available."
+internal const val DELETE_REQUEST_SENT = "Change request sent. The bill stays until the Admin approves it."
+internal const val KEEP_REQUEST_SENT =
+    "Change request sent. This bill stays kept for warranty until the Admin approves it."
+
+/** Said when Undo of Change past entries met closed months: nothing, or only part, was undone. */
+internal fun undoClosedMonthsMessage(undone: BulkWriteResult, authorCanReopenMonths: Boolean): String {
+    val what = if (undone.applied + undone.pendingApproval == 0) {
+        "Nothing was undone because the months are closed. "
+    } else {
+        "Only part was undone: ${undone.skippedClosedMonths} skipped because their months are closed. "
+    }
+    return what + if (authorCanReopenMonths) "Reopen the months and change them again." else "Only the Admin can change those."
+}
 internal const val MAX_CATEGORY_QUERY = 60
 
 /** One editable line on the review page. [key] is a local id that stays stable while editing. */
@@ -125,6 +143,8 @@ data class BillReviewDraft(
     val dirty: Boolean = false,
     val showProblems: Boolean = false,
     val missedItemDialog: Boolean = false,
+    /** The space it was typed in; a draft of another space (or an older one without it) is dropped, never restored. */
+    val privateSpace: Boolean? = null,
 )
 
 private val draftJson = Json { ignoreUnknownKeys = true }
@@ -240,9 +260,12 @@ data class BillReviewState(
 
     fun amountResult(text: String): ExpressionResult = AmountExpression.evaluate(text, false, fractionDigits)
 
-    fun amountOf(line: BillLineUi): Long? = (amountResult(line.amountText) as? ExpressionResult.Valid)?.minor
+    /** A line also takes `quantity × price`, whose quantity has 3 decimals whatever the currency has. */
+    fun lineAmountResult(text: String): ExpressionResult = LineQuantity.evaluate(text, fractionDigits)
 
-    fun amountError(line: BillLineUi): String? = when (val r = amountResult(line.amountText)) {
+    fun amountOf(line: BillLineUi): Long? = (lineAmountResult(line.amountText) as? ExpressionResult.Valid)?.minor
+
+    fun amountError(line: BillLineUi): String? = when (val r = lineAmountResult(line.amountText)) {
         is ExpressionResult.Valid -> null
         ExpressionResult.Empty -> "Required"
         ExpressionResult.TooManyDecimals -> "Too many decimals"
@@ -321,6 +344,7 @@ class BillReviewViewModel @Inject constructor(
     private val settings: SettingsRepository,
     val images: BillImageStore,
     private val messages: UserMessages,
+    private val spaceProvider: SpaceProvider = SharedSpaceProvider,
 ) : ViewModel() {
 
     private val billId = savedStateHandle.toRoute<BillRoute>().id
@@ -337,8 +361,15 @@ class BillReviewViewModel @Inject constructor(
     /** True when the review came back from the saved state; the database then only fills what the draft lacks. */
     private val restored: Boolean
 
+    private fun inPrivateSpace() = spaceProvider.current.value == Space.PRIVATE
+
+    /** The space the review was opened in, read once: a later change of space must not re-stamp the draft. */
+    private val openedInPrivateSpace = inPrivateSpace()
+
     init {
-        val draft = decodeBillDraft(savedStateHandle.get<String>(DRAFT_KEY))
+        // Drafts remember their space: one typed in the other space is dropped.
+        val draft = decodeBillDraft(savedStateHandle.get<String>(DRAFT_KEY))?.takeIf { it.privateSpace == inPrivateSpace() }
+        if (draft == null) savedStateHandle.remove<String>(DRAFT_KEY)
         restored = draft != null
         if (draft != null) {
             _state.update { it.withDraft(draft) }
@@ -347,7 +378,7 @@ class BillReviewViewModel @Inject constructor(
         viewModelScope.launch {
             _state.map { s -> s.takeIf { !it.loading && !it.notFound }?.toDraft() }
                 .distinctUntilChanged()
-                .collect { d -> if (d != null) savedStateHandle[DRAFT_KEY] = draftJson.encodeToString(BillReviewDraft.serializer(), d) }
+                .collect { d -> if (d != null) savedStateHandle[DRAFT_KEY] = draftJson.encodeToString(BillReviewDraft.serializer(), d.copy(privateSpace = openedInPrivateSpace)) }
         }
         viewModelScope.launch {
             combine(accounts.observeAccounts(), categories.observeCategories()) { a, c -> a to c }
@@ -492,9 +523,14 @@ class BillReviewViewModel @Inject constructor(
         _state.update { it.copy(keepEnabled = false, keepUntil = null) }
         viewModelScope.launch {
             try {
-                bills.setKeepUntil(billId, null)
-                _state.update { it.copy(storedKept = false) }
-                messages.show("This bill is no longer kept for warranty")
+                if (bills.setKeepUntil(billId, null) == WriteResult.PENDING_APPROVAL) {
+                    // Nothing changed yet: the switch goes back to what is stored.
+                    _state.update { it.copy(keepEnabled = before.keepEnabled, keepUntil = before.keepUntil) }
+                    messages.show(KEEP_REQUEST_SENT)
+                } else {
+                    _state.update { it.copy(storedKept = false) }
+                    messages.show("This bill is no longer kept for warranty")
+                }
             } catch (e: IntegrityException) {
                 _state.update { it.copy(keepEnabled = before.keepEnabled, keepUntil = before.keepUntil) }
                 messages.show(e.message ?: "Could not stop keeping this bill")
@@ -570,7 +606,8 @@ class BillReviewViewModel @Inject constructor(
         val s = _state.value
         val line = s.lines.firstOrNull { it.key == key } ?: return
         if (line.categoryId == id) return
-        val learnedCategoryId = s.learnedCategories[CategorySuggester.key(line.description)]
+        // The app's Missed item line has no learned group, even if an older rule carries its name.
+        val learnedCategoryId = if (line.systemAdded) null else s.learnedCategories[CategorySuggester.key(line.description)]
         if (learnedCategoryId != null && learnedCategoryId != id) {
             _state.update {
                 it.copy(
@@ -654,14 +691,18 @@ class BillReviewViewModel @Inject constructor(
                     result.skippedClosedMonths > 0 && bulk.pendingApproval > 0 ->
                         "Change request sent for ${result.changedEntries} past entries; ${result.skippedClosedMonths} in closed months skipped."
                     result.skippedClosedMonths > 0 ->
-                        "${result.changedEntries} changed, ${result.skippedClosedMonths} in closed months skipped. Only the Admin can change those."
+                        "${result.changedEntries} changed, ${result.skippedClosedMonths} skipped because their months are closed. " +
+                            if (result.authorCanReopenMonths) "Reopen the months and try again." else "Only the Admin can change those."
                     bulk.pendingApproval > 0 -> "Change request sent for ${result.changedEntries} past entries."
                     else -> "Changed ${result.changedEntries} past entries."
                 } + investmentSkippedNote(result.skippedInvestmentEntries)
                 val undoAction = if (bulk.applied > 0 || bulk.pendingApproval > 0) {
                     suspend {
                         try {
-                            bills.undoPastCategoryChange(bulk.bulkId)
+                            val undone = bills.undoPastCategoryChange(bulk.bulkId)
+                            if (undone.skippedClosedMonths > 0) {
+                                messages.show(undoClosedMonthsMessage(undone, result.authorCanReopenMonths))
+                            }
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
@@ -809,7 +850,14 @@ class BillReviewViewModel @Inject constructor(
         viewModelScope.launch {
             try {
                 val n = bills.delete(billId)
-                messages.show(if (n > 0) "Bill and its $n ${if (n == 1) "expense" else "expenses"} deleted" else "Bill deleted")
+                // A bill that is still there means the delete only waits for the Admin's approval.
+                messages.show(
+                    when {
+                        bills.get(billId) != null -> DELETE_REQUEST_SENT
+                        n > 0 -> "Bill and its $n ${if (n == 1) "expense" else "expenses"} deleted"
+                        else -> "Bill deleted"
+                    },
+                )
                 _done.send(Unit)
             } catch (e: IntegrityException) {
                 // A bill kept for warranty is not deleted: the message says why and what to do.

@@ -295,12 +295,13 @@ fun MonthCloseReminderBanner(
 }
 
 @Composable
-fun LockedMonthNotice(modifier: Modifier = Modifier, monthLabel: String? = null) {
+fun LockedMonthNotice(modifier: Modifier = Modifier, monthLabel: String? = null, advice: String? = null) {
     Card(modifier, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {
         Text(
             // A closed month is locked for everyone, the Admin included; only the Admin reopens it.
             (if (monthLabel == null) "This month is closed." else "$monthLabel is closed.") +
-                if (FeatureFlags.FAMILY_SHARING) " Ask the Admin to reopen it to make changes." else " Reopen the month to make changes.",
+                (advice?.let { " $it" }
+                    ?: if (FeatureFlags.FAMILY_SHARING) " Ask the Admin to reopen it to make changes." else " Reopen the month to make changes."),
             color = MaterialTheme.colorScheme.onErrorContainer,
             modifier = Modifier.padding(16.dp),
         )

@@ -132,4 +132,27 @@ class TransactionListFiltersRestoreTest {
         assertEquals(YearMonth.now(), f.month)
         assertNull(f.type)
     }
+
+    @Test
+    fun whenTheSpaceChangesWhileOpenFiltersSearchTextAndDraftAreCleared() {
+        listOf(Space.PRIVATE to Space.SHARED, Space.SHARED to Space.PRIVATE).forEach { (from, to) ->
+            val handle = handle()
+            val space = FakeSpaceProvider(from)
+            val screen = open(handle, space)
+            screen.setType(TransactionType.INCOME)
+            screen.setAccount(11)
+            screen.setQuery("Test text")
+
+            space.switchTo(to)
+
+            assertEquals("", screen.searchText)
+            assertEquals("", screen.query.value)
+            waitFor { screen.state.value.filters == ListFilters() }
+            assertNull(handle.get<String>("transactions_filters"))
+            val again = open(handle, FakeSpaceProvider(from))
+            assertEquals("", again.searchText)
+            assertNull(again.state.value.filters.type)
+            assertNull(again.state.value.filters.accountId)
+        }
+    }
 }

@@ -129,7 +129,8 @@ class BillReviewKeepComposeTest : BillBatchBBase() {
     fun theKeepSwitchShowsTheLockLabelAndStopKeepingAsksFirst() {
         seed()
         val id = postedBill(scanned = true, keepUntil = LocalDateTime.of(2031, 3, 12, 0, 0))
-        compose.setContent { AppTheme { BillReviewScreen(onDone = {}, onManageCategories = {}, vm = reviewVm(id)) } }
+        val vm = reviewVm(id)
+        compose.setContent { AppTheme { BillReviewScreen(onDone = {}, onManageCategories = {}, vm = vm) } }
         waitForText("Kept until", substring = true)
         compose.onNodeWithTag("billKeepLabel").assertIsDisplayed()
 
@@ -141,8 +142,10 @@ class BillReviewKeepComposeTest : BillBatchBBase() {
 
         compose.onNodeWithTag("billKeepSwitch").performClick()
         compose.onNodeWithText("Stop keeping").performClick()
-        compose.waitForIdle()
+        // The save runs on Room's transaction thread, which waitForIdle doesn't track: wait until it has finished.
+        compose.waitUntil(5_000) { !vm.state.value.storedKept }
         compose.onAllNodesWithTag("billKeepLabel").assertCountEquals(0)
+        assertEquals(null, runBlocking { db.billDao().getById(id) }!!.keepUntil)
     }
 
     @Test
@@ -341,5 +344,50 @@ class BillCardComposeTest : BillBatchBBase() {
         compose.onNodeWithTag("delete").performClick()
         compose.onNodeWithTag("deleteEditBill").performClick()
         assertEquals(billId, opened)
+    }
+}
+
+/** The Expense screen's Duplicate icon asks first once the note was edited (0.4.0 F3-4). Made-up data only. */
+@RunWith(AndroidJUnit4::class)
+@Config(qualifiers = "w400dp-h2000dp")
+class EditTransactionDuplicateScreenComposeTest : BillBatchBBase() {
+
+    @Test
+    fun duplicateOnTheScreenAsksAfterEditingTheNote() {
+        seed()
+        val id = runBlocking {
+            repos.transactions().save(
+                com.homebudget.app.domain.model.Transaction(
+                    type = com.homebudget.app.domain.model.TransactionType.EXPENSE, amount = 500, accountId = accountId,
+                    categoryId = groceries, payee = "Shop A", occurredAt = LocalDateTime.of(2026, 11, 1, 9, 30),
+                ),
+            )
+        }
+        val vm = EditTransactionViewModel(
+            SavedStateHandle(mapOf("id" to id, "type" to "EXPENSE", "duplicateOf" to 0L, "recurringId" to 0L, "repeat" to false, "restoreToken" to 0L)),
+            repos.transactions(),
+            RecurringRepository(db, repos.transactions(), clock, repos.writer, SharedSpaceProvider, repos.monthLocks),
+            repos.accounts(), repos.categories(), settings, UserMessages(), repos.monthLocks, repos.expenseFamily, bills, DiscardedEntryStore(),
+        )
+        var duplicatedOf = -1L
+        compose.setContent {
+            AppTheme {
+                EditTransactionScreen(onDone = {}, onDuplicate = { duplicatedOf = it }, onManageCategories = {}, onOpenBill = {}, vm = vm)
+            }
+        }
+        compose.waitUntil(5_000) {
+            compose.onAllNodes(androidx.compose.ui.test.hasContentDescription("Duplicate transaction")).fetchSemanticsNodes().isNotEmpty() &&
+                !vm.state.value.loading
+        }
+        vm.setNote("Typed note")
+        compose.waitForIdle()
+
+        compose.onNodeWithContentDescription("Duplicate transaction").performClick()
+        compose.onNodeWithText("Discard changes?").assertIsDisplayed()
+        compose.onNodeWithTag("keepEditing").performClick()
+
+        compose.onNodeWithText("Discard changes?").assertDoesNotExist()
+        assertEquals("Typed note", vm.state.value.note)
+        assertEquals(-1L, duplicatedOf)
     }
 }

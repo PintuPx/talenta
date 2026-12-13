@@ -127,7 +127,9 @@ including, 00:00 on the first day of the next month.
   each line under its own group through `FinanceRules`, and spending totals count the expense once:
   a ₹500 expense with ₹300 Vegetables and ₹200 Cleaning adds ₹300 to Vegetables, ₹200 to Cleaning and
   ₹500 to total spending, never ₹1,000. Refunds and repeating entries have no lines. "For" shares split
-  the whole amount. A quantity never changes a total: the amount is what was paid.
+  the whole amount. A quantity never changes a total: the amount is what was paid. A group filter on the
+  Transactions list counts only that group's lines in the day headers, totals and amount sorting (a main
+  group includes its groups); the row still shows the whole expense.
 - **Missed item lines** (0.4.0; owner, 2026-12-07): when an expense's or a bill's lines are short of
   its total, Save or Approve can add a "Missed item" line for the difference in the group used by the most lines
   (on a tie, the tied group whose first line comes first), named in the confirmation. It is
@@ -154,14 +156,14 @@ including, 00:00 on the first day of the next month.
   matched by normalised name (case, digits and units ignored: "Sugar 1kg" = "SUGAR"); Missed item lines
   are left out. They show the amount paid for the line, not a unit price; from 0.4.0 a line with a
   quantity also shows its price per unit (amount ÷ quantity, rounded half-up to whole paise).
-- **Closed months** (owner rule, 2026-12-01; target 0.9.0, today only non-Admins are blocked): a closed
+- **Closed months** (owner rule, 2026-12-01; the lock for everyone ships in 0.4.0; member approval and the Skip/Cancel dialog stay in 0.9.0): a closed
   month is locked for everyone, the Admin included, in both Individual and family mode. Only the Admin
   closes and reopens a month. Nothing dated in a closed month is added, changed or deleted directly; the
   Admin reopens the month to change it. A member's change in a closed month (or one arriving by sync after
   the close) waits for the Admin's approval and counts nowhere (balances, totals, budgets, reports) until
   approved. Approving it is a change to the month, so it needs the month reopened first; rejecting it
   is allowed at any time. A bulk change that touches closed months is never applied silently: it lists the closed months
-  and asks to skip them or cancel.
+  and asks to skip them or cancel. The Admin's Apply of a skipped bulk change is refused ("Reopen the closed months and try again") while a month it touches is closed.
 - **Approval limit** (owner rule, 2026-12-02; target 0.9.0): the Admin sets **Approve automatically up to**,
   default 0. At 0 every Reviewer change waits for the Admin. Above 0, a Reviewer's new or changed income,
   expense or transfer whose amount (old and new) is at or below the limit is approved automatically by the

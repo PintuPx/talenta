@@ -620,4 +620,16 @@ class ExpenseLinesRepositoryTest {
         assertEquals("Shop A", tomato.merchant)
         assertEquals(nov10.toLocalDate(), tomato.date)
     }
+
+    @Test
+    fun `search finds an expense by an item name on its lines`() = runTest {
+        val veg = cat("Vegetables")
+        val id = transactions.save(withLines(line("Drumstick", veg, 4_000)))
+
+        val found = transactions.observeFiltered(TransactionFilter(query = "drumst")).first()
+        assertEquals(listOf(id), found.map { it.id })
+        val anySpace = db.transactionDao().observeFiltered(null, null, null, null, null, "drumst", 0).first()
+        assertEquals(listOf(id), anySpace.map { it.id })
+        assertTrue(transactions.observeFiltered(TransactionFilter(query = "no such item")).first().isEmpty())
+    }
 }

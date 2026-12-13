@@ -17,6 +17,7 @@ import com.homebudget.app.ui.common.FakeSpaceProvider
 import com.homebudget.app.ui.common.UserMessages
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -136,5 +137,25 @@ class AccountsEditorRestoreTest {
         privateVm.updateEditor { it.copy(name = "Private thing") }
 
         assertEquals("Private thing", vm(handle, FakeSpaceProvider(Space.PRIVATE)).editor.value?.name)
+    }
+
+    @Test
+    fun whenTheSpaceChangesWhileOpenNothingIsSavedAndTheEditorAndDraftAreCleared() {
+        listOf(Space.PRIVATE to Space.SHARED, Space.SHARED to Space.PRIVATE).forEach { (from, to) ->
+            val handle = SavedStateHandle()
+            val space = FakeSpaceProvider(from)
+            val open = vm(handle, space)
+            open.startCreate()
+            open.updateEditor { it.copy(name = "Test account", openingText = "100") }
+
+            space.switchTo(to)
+            open.updateEditor { it.copy(name = "Test account two") }
+            open.saveEditor()
+
+            assertNull(open.editor.value)
+            assertNull(handle.get<String>("accounts_editor"))
+            assertTrue(runBlocking { db.accountDao().observeInSpace(false).first() }.isEmpty())
+            assertTrue(runBlocking { db.accountDao().observeInSpace(true).first() }.isEmpty())
+        }
     }
 }

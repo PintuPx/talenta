@@ -134,6 +134,15 @@ class BillReviewQuantityTest {
     }
 
     @Test
+    fun aThreeDecimalQuantityOnALineShowsNoError() {
+        val vm = open()
+        val key = vm.addLineWith("0.125*400")
+
+        assertNull(vm.state.value.amountError(vm.line(key)))
+        assertEquals(5_000L, vm.state.value.amountOf(vm.line(key)))
+    }
+
+    @Test
     fun aPlainSumKeepsTheQuantity() {
         val vm = open()
         val key = vm.addLineWith("5*30")

@@ -77,6 +77,19 @@ class HistoryFieldFormatterTest {
     }
 
     @Test
+    fun aLinesQuantityAndUnitAreShown() {
+        val f = formatter.withCategoryLabels(mapOf("cat-veg" to "Vegetables"))
+        val lines = """{"lines":[
+            {"uid":"l1","item":"Tomato","categoryUid":"cat-veg","amount":4050,"quantityMilli":1500,"unit":"KG"},
+            {"uid":"l2","item":"Lemon","categoryUid":"cat-veg","amount":1000,"quantityMilli":4000}
+        ]}"""
+        assertEquals(
+            "Tomato · 1.5 kg · ₹40.50 · Vegetables\nLemon · 4 · ₹10.00 · Vegetables",
+            f.value("transaction", "lines", json(lines)),
+        )
+    }
+
+    @Test
     fun noItemsIsADash() {
         assertEquals("—", formatter.value("transaction", "lines", json("""{"lines":[]}""")))
         assertEquals("—", formatter.value("transaction", "lines", json("""{}""")))

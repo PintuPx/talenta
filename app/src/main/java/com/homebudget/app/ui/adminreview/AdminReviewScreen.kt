@@ -30,6 +30,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.homebudget.app.domain.review.AdminReviewRepository
 import com.homebudget.app.domain.review.AdminReviewRequest
+import com.homebudget.app.domain.review.ApproveOutcome
 import com.homebudget.app.domain.review.SkippedBulkChangeNotice
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
@@ -50,6 +51,8 @@ data class AdminReviewState(
     val customValues: Map<String, String> = emptyMap(),
     val rejectingEntryId: String? = null,
     val rejectionReason: String = "",
+    /** The request that deletes a kept bill and waits for the Admin's confirmation. */
+    val confirmKeptBillEntryId: String? = null,
     val busyEntryIds: Set<String> = emptySet(),
     val isLoading: Boolean = true,
     val error: String? = null,
@@ -108,7 +111,17 @@ class AdminReviewViewModel @Inject constructor(
         it.copy(customValues = it.customValues + (key(entryId, fieldKey) to value))
     }
 
-    fun approve(entryId: String) {
+    /** Approve again after the Admin confirmed deleting a kept bill. */
+    fun confirmKeptBillDelete() {
+        val entryId = _state.value.confirmKeptBillEntryId ?: return
+        _state.update { it.copy(confirmKeptBillEntryId = null) }
+        approve(entryId, confirmDeleteKeptBill = true)
+    }
+
+    /** Cancel leaves the request pending. */
+    fun cancelKeptBillDelete() = _state.update { it.copy(confirmKeptBillEntryId = null) }
+
+    fun approve(entryId: String, confirmDeleteKeptBill: Boolean = false) {
         val current = _state.value
         val fields = current.requests.filter { it.entryId == entryId }
             .flatMap { it.changes }
@@ -119,7 +132,12 @@ class AdminReviewViewModel @Inject constructor(
                 ?: current.selectedValues[stateKey]
             value?.let { change.fieldKey to it }
         }.toMap()
-        runEntryAction(entryId) { repository.approve(entryId, resolutions) }
+        runEntryAction(entryId) {
+            val outcome = repository.approve(entryId, resolutions, confirmDeleteKeptBill)
+            if (outcome == ApproveOutcome.KEPT_BILL_NEEDS_CONFIRMATION) {
+                _state.update { it.copy(confirmKeptBillEntryId = entryId) }
+            }
+        }
     }
 
     fun startReject(entryId: String) = _state.update {
@@ -337,6 +355,20 @@ private fun AdminReviewContent(state: AdminReviewState, viewModel: AdminReviewVi
                 }
             }
         }
+    }
+
+    if (state.confirmKeptBillEntryId != null) {
+        AlertDialog(
+            onDismissRequest = { viewModel?.cancelKeptBillDelete() },
+            title = { Text("This bill is kept for warranty") },
+            text = { Text("Delete it anyway?") },
+            confirmButton = {
+                TextButton(onClick = { viewModel?.confirmKeptBillDelete() }) { Text("Delete") }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel?.cancelKeptBillDelete() }) { Text("Cancel") }
+            },
+        )
     }
 
     state.rejectingEntryId?.let { entryId ->

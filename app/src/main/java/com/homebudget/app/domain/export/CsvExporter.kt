@@ -14,7 +14,7 @@ import com.homebudget.app.domain.money.Money
  * Amount column still adds up to the money spent.
  *
  * Text cells that start with = + - @ (or a tab / carriage return) are prefixed with an apostrophe so a
- * spreadsheet never runs them as formulas (CSV injection).
+ * spreadsheet shows them as text, not formulas.
  */
 object CsvExporter {
     /** UTF-8 byte order mark (U+FEFF), built from its code so the source file has no invisible characters. */

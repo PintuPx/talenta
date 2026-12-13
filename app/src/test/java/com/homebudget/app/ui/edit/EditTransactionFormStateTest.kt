@@ -213,12 +213,15 @@ class EditTransactionFormStateTest {
 
     @Test
     fun backOnAHalfFilledNewEntryInAClosedMonthStillOffersRestore() {
-        runBlocking { repos.monthLocks.close(java.time.YearMonth.now()) }
+        val closedMonth = java.time.YearMonth.now().minusMonths(1)
+        runBlocking { repos.monthLocks.close(closedMonth) }
         val vm = open()
+        // The amount is typed first; a locked month's amount is read-only, so the date moves into it afterwards.
+        vm.setAmount("10+2")
+        vm.setDate(closedMonth.atDay(1))
         val deadline = System.currentTimeMillis() + 10_000
         while (!vm.state.value.monthLocked && System.currentTimeMillis() < deadline) Thread.sleep(10)
         assertTrue(vm.state.value.monthLocked)
-        vm.setAmount("10+2")
         assertEquals(BackDecision.LEAVE_AND_KEEP, vm.onBack())
         assertEquals("Entry discarded", shown.single().text)
     }
@@ -298,7 +301,7 @@ class EditTransactionFormStateTest {
     private fun billHandle(refund: Boolean, baselineRefund: Boolean): SavedStateHandle {
         fun draft(isRefund: Boolean) = EditFormDraft(
             type = "EXPENSE", amountText = "5", accountId = accountId, categoryId = categoryId,
-            date = "2026-11-20", time = "10:00", billId = 7, isRefund = isRefund,
+            date = "2026-11-20", time = "10:00", billId = 7, isRefund = isRefund, privateSpace = false,
         )
         return handle().also {
             it["editForm"] = draft(refund).encode()
