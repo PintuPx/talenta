@@ -24,6 +24,8 @@ internal const val ADMIN_SKIPPED_BULK_NOTICE_PREFIX = "admin_skipped_bulk_change
 data class VersionedChange(
     val event: EntityVersionEntity,
     val month: Int? = null,
+    /** For an edit that can move a record between months: the month it was in (also checked for a lock). */
+    val previousMonth: Int? = null,
     val expectedBaseVersion: Int? = null,
     val sourceIsPrivate: Boolean? = null,
     val validate: suspend () -> Unit = {},
@@ -41,7 +43,7 @@ enum class WriteResult {
 fun WriteResult.requireAccepted() {
     val message = when (this) {
         WriteResult.APPLIED, WriteResult.PENDING_APPROVAL -> return
-        WriteResult.BLOCKED_MONTH_CLOSED -> "This month is closed. Only the Admin can edit it."
+        WriteResult.BLOCKED_MONTH_CLOSED -> "This month is closed. Reopen the month to make changes."
         WriteResult.BLOCKED_READ_ONLY -> "Read-only family members cannot change shared entries."
         WriteResult.STALE_BASE -> "This entry changed while you were editing it. Review the latest version and try again."
     }
@@ -72,6 +74,7 @@ class VersionedWriter @Inject constructor(
         entity: Any,
         deleted: Boolean = false,
         month: Int? = null,
+        previousMonth: Int? = null,
         expectedBaseVersion: Int? = null,
         sourceIsPrivate: Boolean? = null,
         snapshotOverride: String? = null,
@@ -95,6 +98,7 @@ class VersionedWriter @Inject constructor(
             eventUid = UUID.randomUUID().toString(),
         ),
         month = month,
+        previousMonth = previousMonth,
         expectedBaseVersion = expectedBaseVersion,
         sourceIsPrivate = sourceIsPrivate,
         validate = validate,
@@ -203,7 +207,10 @@ class VersionedWriter @Inject constructor(
         if (change.expectedBaseVersion != null && change.expectedBaseVersion != baseVersion) {
             return WriteResult.STALE_BASE
         }
-        if (change.month != null && db.monthLockDao().getByMonth(change.month) != null && !admin) {
+        // A closed month is locked for every role, the Admin included (owner rule 2026-12-01). Closing and
+        // reopening it (month_lock, Admin only) is the one write a closed month allows.
+        val touchedMonths = listOfNotNull(change.month, change.previousMonth).distinct()
+        if (event.entityType != "month_lock" && touchedMonths.any { db.monthLockDao().getByMonth(it) != null }) {
             return WriteResult.BLOCKED_MONTH_CLOSED
         }
         if (!event.isPrivate && !admin && identity.role == FamilyRole.READ_ONLY) {

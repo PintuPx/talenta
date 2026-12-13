@@ -50,6 +50,7 @@ import com.homebudget.app.ui.recurring.RecurringScreen
 import com.homebudget.app.ui.reports.ReportsScreen
 import com.homebudget.app.ui.categories.CategoriesScreen
 import com.homebudget.app.ui.common.UserMessages
+import com.homebudget.app.ui.edit.DiscardedEntryStore
 import com.homebudget.app.ui.dashboard.DashboardScreen
 import com.homebudget.app.ui.edit.EditTransactionScreen
 import com.homebudget.app.ui.family.AppModeScreen
@@ -114,6 +115,8 @@ const val CREATED_CATEGORY_KEY = "createdCategoryId"
     val recurringId: Long = 0,
     /** Opens a new transaction with "Every month" preselected. */
     val repeat: Boolean = false,
+    /** > 0 opens a new transaction with the entry kept by "Entry discarded - Restore" (see DiscardedEntryStore). */
+    val restoreToken: Long = 0,
 )
 
 private data class TopLevel(val label: String, val icon: ImageVector, val route: Any, val routeClass: KClass<*>)
@@ -129,6 +132,7 @@ private val topLevels = listOf(
 @Composable
 fun AppRoot(
     userMessages: UserMessages,
+    discardedEntries: DiscardedEntryStore,
     privateMode: Boolean,
     onTurnOffPrivateMode: () -> Unit,
     onRequestPrivateMode: () -> Unit,
@@ -138,6 +142,10 @@ fun AppRoot(
     val backStack by nav.currentBackStackEntryAsState()
     val destination = backStack?.destination
     val showBottomBar = topLevels.any { tl -> destination?.hierarchy?.any { it.hasRoute(tl.routeClass) } == true }
+
+    LaunchedEffect(discardedEntries) {
+        discardedEntries.restoreRequests.collect { token -> nav.navigate(EditTransactionRoute(restoreToken = token)) }
+    }
 
     LaunchedEffect(userMessages) {
         userMessages.messages.collect { msg ->
@@ -269,7 +277,13 @@ fun AppRoot(
                     onBack = { nav.popBackStack() },
                 )
             }
-            composable<ReportsRoute> { ReportsScreen(onOpenBudgets = { nav.navigate(BudgetsRoute) }) }
+            composable<ReportsRoute> {
+                ReportsScreen(
+                    onOpenBudgets = { nav.navigate(BudgetsRoute) },
+                    onOpenBill = { id -> nav.navigate(BillRoute(id)) },
+                    onOpenExpense = { id -> nav.navigate(EditTransactionRoute(id = id)) },
+                )
+            }
             composable<BudgetsRoute> { BudgetsScreen(onBack = { nav.popBackStack() }) }
             composable<RecurringRoute> {
                 RecurringScreen(

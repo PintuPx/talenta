@@ -49,6 +49,7 @@ import com.homebudget.app.ui.family.FamilyHandOverScreen
 import com.homebudget.app.ui.family.FamilyRecoveryScreen
 import com.homebudget.app.ui.family.FamilySetupScreen
 import com.homebudget.app.ui.common.UserMessages
+import com.homebudget.app.ui.edit.DiscardedEntryStore
 import com.homebudget.app.ui.navigation.AppRoot
 import com.homebudget.app.ui.theme.AppTheme
 import dagger.hilt.android.AndroidEntryPoint
@@ -86,6 +87,7 @@ private enum class FirstLaunchFamilyScreen { SETUP, RECOVERY, HAND_OVER }
 class MainViewModel @Inject constructor(
     private val settingsRepository: SettingsRepository,
     val userMessages: UserMessages,
+    val discardedEntries: DiscardedEntryStore,
     private val recurring: RecurringRepository,
     private val walletLoader: WalletSnapshotLoader,
     private val iconSwitcher: LauncherIconSwitcher,
@@ -225,6 +227,7 @@ private fun MainContent(
                 )
                 null -> AppRoot(
                     userMessages = vm.userMessages,
+                    discardedEntries = vm.discardedEntries,
                     privateMode = currentSettings.privateMode,
                     onTurnOffPrivateMode = vm::turnOffPrivateMode,
                     onRequestPrivateMode = requestPrivateMode,

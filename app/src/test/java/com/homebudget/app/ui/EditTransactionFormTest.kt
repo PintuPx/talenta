@@ -34,6 +34,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.annotation.Config
 
 /** Compose UI test of the transaction form, run on the JVM via Robolectric. */
 @RunWith(AndroidJUnit4::class)
@@ -64,6 +65,7 @@ class EditTransactionFormTest {
                         allAccounts = listOf(cash),
                         allCategories = listOf(food),
                         payeeSuggestions = listOf("Fresh Mart"),
+                        optionalExpanded = true,
                     )
                 )
             }
@@ -86,6 +88,8 @@ class EditTransactionFormTest {
     }
 
     @Test
+    // Taller than the default: the Add items row under Group needs the room for the pinned bar to show at once.
+    @Config(qualifiers = "w320dp-h720dp")
     fun saveWithEmptyFormShowsValidationErrorsAndValidInputSaves() {
         var savedMinor: Long? = null
         compose.setContent {
@@ -110,13 +114,14 @@ class EditTransactionFormTest {
             }
         }
 
-        compose.onNodeWithTag("save").performScrollTo().performClick()
+        compose.onNodeWithTag("save").performClick()
         compose.onNodeWithText("Enter an amount").assertExists()
         compose.onNodeWithText("Choose a category").assertExists()
         assertEquals(null, savedMinor)
 
         compose.onNodeWithTag("amount").performTextInput("1.234")
-        compose.onNodeWithTag("save").performScrollTo().performClick()
+        compose.onNodeWithTag("actionBarSlot").performScrollTo()
+        compose.onNodeWithTag("save").performClick()
         compose.onNodeWithText("Use at most 2 decimal places").assertExists()
 
         compose.onNodeWithTag("category").performScrollTo().performClick()
@@ -125,11 +130,14 @@ class EditTransactionFormTest {
         compose.onNodeWithText("Groceries", substring = true).performClick()
         compose.onNodeWithTag("amount").performTextClearance()
         compose.onNodeWithTag("amount").performTextInput("250.50")
-        compose.onNodeWithTag("save").performScrollTo().performClick()
+        compose.onNodeWithTag("actionBarSlot").performScrollTo()
+        compose.onNodeWithTag("save").performClick()
         compose.runOnIdle { assertEquals(25_050L, savedMinor) }
     }
 
     @Test
+    // Taller than the default: the Add items row under Group needs the room for the pinned bar to show at once.
+    @Config(qualifiers = "w320dp-h720dp")
     fun groupIsPickedInsideItsMainGroupAndSaveLabelFollowsType() {
         val veg = Category(11, "Vegetables", CategoryKind.EXPENSE, "vegetables", 0xFF2E7D32, parentId = 10)
         val salary = Category(20, "Salary", CategoryKind.INCOME, "salary", 0xFF2E7D32)

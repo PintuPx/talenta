@@ -1,7 +1,15 @@
 package com.homebudget.app.ui.budgets
 
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.homebudget.app.data.settings.SharedSpaceProvider
+import com.homebudget.app.data.settings.Space
+import com.homebudget.app.data.settings.SpaceProvider
+import com.homebudget.app.ui.common.readDraft
+import com.homebudget.app.ui.common.writeDraft
+import kotlinx.coroutines.flow.first
+import kotlinx.serialization.Serializable
 import com.homebudget.app.data.repository.BudgetRepository
 import com.homebudget.app.data.repository.CategoryRepository
 import com.homebudget.app.data.repository.IntegrityException
@@ -66,6 +74,18 @@ data class BudgetEditor(
     val error: String? = null,
 )
 
+/**
+ * The budget editor as saved state: typed limit text (a sum included), the chosen category and which budget
+ * is open. [privateSpace] is the space it was typed in, so a private draft is never restored into the shared space.
+ */
+@Serializable
+internal data class BudgetEditorDraft(
+    val editingId: Long = 0,
+    val categoryId: Long? = null,
+    val amountText: String = "",
+    val privateSpace: Boolean = false,
+)
+
 @OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
 class BudgetsViewModel @Inject constructor(
@@ -73,12 +93,53 @@ class BudgetsViewModel @Inject constructor(
     categories: CategoryRepository,
     transactions: TransactionRepository,
     private val messages: UserMessages,
+    private val savedStateHandle: SavedStateHandle = SavedStateHandle(),
+    private val spaceProvider: SpaceProvider = SharedSpaceProvider,
 ) : ViewModel() {
 
-    private val month = MutableStateFlow(YearMonth.now())
+    /** The month on screen (the filter), kept as saved state as ISO year-month text. */
+    private val month = MutableStateFlow(
+        savedStateHandle.get<String>(MONTH_KEY)?.let { runCatching { YearMonth.parse(it) }.getOrNull() } ?: YearMonth.now(),
+    )
 
     private val _editor = MutableStateFlow<BudgetEditor?>(null)
     val editor: StateFlow<BudgetEditor?> = _editor
+
+    private fun inPrivateSpace() = spaceProvider.current.value == Space.PRIVATE
+
+    private fun setEditor(e: BudgetEditor?) {
+        _editor.value = e
+        persistEditor()
+    }
+
+    private fun editEditor(transform: (BudgetEditor) -> BudgetEditor) {
+        _editor.update { it?.let(transform) }
+        persistEditor()
+    }
+
+    private fun persistEditor() {
+        savedStateHandle.writeDraft(
+            EDITOR_KEY,
+            BudgetEditorDraft.serializer(),
+            _editor.value?.let { BudgetEditorDraft(it.editingId, it.categoryId, it.amountText, inPrivateSpace()) },
+        )
+    }
+
+    init {
+        // After rotation or process death the editor comes back from the saved state. A draft from the other
+        // space is dropped; a budget that no longer exists closes the editor quietly.
+        val draft = savedStateHandle.readDraft(EDITOR_KEY, BudgetEditorDraft.serializer())
+        when {
+            draft == null -> Unit
+            draft.privateSpace != inPrivateSpace() -> savedStateHandle.writeDraft(EDITOR_KEY, BudgetEditorDraft.serializer(), null)
+            draft.editingId == 0L -> _editor.value = BudgetEditor(0, draft.categoryId, draft.amountText)
+            else -> viewModelScope.launch {
+                val exists = runCatching { budgets.observeForMonth(month.value).first().any { it.id == draft.editingId } }.getOrDefault(false)
+                if (exists && _editor.value == null) _editor.value = BudgetEditor(draft.editingId, draft.categoryId, draft.amountText)
+                persistEditor()
+            }
+        }
+    }
 
     val state: StateFlow<BudgetsUiState> = month.flatMapLatest { ym ->
         combine(
@@ -142,25 +203,32 @@ class BudgetsViewModel @Inject constructor(
         )
     }
 
-    fun previousMonth() = month.update { it.minusMonths(1) }
-    fun nextMonth() = month.update { it.plusMonths(1) }
+    private fun setMonth(ym: YearMonth) {
+        month.value = ym
+        savedStateHandle[MONTH_KEY] = ym.toString()
+    }
+
+    fun previousMonth() = setMonth(month.value.minusMonths(1))
+    fun nextMonth() = setMonth(month.value.plusMonths(1))
 
     fun startAdd(categoryId: Long? = null) {
         val taken = state.value.overall != null
-        _editor.value = BudgetEditor(categoryId = categoryId ?: if (taken) state.value.categories.firstOrNull()?.id else null)
+        setEditor(BudgetEditor(categoryId = categoryId ?: if (taken) state.value.categories.firstOrNull()?.id else null))
     }
 
     fun startEdit(row: BudgetRow) {
-        _editor.value = BudgetEditor(
-            editingId = row.status.budget.id,
-            categoryId = row.status.budget.categoryId,
-            amountText = com.homebudget.app.domain.money.Money.toEditableText(row.status.budget.limit),
+        setEditor(
+            BudgetEditor(
+                editingId = row.status.budget.id,
+                categoryId = row.status.budget.categoryId,
+                amountText = com.homebudget.app.domain.money.Money.toEditableText(row.status.budget.limit),
+            ),
         )
     }
 
-    fun setEditorCategory(id: Long?) = _editor.update { it?.copy(categoryId = id, error = null) }
-    fun setEditorAmount(text: String) = _editor.update { it?.copy(amountText = text.take(AmountExpression.MAX_LENGTH), error = null) }
-    fun dismissEditor() { _editor.value = null }
+    fun setEditorCategory(id: Long?) = editEditor { it.copy(categoryId = id, error = null) }
+    fun setEditorAmount(text: String) = editEditor { it.copy(amountText = text.take(AmountExpression.MAX_LENGTH), error = null) }
+    fun dismissEditor() { setEditor(null) }
 
     /** Live warning under the limit field; null while a sum is unfinished or the limit is not above zero yet. */
     fun typingWarning(text: String, fractionDigits: Int): String? =
@@ -169,29 +237,29 @@ class BudgetsViewModel @Inject constructor(
         }
 
     /** Called when the limit field is left: a typed sum is replaced by its result. */
-    fun commitAmount(fractionDigits: Int) = _editor.update { e ->
-        val r = e?.let { AmountExpression.evaluate(it.amountText, false, fractionDigits) }
-        if (e != null && r is ExpressionResult.Valid && r.wasExpression) e.copy(amountText = Money.toEditableText(r.minor)) else e
+    fun commitAmount(fractionDigits: Int) = editEditor { e ->
+        val r = AmountExpression.evaluate(e.amountText, false, fractionDigits)
+        if (r is ExpressionResult.Valid && r.wasExpression) e.copy(amountText = Money.toEditableText(r.minor)) else e
     }
 
     fun saveEditor(fractionDigits: Int) {
         val e = _editor.value ?: return
         val amount = when (val r = AmountExpression.evaluate(e.amountText, false, fractionDigits)) {
             is ExpressionResult.Valid -> r.minor
-            ExpressionResult.Empty -> return _editor.update { it?.copy(error = "Enter the monthly limit") }
-            ExpressionResult.TooManyDecimals -> return _editor.update { it?.copy(error = "Too many decimal places") }
-            ExpressionResult.NotPositive -> return _editor.update { it?.copy(error = "The limit must be greater than zero") }
-            ExpressionResult.TooLarge -> return _editor.update { it?.copy(error = "The limit is too large") }
-            else -> return _editor.update { it?.copy(error = amountWarning(r, fractionDigits)) }
+            ExpressionResult.Empty -> return editEditor { it.copy(error = "Enter the monthly limit") }
+            ExpressionResult.TooManyDecimals -> return editEditor { it.copy(error = "Too many decimal places") }
+            ExpressionResult.NotPositive -> return editEditor { it.copy(error = "The limit must be greater than zero") }
+            ExpressionResult.TooLarge -> return editEditor { it.copy(error = "The limit is too large") }
+            else -> return editEditor { it.copy(error = amountWarning(r, fractionDigits)) }
         }
-        _editor.update { it?.copy(amountText = Money.toEditableText(amount)) }
+        editEditor { it.copy(amountText = Money.toEditableText(amount)) }
         viewModelScope.launch {
             try {
                 budgets.save(BudgetLimit(id = e.editingId, month = state.value.month, categoryId = e.categoryId, limit = amount))
-                _editor.value = null
+                setEditor(null)
                 messages.show(if (e.editingId == 0L) "Budget added" else "Budget updated")
             } catch (ex: IntegrityException) {
-                _editor.update { it?.copy(error = ex.message) }
+                editEditor { it.copy(error = ex.message) }
             }
         }
     }
@@ -200,7 +268,7 @@ class BudgetsViewModel @Inject constructor(
         val id = _editor.value?.editingId?.takeIf { it != 0L } ?: return
         viewModelScope.launch {
             budgets.delete(id)
-            _editor.value = null
+            setEditor(null)
             messages.show("Budget removed")
         }
     }
@@ -226,5 +294,10 @@ class BudgetsViewModel @Inject constructor(
             val n = budgets.copy(from, to)
             messages.show("Copied $n budget${if (n == 1) "" else "s"}")
         }
+    }
+
+    private companion object {
+        const val MONTH_KEY = "budgets_month"
+        const val EDITOR_KEY = "budgets_editor"
     }
 }

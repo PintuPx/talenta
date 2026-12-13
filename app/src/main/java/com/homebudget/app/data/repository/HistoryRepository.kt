@@ -43,8 +43,9 @@ class RoomHistoryRepository @Inject constructor(
     override fun observeEntity(entityType: String, entityUid: String): Flow<EntryHistory?> =
         spaceProvider.current.flatMapLatest { space ->
             dao.observeForEntityInSpace(entityType, entityUid, space == Space.PRIVATE)
-        }.combine(fieldFormatter) { versions, formatter ->
+        }.combine(fieldFormatter) { versions, baseFormatter ->
             if (versions.isEmpty()) return@combine null
+            val formatter = baseFormatter.withCategoryLabels(categoryLabels())
             EntryHistory(
                 entityType = entityType,
                 entityUid = entityUid,
@@ -61,7 +62,8 @@ class RoomHistoryRepository @Inject constructor(
         startAt: Long?,
         endAt: Long?,
     ): Flow<List<AdminHistoryRow>> =
-        dao.observeShared().combine(fieldFormatter) { storedRows, formatter ->
+        dao.observeShared().combine(fieldFormatter) { storedRows, baseFormatter ->
+            val formatter = baseFormatter.withCategoryLabels(categoryLabels())
             // Re-sort on the normalised time: the SQL order uses the raw column, which puts seconds-based rows last.
             val rows = storedRows.sortedWith(
                 compareByDescending<EntityVersionEntity> { normalizeEpochMillis(it.createdAt) }.thenByDescending { it.id },
@@ -95,6 +97,10 @@ class RoomHistoryRepository @Inject constructor(
                 )
             }
         }
+
+    /** Category uid to name, so an expense's item lines show their group. */
+    private suspend fun categoryLabels(): Map<String, String> =
+        db.categoryDao().getAll().associate { it.uid to it.name }
 
     private fun HistoryFieldFormatter.historyVersion(version: EntityVersionEntity, older: EntityVersionEntity?) =
         HistoryVersion(

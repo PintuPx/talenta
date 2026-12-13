@@ -2,9 +2,12 @@ package com.homebudget.app.data.db
 
 import androidx.room.Dao
 import androidx.room.ColumnInfo
+import androidx.room.Embedded
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Relation
+import androidx.room.Transaction
 import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
 
@@ -146,9 +149,23 @@ interface TransactionDao {
     @Query("SELECT * FROM transactions WHERE is_private = :privateSpace")
     fun observeInSpace(privateSpace: Boolean): Flow<List<TransactionEntity>>
 
+    /** As [observeInSpace], with each transaction's expense lines read in the same transaction (v6). */
+    @Transaction
+    @Query("SELECT * FROM transactions WHERE is_private = :privateSpace")
+    fun observeInSpaceWithLines(privateSpace: Boolean): Flow<List<TransactionWithLinesRow>>
+
+    /** Group picker usage: an expense's own group and each of its item lines' groups (v6) count as a use. */
     @Query(
-        "SELECT category_id AS categoryId, MAX(occurred_at) AS lastUsed, COUNT(*) AS uses FROM transactions " +
-            "WHERE is_private = :isPrivate AND category_id IS NOT NULL GROUP BY category_id",
+        """
+        SELECT categoryId, MAX(usedAt) AS lastUsed, COUNT(*) AS uses FROM (
+            SELECT category_id AS categoryId, occurred_at AS usedAt FROM transactions
+            WHERE is_private = :isPrivate AND category_id IS NOT NULL
+            UNION ALL
+            SELECT l.category_id AS categoryId, t.occurred_at AS usedAt
+            FROM expense_lines l JOIN transactions t ON t.id = l.transaction_id
+            WHERE t.is_private = :isPrivate
+        ) GROUP BY categoryId
+        """
     )
     fun observeCategoryUsage(isPrivate: Boolean): Flow<List<CategoryUsageRow>>
 
@@ -196,6 +213,10 @@ interface TransactionDao {
     @Query("SELECT * FROM transactions WHERE is_private = :privateSpace AND occurred_at >= :start AND occurred_at < :end")
     fun observeBetweenInSpace(start: Long, end: Long, privateSpace: Boolean): Flow<List<TransactionEntity>>
 
+    @Transaction
+    @Query("SELECT * FROM transactions WHERE is_private = :privateSpace AND occurred_at >= :start AND occurred_at < :end")
+    fun observeBetweenInSpaceWithLines(start: Long, end: Long, privateSpace: Boolean): Flow<List<TransactionWithLinesRow>>
+
     @Query("SELECT EXISTS(SELECT 1 FROM transactions WHERE is_private = :privateSpace AND occurred_at >= :start AND occurred_at < :end)")
     fun observeAnyBetweenInSpace(start: Long, end: Long, privateSpace: Boolean): Flow<Boolean>
 
@@ -204,6 +225,10 @@ interface TransactionDao {
 
     @Query("SELECT * FROM transactions WHERE is_private = :privateSpace ORDER BY occurred_at DESC, id DESC LIMIT :limit")
     fun observeRecentInSpace(limit: Int, privateSpace: Boolean): Flow<List<TransactionEntity>>
+
+    @Transaction
+    @Query("SELECT * FROM transactions WHERE is_private = :privateSpace ORDER BY occurred_at DESC, id DESC LIMIT :limit")
+    fun observeRecentInSpaceWithLines(limit: Int, privateSpace: Boolean): Flow<List<TransactionWithLinesRow>>
 
     /**
      * Filtered list. Null filter arguments mean "any". [query] matches note, payee or category name.
@@ -217,9 +242,13 @@ interface TransactionDao {
           AND (:end IS NULL OR t.occurred_at < :end)
           AND (:type IS NULL OR t.type = :type)
           AND (:accountId IS NULL OR t.account_id = :accountId OR t.to_account_id = :accountId)
-          AND (:categoryId IS NULL OR t.category_id = :categoryId OR c.parent_id = :categoryId)
+          AND (:categoryId IS NULL OR t.category_id = :categoryId OR c.parent_id = :categoryId
+               OR EXISTS (SELECT 1 FROM expense_lines l LEFT JOIN categories lc ON lc.id = l.category_id
+                          WHERE l.transaction_id = t.id AND (l.category_id = :categoryId OR lc.parent_id = :categoryId)))
           AND (:query = '' OR t.note LIKE '%' || :query || '%' OR t.payee LIKE '%' || :query || '%'
-               OR c.name LIKE '%' || :query || '%')
+               OR c.name LIKE '%' || :query || '%'
+               OR EXISTS (SELECT 1 FROM expense_lines l JOIN categories lc ON lc.id = l.category_id
+                          WHERE l.transaction_id = t.id AND lc.name LIKE '%' || :query || '%'))
         ORDER BY
           CASE WHEN :sort = 0 THEN t.occurred_at END DESC,
           CASE WHEN :sort = 1 THEN t.occurred_at END ASC,
@@ -247,9 +276,13 @@ interface TransactionDao {
           AND (:end IS NULL OR t.occurred_at < :end)
           AND (:type IS NULL OR t.type = :type)
           AND (:accountId IS NULL OR t.account_id = :accountId OR t.to_account_id = :accountId)
-          AND (:categoryId IS NULL OR t.category_id = :categoryId OR c.parent_id = :categoryId)
+          AND (:categoryId IS NULL OR t.category_id = :categoryId OR c.parent_id = :categoryId
+               OR EXISTS (SELECT 1 FROM expense_lines l LEFT JOIN categories lc ON lc.id = l.category_id
+                          WHERE l.transaction_id = t.id AND (l.category_id = :categoryId OR lc.parent_id = :categoryId)))
           AND (:query = '' OR t.note LIKE '%' || :query || '%' OR t.payee LIKE '%' || :query || '%'
-               OR c.name LIKE '%' || :query || '%')
+               OR c.name LIKE '%' || :query || '%'
+               OR EXISTS (SELECT 1 FROM expense_lines l JOIN categories lc ON lc.id = l.category_id
+                          WHERE l.transaction_id = t.id AND lc.name LIKE '%' || :query || '%'))
         ORDER BY
           CASE WHEN :sort = 0 THEN t.occurred_at END DESC,
           CASE WHEN :sort = 1 THEN t.occurred_at END ASC,
@@ -258,6 +291,7 @@ interface TransactionDao {
           t.id DESC
         """
     )
+    @Transaction
     fun observeFilteredInSpace(
         start: Long?,
         end: Long?,
@@ -267,7 +301,7 @@ interface TransactionDao {
         query: String,
         sort: Int,
         privateSpace: Boolean,
-    ): Flow<List<TransactionEntity>>
+    ): Flow<List<TransactionWithLinesRow>>
 
     @Query("SELECT * FROM transactions WHERE id = :id")
     suspend fun getById(id: Long): TransactionEntity?
@@ -410,21 +444,37 @@ interface BillDao {
     @Query("SELECT COUNT(*) FROM bills WHERE account_id = :accountId AND is_private = :privateSpace")
     suspend fun countForAccountInSpace(accountId: Long, privateSpace: Boolean): Int
 
-    /** Included lines of approved bills, for item price trends. */
+    /**
+     * Included lines of approved bills and item lines of expenses (v6), for item price trends.
+     * Missed item lines (system_added) are not items, so they are left out.
+     */
     @Query(
         """
-        SELECT i.description AS description, i.amount AS amount, b.bill_date AS bill_date, b.merchant AS merchant
+        SELECT i.description AS description, i.amount AS amount, b.bill_date AS bill_date, b.merchant AS merchant,
+               i.quantity_milli AS quantity_milli, i.unit AS unit, b.id AS bill_id, NULL AS transaction_id
         FROM bill_items i JOIN bills b ON b.id = i.bill_id
-        WHERE b.status = 'POSTED' AND i.included = 1 AND i.amount > 0
+        WHERE b.status = 'POSTED' AND i.included = 1 AND i.amount > 0 AND i.system_added = 0
+        UNION ALL
+        SELECT l.item AS description, l.amount AS amount, t.occurred_at AS bill_date, t.payee AS merchant,
+               l.quantity_milli AS quantity_milli, l.unit AS unit, NULL AS bill_id, t.id AS transaction_id
+        FROM expense_lines l JOIN transactions t ON t.id = l.transaction_id
+        WHERE t.type = 'EXPENSE' AND t.is_refund = 0 AND l.amount > 0 AND l.system_added = 0
         """
     )
     fun observePurchasedLines(): Flow<List<PurchasedLineRow>>
 
     @Query(
         """
-        SELECT i.description AS description, i.amount AS amount, b.bill_date AS bill_date, b.merchant AS merchant
+        SELECT i.description AS description, i.amount AS amount, b.bill_date AS bill_date, b.merchant AS merchant,
+               i.quantity_milli AS quantity_milli, i.unit AS unit, b.id AS bill_id, NULL AS transaction_id
         FROM bill_items i JOIN bills b ON b.id = i.bill_id
-        WHERE b.status = 'POSTED' AND i.included = 1 AND i.amount > 0 AND b.is_private = :privateSpace
+        WHERE b.status = 'POSTED' AND i.included = 1 AND i.amount > 0 AND i.system_added = 0 AND b.is_private = :privateSpace
+        UNION ALL
+        SELECT l.item AS description, l.amount AS amount, t.occurred_at AS bill_date, t.payee AS merchant,
+               l.quantity_milli AS quantity_milli, l.unit AS unit, NULL AS bill_id, t.id AS transaction_id
+        FROM expense_lines l JOIN transactions t ON t.id = l.transaction_id
+        WHERE t.type = 'EXPENSE' AND t.is_refund = 0 AND l.amount > 0 AND l.system_added = 0
+          AND t.is_private = :privateSpace
         """
     )
     fun observePurchasedLinesInSpace(privateSpace: Boolean): Flow<List<PurchasedLineRow>>
@@ -432,11 +482,24 @@ interface BillDao {
 
 data class CategoryUsageRow(val categoryId: Long, val lastUsed: Long, val uses: Int)
 
+/** A transaction read together with its expense lines (v6); see [TransactionDao.observeInSpaceWithLines]. */
+data class TransactionWithLinesRow(
+    @Embedded val transaction: TransactionEntity,
+    @Relation(parentColumn = "id", entityColumn = "transaction_id")
+    val lines: List<ExpenseLineEntity>,
+)
+
 data class PurchasedLineRow(
     val description: String,
     val amount: Long,
     @androidx.room.ColumnInfo(name = "bill_date") val billDate: Long,
     val merchant: String,
+    @androidx.room.ColumnInfo(name = "quantity_milli") val quantityMilli: Long? = null,
+    val unit: String? = null,
+    /** Set for a bill line; null for an expense line. */
+    @androidx.room.ColumnInfo(name = "bill_id") val billId: Long? = null,
+    /** Set for an expense line; null for a bill line. */
+    @androidx.room.ColumnInfo(name = "transaction_id") val transactionId: Long? = null,
 )
 
 @Dao
@@ -881,4 +944,47 @@ interface FamilyAllocationDao {
 
     @Query("DELETE FROM family_people")
     suspend fun deleteAllPeople()
+}
+
+/** v6. Item lines of expenses entered with Add items; they follow their expense's space and month. */
+@Dao
+interface ExpenseLineDao {
+    @Query("SELECT * FROM expense_lines WHERE transaction_id = :transactionId ORDER BY position, id")
+    suspend fun getForTransaction(transactionId: Long): List<ExpenseLineEntity>
+
+    @Query("SELECT * FROM expense_lines WHERE transaction_id IN (:transactionIds) ORDER BY transaction_id, position, id")
+    suspend fun getForTransactions(transactionIds: List<Long>): List<ExpenseLineEntity>
+
+    @Query("SELECT * FROM expense_lines ORDER BY transaction_id, position, id")
+    suspend fun getAll(): List<ExpenseLineEntity>
+
+    @Query(
+        "SELECT l.* FROM expense_lines l JOIN transactions t ON t.id = l.transaction_id " +
+            "WHERE t.is_private = :privateSpace ORDER BY l.transaction_id, l.position, l.id",
+    )
+    fun observeInSpace(privateSpace: Boolean): Flow<List<ExpenseLineEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertAll(lines: List<ExpenseLineEntity>)
+
+    @Update
+    suspend fun updateAll(lines: List<ExpenseLineEntity>)
+
+    @Query("DELETE FROM expense_lines WHERE id IN (:ids)")
+    suspend fun deleteByIds(ids: List<Long>)
+
+    @Query("DELETE FROM expense_lines")
+    suspend fun deleteAll()
+
+    @Query("DELETE FROM expense_lines WHERE transaction_id = :transactionId")
+    suspend fun deleteForTransaction(transactionId: Long)
+
+    @Query("SELECT COUNT(*) FROM expense_lines WHERE category_id = :categoryId")
+    suspend fun countForCategory(categoryId: Long): Int
+
+    @Query(
+        "SELECT COUNT(*) FROM expense_lines l JOIN transactions t ON t.id = l.transaction_id " +
+            "WHERE l.category_id = :categoryId AND t.is_private = :privateSpace",
+    )
+    suspend fun countForCategoryInSpace(categoryId: Long, privateSpace: Boolean): Int
 }

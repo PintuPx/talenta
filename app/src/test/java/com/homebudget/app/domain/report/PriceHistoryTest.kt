@@ -121,4 +121,40 @@ class PriceHistoryTest {
         val items = PriceHistory.build(listOf(line("Sugar", 4_800, d1), line("Milk", 100, d1)))
         assertEquals(items, PriceHistory.search(items, "  "))
     }
+
+    @Test
+    fun `price per unit compares kg with g and keeps pcs apart`() {
+        val items = PriceHistory.build(
+            listOf(
+                PurchasedLine("Rice", 12_000, d1, "Shop A", quantityMilli = 2_000, unit = "KG", source = PurchaseSource.Bill(7)),
+                PurchasedLine("Rice", 3_500, d2, "Shop B", quantityMilli = 500_000, unit = "G", source = PurchaseSource.Expense(9)),
+                PurchasedLine("Rice", 1_000, d3, "Shop A", quantityMilli = 2_000, unit = "PCS"),
+            ),
+        )
+        assertEquals(2, items.size)
+        val kg = items.first { it.unit == com.homebudget.app.domain.inventory.StockUnit.KG }
+        assertEquals(listOf(6_000L, 7_000L), kg.points.map { it.price }) // ₹60/kg, then 500 g for ₹35 = ₹70/kg
+        assertEquals(listOf(12_000L, 3_500L), kg.points.map { it.amount })
+        assertEquals(listOf(PurchaseSource.Bill(7), PurchaseSource.Expense(9)), kg.points.map { it.source })
+        assertEquals(16, kg.changePercent)
+        val pcs = items.first { it.unit == com.homebudget.app.domain.inventory.StockUnit.PCS }
+        assertEquals(listOf(500L), pcs.points.map { it.price })
+    }
+
+    @Test
+    fun `lines without a unit count per 1 and form their own history`() {
+        val items = PriceHistory.build(
+            listOf(
+                line("Milk", 3_000, d1), // no quantity: counts as 1
+                PurchasedLine("Milk", 15_000, d2, "Fresh Mart", quantityMilli = 5_000), // 5, no unit: ₹30 each
+                PurchasedLine("Milk", 6_000, d3, "Fresh Mart", quantityMilli = 2_000, unit = "L"),
+            ),
+        )
+        assertEquals(2, items.size)
+        val noUnit = items.first { it.unit == null }
+        assertEquals(listOf(3_000L, 3_000L), noUnit.points.map { it.price })
+        assertNull(noUnit.changePercent?.takeIf { it != 0 })
+        val litre = items.first { it.unit == com.homebudget.app.domain.inventory.StockUnit.L }
+        assertEquals(3_000L, litre.latest)
+    }
 }

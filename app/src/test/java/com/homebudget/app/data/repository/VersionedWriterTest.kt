@@ -99,6 +99,35 @@ class VersionedWriterTest {
     }
 
     @Test
+    fun aClosedMonthIsLockedForTheAdminInBothModes() = runTest {
+        // Owner rule 2026-12-01: locked for everyone, the Admin included; only reopening is allowed.
+        val month = YearMonth.of(2026, 11)
+        val repository = RoomMonthLockRepository(db, clock, writer)
+        repository.close(month)
+        val stored = month.toStoredMonth()
+        listOf(
+            WriteIdentity("me", "You", FamilyRole.ADMIN, AppMode.PERSONAL),
+            WriteIdentity("admin", "Admin", FamilyRole.ADMIN, AppMode.SHARED),
+        ).forEach { who ->
+            identity.value = who
+            listOf("ADD", "EDIT", "DELETE").forEach { kind ->
+                assertEquals(
+                    "${who.appMode} $kind",
+                    WriteResult.BLOCKED_MONTH_CLOSED,
+                    writer.apply(change("locked-$kind-${who.appMode}", kind = kind, month = stored)),
+                )
+            }
+        }
+        assertTrue(db.entityVersionDao().getAll().none { it.entityType == "transaction" })
+        val refused = runCatching { WriteResult.BLOCKED_MONTH_CLOSED.requireAccepted() }.exceptionOrNull()
+        assertEquals("This month is closed. Reopen the month to make changes.", refused?.message)
+
+        repository.reopen(month)
+        assertFalse(repository.isClosed(month))
+        assertEquals(WriteResult.APPLIED, writer.apply(change("after-reopen", kind = "ADD", month = stored)))
+    }
+
+    @Test
     fun monthCloseAndReopenAreVersionedAndIdempotent() = runTest {
         val month = YearMonth.of(2026, 11)
         val repository = RoomMonthLockRepository(db, clock, writer)

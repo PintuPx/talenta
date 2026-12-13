@@ -21,6 +21,7 @@ import com.homebudget.app.domain.model.TransactionType
 import com.homebudget.app.domain.monthclose.MonthLockRepository
 import com.homebudget.app.domain.money.Money
 import com.homebudget.app.domain.recurring.Recurrence
+import com.homebudget.app.domain.report.PurchaseSource
 import com.homebudget.app.domain.report.PurchasedLine
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flatMapLatest
@@ -399,6 +400,16 @@ class PurchaseRepository @Inject constructor(
     fun observePurchasedLines(): Flow<List<PurchasedLine>> =
         spaceProvider.current.flatMapLatest { db.billDao().observePurchasedLinesInSpace(it == Space.PRIVATE) }
             .map { rows ->
-                rows.map { PurchasedLine(it.description, it.amount, FloatingTime.fromStored(it.billDate).toLocalDate(), it.merchant) }
+                rows.map {
+                    PurchasedLine(
+                        it.description, it.amount, FloatingTime.fromStored(it.billDate).toLocalDate(), it.merchant,
+                        quantityMilli = it.quantityMilli, unit = it.unit,
+                        source = when {
+                            it.billId != null -> PurchaseSource.Bill(it.billId)
+                            it.transactionId != null -> PurchaseSource.Expense(it.transactionId)
+                            else -> null
+                        },
+                    )
+                }
             }
 }

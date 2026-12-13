@@ -19,6 +19,7 @@ import com.homebudget.app.data.repository.PurchaseRepository
 import com.homebudget.app.data.repository.RecurringRepository
 import com.homebudget.app.data.repository.TransactionRepository
 import com.homebudget.app.data.settings.SettingsRepository
+import com.homebudget.app.domain.backup.BackupFile
 import com.homebudget.app.domain.backup.BackupDecodeResult
 import com.homebudget.app.domain.backup.BackupStorage
 import com.homebudget.app.domain.backup.BackupValidator
@@ -467,7 +468,7 @@ class PlanningRepositoryTest {
     fun snapshotIncludesRulesAndTransactionLinks() = runTest {
         val id = recurring.save(rentRule())
         val snapshot = backupRepo().createSnapshot()
-        assertEquals(8, snapshot.formatVersion)
+        assertEquals(BackupFile.CURRENT_FORMAT_VERSION, snapshot.formatVersion)
         assertEquals(1, snapshot.recurringRules.size)
         val r = snapshot.recurringRules.single()
         assertEquals(id, r.id)
@@ -511,7 +512,7 @@ class PlanningRepositoryTest {
 
         backup.exportTo("variable-bill")
         val file = (backup.inspect("variable-bill") as BackupDecodeResult.Valid).file
-        assertEquals(8, file.formatVersion)
+        assertEquals(BackupFile.CURRENT_FORMAT_VERSION, file.formatVersion)
         assertTrue(file.recurringRules.single().amountChanges)
 
         recurring.delete(id)

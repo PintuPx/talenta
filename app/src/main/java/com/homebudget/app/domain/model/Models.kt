@@ -86,6 +86,27 @@ data class Transaction(
     val billId: Long? = null,
     /** Set when the transaction was added automatically by a [RecurringRule]. */
     val recurringId: Long? = null,
+    /**
+     * v6: item lines entered with Add items. Empty = one group ([categoryId]), as before. When not
+     * empty, [categoryId] is null and the lines' amounts add up to [amount] (checked on save).
+     */
+    val lines: List<ExpenseLine> = emptyList(),
+)
+
+/**
+ * One item line of an expense, e.g. "Milk" ₹60.00 in group Dairy. [uid] stays the same while the
+ * line is edited, so unchanged lines keep their stored ids. [systemAdded] is set only by the Missed
+ * item check, never by typing.
+ */
+data class ExpenseLine(
+    val id: Long = 0,
+    val uid: String = java.util.UUID.randomUUID().toString(),
+    val item: String,
+    val categoryId: Long,
+    val amount: Long,
+    val quantityMilli: Long? = null,
+    val unit: String? = null,
+    val systemAdded: Boolean = false,
 )
 
 enum class BillStatus {
@@ -111,6 +132,12 @@ data class Bill(
     val status: BillStatus = BillStatus.DRAFT,
     val createdAt: Long = 0,
     val updatedAt: Long = 0,
+    /** v6: started from Scan bill; set once when the bill is created, never changed. */
+    val scanned: Boolean = false,
+    /** v6: number printed on the receipt; never a key and not unique. */
+    val receiptNumber: String? = null,
+    /** v6: kept for warranty until this date; null = not kept. */
+    val keepUntil: LocalDateTime? = null,
 )
 
 /** One line on a bill, e.g. "Veggie" ₹40.00 → group Vegetables (main group Groceries). */
@@ -123,6 +150,11 @@ data class BillItem(
     val categoryId: Long?,
     /** False when the user excluded the line (e.g. an OCR misread); it is kept but not posted. */
     val included: Boolean = true,
+    /** v6: quantity in thousandths; null = not given. */
+    val quantityMilli: Long? = null,
+    val unit: String? = null,
+    /** v6: added by the Missed item check; left out of Item prices. */
+    val systemAdded: Boolean = false,
 )
 
 /** A learned "item name → category" mapping, recorded each time the user approves a bill. */

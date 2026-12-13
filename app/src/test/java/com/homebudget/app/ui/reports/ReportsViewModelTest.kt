@@ -162,4 +162,105 @@ class ReportsViewModelTest {
         vm.setItemQuery("x".repeat(80))
         assertEquals(50, vm.itemSearchText.length)
     }
+
+    /** "Sugar" bought in kg, in pcs and with no quantity: three histories that share one key. */
+    private fun seedSugar() = runBlocking {
+        val bills = BillRepository(db, clock, BillImageStore(ApplicationProvider.getApplicationContext()), noOcr, repos.writer, repos.expenseFamily)
+        val cash = repos.accounts().observeAccounts().first().first().id
+        val cat = repos.categories().observeCategories().first().first { it.kind == CategoryKind.EXPENSE }.id
+        fun bill(day: Int, shop: String, item: BillItem) = runBlocking {
+            val id = bills.createDraft(null, cash)
+            bills.approve(bills.get(id)!!.copy(merchant = shop, billDate = LocalDateTime.of(2026, 11, day, 19, 5)), listOf(item))
+        }
+        bill(10, "Fresh Mart", BillItem(position = 0, description = "Sugar", amount = 9_600, categoryId = cat, quantityMilli = 2_000, unit = "KG"))
+        bill(12, "Fresh Mart", BillItem(position = 0, description = "Sugar", amount = 9_000, categoryId = cat, quantityMilli = 2_000, unit = "KG"))
+        bill(14, "Corner Shop", BillItem(position = 0, description = "Sugar", amount = 3_000, categoryId = cat, quantityMilli = 3_000, unit = "PCS"))
+        bill(16, "Corner Shop", BillItem(position = 0, description = "Sugar", amount = 5_000, categoryId = cat))
+    }
+
+    @Test
+    fun anItemIsSelectedByKeyAndUnit() {
+        seedSugar()
+        val vm = open()
+        waitFor { vm.state.value.items.size == 3 }
+
+        vm.selectItem("sugar", "PCS")
+        waitFor { vm.state.value.selectedItem?.unit?.name == "PCS" }
+        assertEquals(1_000L, vm.state.value.selectedItem!!.latest)
+
+        vm.selectItem("sugar", "KG")
+        waitFor { vm.state.value.selectedItem?.unit?.name == "KG" }
+        // 9,600 for 2 kg and 9,000 for 2 kg: per kg 4,800 and 4,500; the line in pcs is not mixed in.
+        assertEquals(listOf(4_800L, 4_500L), vm.state.value.selectedItem!!.points.map { it.price })
+
+        vm.selectItem("sugar", null)
+        waitFor { vm.state.value.selectedItem != null && vm.state.value.selectedItem!!.unit == null }
+        assertEquals(5_000L, vm.state.value.selectedItem!!.latest)
+
+        vm.selectItem(null)
+        waitFor { vm.state.value.selectedItem == null }
+    }
+
+    @Test
+    fun theSelectionSurvivesRecreationWithItsUnit() {
+        seedSugar()
+        val handle = SavedStateHandle()
+        val vm = open(handle)
+        waitFor { vm.state.value.items.size == 3 }
+        vm.selectItem("sugar", "PCS")
+
+        val again = open(handle)
+        waitFor { again.state.value.selectedItem?.unit?.name == "PCS" }
+    }
+
+    @Test
+    fun anOlderSavedKeyAloneSelectsTheNoUnitHistory() {
+        seedSugar()
+        val vm = open(SavedStateHandle(mapOf("reports_item_selected" to "sugar")))
+        waitFor { vm.state.value.selectedItem != null }
+        assertEquals(null, vm.state.value.selectedItem!!.unit)
+    }
+
+    @Test
+    fun anOlderSavedKeyAloneSelectsTheFirstMatchWhenThereIsNoNoUnitHistory() {
+        val histories = com.homebudget.app.domain.report.PriceHistory.build(
+            listOf(
+                com.homebudget.app.domain.report.PurchasedLine("Sugar", 9_600, java.time.LocalDate.of(2026, 11, 10), "A", 2_000, "KG"),
+                com.homebudget.app.domain.report.PurchasedLine("Sugar", 3_000, java.time.LocalDate.of(2026, 11, 14), "B", 3_000, "PCS"),
+            ),
+        )
+        assertEquals(histories.first(), histories.findSelected("sugar", null))
+        assertEquals(null, histories.findSelected("sugar", "PACK"))
+        assertEquals(null, histories.findSelected("rice", null))
+    }
+
+    @Test
+    fun theSavedSelectionEncodesKeyAndUnit() {
+        assertEquals("sugar" to null, decodeSelectedItem(encodeSelectedItem("sugar", null)))
+        assertEquals("sugar" to "KG", decodeSelectedItem(encodeSelectedItem("sugar", "KG")))
+        assertEquals(null to null, decodeSelectedItem(null))
+        assertEquals(null to null, decodeSelectedItem(""))
+    }
+
+    @Test
+    fun aPurchaseOpensItsBillOrItsExpense() {
+        val opened = mutableListOf<String>()
+        openPurchase(com.homebudget.app.domain.report.PurchaseSource.Bill(7), { opened += "bill $it" }, { opened += "expense $it" })
+        openPurchase(com.homebudget.app.domain.report.PurchaseSource.Expense(9), { opened += "bill $it" }, { opened += "expense $it" })
+        openPurchase(null, { opened += "bill $it" }, { opened += "expense $it" })
+        assertEquals(listOf("bill 7", "expense 9"), opened)
+    }
+
+    @Test
+    fun selectedPointsCarryTheBillTheyCameFrom() {
+        seedSugar()
+        val vm = open()
+        waitFor { vm.state.value.items.size == 3 }
+        vm.selectItem("sugar", "KG")
+        waitFor { vm.state.value.selectedItem?.unit?.name == "KG" }
+
+        val sources = vm.state.value.selectedItem!!.points.map { it.source }
+        assertTrue(sources.all { it is com.homebudget.app.domain.report.PurchaseSource.Bill })
+        assertEquals(2, sources.toSet().size)
+    }
 }

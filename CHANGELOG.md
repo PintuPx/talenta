@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased (0.4.0, in progress: batch A, Expense screen)
+**New**
+- **Add items** on New expense: one expense with item lines (item, group, amount, optional quantity). Totals, budgets, reports and Item prices count each line under its group; the Transactions list shows "N items"; History shows the lines; CSV export has one row per line.
+- **Quantity and rate:** type `5*30` in a line's amount to save ₹150 and quantity 5. The item icon on a line opens a sheet for quantity, unit and rate. Typing `5*30` in the Amount box of an expense without lines makes it one line.
+- **Missed item check:** when the lines don't add up to the total, Save (and Approve in bill review) offers to add the difference as a Missed item line, or to use the lines' total. It replaces "Add ₹X as a line".
+- **Duplicate confirmation:** saving a copy that matches its original asks "Duplicate this expense on ...?" first.
+
+**Improved**
+- **New expense screen layout:** required fields first, then **Optional information**, with a bottom bar showing Save (and Delete when editing).
+- **Refund switch:** stays visible and can be turned off, sits last among the optional fields, Save says "Save refund", and an info icon explains refunds.
+- **Amount field + − × ÷ row:** a typed sum is worked out when you open Category or another picker, the row hides with the keyboard, and the "= ₹…" result sits inside the field so the form no longer jumps.
+- **Tag chips** show the member count, e.g. "Fam (3)"; the split preview is gone.
+- **Discard changes?** asks before leaving add/edit transaction with unsaved changes, with Restore.
+- Typed values are kept on rotation and when Android closes the app, on add/edit transaction, the account, category and budget editors, the Budgets, Reports and Transactions filters, the Reports export choice, the budget category sheet and the Make inactive dialog.
+- **Reports → Item prices** shows the price per unit (kg, L, pcs) and opens the bill or expense a purchase came from.
+- **Closed months** are locked for everyone, the Admin included, in both modes; reopen the month to make changes.
+
+Not yet in this release: the bill card and Edit bill, receipt number, Keep for warranty, the bill review fixes.
+
 ## 0.3.1 (2026-12-06, build 7)
 **Fixed**
 - **Category** panel: the Default tab shows main groups first again; tap one to see its groups, with "All ‹main group›" first. Back goes up to the main groups, then closes the panel. (Changed in 0.3.0.)

@@ -1,5 +1,7 @@
 package com.homebudget.app.domain.backup
 
+import com.homebudget.app.domain.finance.ExpenseLineRules
+import com.homebudget.app.domain.finance.LineQuantity
 import com.homebudget.app.domain.inventory.InventoryItem
 import com.homebudget.app.domain.inventory.InventoryRules
 import com.homebudget.app.domain.inventory.RequestStatus
@@ -93,6 +95,7 @@ object BackupValidator {
             if (b.imageFile != null && !b.imageFile.matches(Regex("[A-Za-z0-9._-]+"))) return "Bill ${b.id} has an invalid photo name"
             try {
                 LocalDateTime.parse(b.billDate)
+                b.keepUntil?.let(LocalDateTime::parse)
             } catch (e: DateTimeParseException) {
                 return "Bill ${b.id} has an invalid date"
             }
@@ -102,6 +105,7 @@ object BackupValidator {
             if (i.id <= 0 || !billItemIds.add(i.id)) return "Duplicate or invalid bill item id ${i.id}"
             if (i.billId !in billIds) return "Bill item ${i.id} refers to a missing bill"
             if (i.amount < 0 || i.amount > Money.MAX_AMOUNT) return "Bill item ${i.id} has an invalid amount"
+            if (LineQuantity.problem(i.quantityMilli, i.unit) != null) return "Bill item ${i.id} has an invalid quantity or unit"
             if (i.categoryId != null && categoryKinds[i.categoryId] != CategoryKind.EXPENSE) {
                 return "Bill item ${i.id} refers to a missing or non-expense category"
             }
@@ -150,6 +154,8 @@ object BackupValidator {
         val privateBillIds = f.bills.filter { it.isPrivate }.map { it.id }.toSet()
         val privateRuleIds = f.recurringRules.filter { it.isPrivate }.map { it.id }.toSet()
         val txIds = HashSet<Long>()
+        val lineIds = HashSet<Long>()
+        val lineUids = HashSet<String>()
         for (t in f.transactions) {
             if (t.id <= 0 || !txIds.add(t.id)) return "Duplicate or invalid transaction id ${t.id}"
             val type = TransactionType.entries.firstOrNull { it.name == t.type } ?: return "Unknown transaction type '${t.type}'"
@@ -168,6 +174,7 @@ object BackupValidator {
             } catch (e: DateTimeParseException) {
                 return "Transaction ${t.id} has an invalid date"
             }
+            if (t.lines.isNotEmpty()) checkLines(t, type, categoryKinds, lineIds, lineUids)?.let { return it }
             when (type) {
                 TransactionType.TRANSFER -> {
                     val to = t.toAccountId ?: return "Transfer ${t.id} has no destination account"
@@ -180,6 +187,8 @@ object BackupValidator {
                         return "Income or expense ${t.id} cannot use an investment account"
                     }
                     if (t.toAccountId != null) return "Transaction ${t.id} must not have a destination account"
+                    // v9: an expense with lines has no group of its own (checkLines did the rest).
+                    if (t.lines.isNotEmpty()) continue
                     val catId = t.categoryId ?: return "Transaction ${t.id} has no category"
                     val kind = categoryKinds[catId] ?: return "Transaction ${t.id} refers to a missing category"
                     val expected = if (type == TransactionType.INCOME) CategoryKind.INCOME else CategoryKind.EXPENSE
@@ -376,6 +385,41 @@ object BackupValidator {
         false
     }
 
+    /**
+     * v9 expense lines: only on an expense that is not a refund or repeating entry, never together with
+     * a group of its own; each line above 0 in an expense group, all adding up to the amount; ids and
+     * uids unique across the file.
+     */
+    private fun checkLines(
+        t: BackupTransaction,
+        type: TransactionType,
+        categoryKinds: Map<Long, CategoryKind>,
+        lineIds: MutableSet<Long>,
+        lineUids: MutableSet<String>,
+    ): String? {
+        if (type != TransactionType.EXPENSE || t.isRefund || t.recurringId != null) {
+            return "Transaction ${t.id} has items but is not an expense that can have them"
+        }
+        if (t.categoryId != null) return "Expense ${t.id} has both a group and items"
+        // The same rules as saving (bill expenses, count, amounts, sum, item length, quantity and unit).
+        ExpenseLineRules.problem(
+            isExpense = true, isRefund = false, isRepeating = false, hasOwnGroup = false,
+            fromBill = t.billId != null,
+            amount = t.amount,
+            lines = t.lines.map { ExpenseLineRules.Line(it.item, it.amount, it.quantityMilli, it.unit) },
+        )?.let { return "Expense ${t.id}: $it" }
+        for (line in t.lines) {
+            if (line.id <= 0 || line.id > BackupLimits.MAX_ID || !lineIds.add(line.id)) {
+                return "Duplicate or invalid item id ${line.id}"
+            }
+            if (line.uid.isBlank() || !lineUids.add(line.uid)) return "Items have missing or duplicate identities"
+            if (categoryKinds[line.categoryId] != CategoryKind.EXPENSE) {
+                return "Expense ${t.id} has an item with a missing or non-expense group"
+            }
+        }
+        return null
+    }
+
     /** Row counts, id ranges and text lengths, checked before anything else. */
     private fun checkLimits(f: BackupFile): String? {
         val lists = listOf(
@@ -384,6 +428,7 @@ object BackupValidator {
             f.familyPeople, f.familyTags, f.familyTagMembers, f.transactionMembers, f.investmentValues,
         )
         if (lists.any { it.size > BackupLimits.MAX_ROWS }) return "The backup has too many rows"
+        if (f.transactions.sumOf { it.lines.size.toLong() } > BackupLimits.MAX_ROWS) return "The backup has too many rows"
 
         val ids = sequenceOf(
             f.accounts.map { it.id }, f.categories.map { it.id }, f.transactions.map { it.id },
@@ -412,12 +457,17 @@ object BackupValidator {
         }
         if (f.bills.any {
                 tooLong(it.merchant, payee) || tooLong(it.ocrText, BackupLimits.MAX_OCR_TEXT) ||
-                    tooLong(it.imageFile, short) || tooLong(it.uid, short)
+                    tooLong(it.imageFile, short) || tooLong(it.uid, short) || tooLong(it.receiptNumber, short)
             }
         ) {
             return "A bill has text that is too long"
         }
-        if (f.billItems.any { tooLong(it.description, short) || tooLong(it.uid, short) }) return "A bill line has text that is too long"
+        if (f.billItems.any { tooLong(it.description, short) || tooLong(it.uid, short) || tooLong(it.unit, short) }) {
+            return "A bill line has text that is too long"
+        }
+        if (f.transactions.any { t -> t.lines.any { tooLong(it.item, short) || tooLong(it.unit, short) || tooLong(it.uid, short) } }) {
+            return "An item has text that is too long"
+        }
         if (f.itemRules.any { tooLong(it.key, short) || tooLong(it.uid, short) }) return "A learned rule has text that is too long"
         if (f.budgets.any { tooLong(it.uid, short) }) return "A budget has an invalid identity"
         if (f.inventoryItems.any { tooLong(it.name, name) || tooLong(it.note, note) }) return "A stock item has text that is too long"

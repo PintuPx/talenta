@@ -19,9 +19,12 @@ import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.annotation.Config
 
 /** The Repeat field, its save label and the "added by a repeating transaction" chip. */
 @RunWith(AndroidJUnit4::class)
+// Taller than the default: the Add items row (or its reason line) under Group needs the room for the pinned bar to show at once.
+@Config(qualifiers = "w320dp-h720dp")
 class RepeatFieldTest {
 
     @get:Rule val compose = createComposeRule()
@@ -40,7 +43,7 @@ class RepeatFieldTest {
         sourceRecurringId: Long? = null,
     ) = EditFormState(
         loading = false, editingId = editingId, billId = billId, recurringId = recurringId, repeat = repeat,
-        sourceRecurringId = sourceRecurringId, accountId = 1, allAccounts = listOf(cash), allCategories = listOf(food),
+        sourceRecurringId = sourceRecurringId, optionalExpanded = true, accountId = 1, allAccounts = listOf(cash), allCategories = listOf(food),
     )
 
     @Test

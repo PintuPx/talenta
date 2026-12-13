@@ -120,18 +120,19 @@ class GuardrailTest {
                 "RecurringRuleEntity", "TransactionEntity",
                 "EntityVersionEntity", "MonthLockEntity", "MemberEntity", "SyncStateEntity",
                 "FamilyPersonEntity", "FamilyTagEntity", "FamilyTagMemberEntity",
-                "TransactionMemberEntity", "InvestmentValueEntity",
+                "TransactionMemberEntity", "InvestmentValueEntity", "ExpenseLineEntity",
             ),
             entities,
         )
-        assertEquals("Database version", 5, AppDatabase.VERSION)
-        assertEquals("Backup format version", 8, BackupFile.CURRENT_FORMAT_VERSION)
+        assertEquals("Database version", 6, AppDatabase.VERSION)
+        assertEquals("Backup format version", 9, BackupFile.CURRENT_FORMAT_VERSION)
 
         val clear = File(mainSrc, "com/homebudget/app/data/repository/Repositories.kt").readText().substringAfter("fun deleteAllRows")
         // Every DAO (one or more tables each) must be cleared by clear-all, sync_state included.
         listOf(
             "transactionDao", "recurringDao", "billDao", "itemRuleDao", "budgetDao", "accountDao", "categoryDao",
             "entityVersionDao", "monthLockDao", "memberDao", "syncStateDao", "familyAllocationDao", "investmentValueDao",
+            "expenseLineDao",
         ).forEach {
             assertTrue("deleteAllRows must clear $it", clear.contains("db.$it()"))
         }
@@ -144,6 +145,7 @@ class GuardrailTest {
         listOf(
             "accountDao", "categoryDao", "transactionDao", "budgetDao", "billDao", "itemRuleDao", "recurringDao",
             "entityVersionDao", "monthLockDao", "memberDao", "familyAllocationDao", "investmentValueDao",
+            "expenseLineDao",
         ).forEach {
             assertTrue("BackupRepository must export and restore $it", Regex("""db\.$it\(\)""").findAll(backup).count() >= 2)
         }

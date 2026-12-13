@@ -51,6 +51,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -80,8 +81,14 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.serialization.Serializable
+import com.homebudget.app.ui.common.readDraft
+import com.homebudget.app.ui.common.writeDraft
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -98,6 +105,18 @@ data class CategoryEditor(
     val parentId: Long? = null,
     /** A main group that has groups cannot itself become a group. */
     val hasGroups: Boolean = false,
+)
+
+/** The category editor as saved state: typed name, choices and which category is open. */
+@Serializable
+internal data class CategoryEditorDraft(
+    val id: Long = 0,
+    val name: String = "",
+    val kind: String = CategoryKind.EXPENSE.name,
+    val iconKey: String = "misc",
+    val colorArgb: Long = 0,
+    val active: Boolean = true,
+    val parentId: Long? = null,
 )
 
 /** Rearrange mode: draft orders by list key (see [rearrangeKey]) and the main group whose groups are open. */
@@ -215,11 +234,48 @@ class CategoriesViewModel @Inject constructor(
     /** The new category's id after a save that came from the panel, or null when that was cancelled. */
     val created = _created.receiveAsFlow()
 
+    /** Saved-state writes wait until the saved editor is restored, so the empty start can't erase it. */
+    private var editorRestored = false
+
+    private fun persistEditor(e: CategoryEditor?) {
+        if (!editorRestored) return
+        savedStateHandle.writeDraft(
+            EDITOR_KEY,
+            CategoryEditorDraft.serializer(),
+            e?.let { CategoryEditorDraft(it.id, it.name, it.kind.name, it.iconKey, it.colorArgb, it.active, it.parentId) },
+        )
+    }
+
     init {
+        // After rotation or process death the editor comes back from the saved state; a category that no
+        // longer exists closes it quietly. A new category is restored at once, an existing one once it is found.
+        val draft = savedStateHandle.readDraft(EDITOR_KEY, CategoryEditorDraft.serializer())
+        val draftKind = draft?.let { d -> CategoryKind.entries.firstOrNull { it.name == d.kind } }
+        if (draft != null && draftKind != null && draft.id != 0L) {
+            viewModelScope.launch {
+                val all = runCatching { repository.observeCategories().first() }.getOrNull().orEmpty()
+                if (all.any { it.id == draft.id } && editor.value == null) {
+                    editor.value = CategoryEditor(
+                        draft.id, draft.name, draftKind, draft.iconKey, draft.colorArgb, draft.active,
+                        parentId = draft.parentId, hasGroups = all.any { it.parentId == draft.id },
+                    )
+                }
+                editorRestored = true
+                persistEditor(editor.value)
+            }
+        } else {
+            if (draft != null && draftKind != null) {
+                editor.value = CategoryEditor(
+                    name = draft.name, kind = draftKind, iconKey = draft.iconKey, colorArgb = draft.colorArgb,
+                    active = draft.active, parentId = draft.parentId,
+                )
+            }
+            editorRestored = true
+        }
         val name = savedStateHandle.get<String>("createName")
         // Open the prefilled editor once; after rotation or process death the flag stops a second opening.
         // Process death keeps the handle but not the editor: while the panel flow is still open, reopen it.
-        if (name != null && (savedStateHandle.get<Boolean>(PREFILLED_KEY) != true || fromPanel)) {
+        if (editor.value == null && name != null && (savedStateHandle.get<Boolean>(PREFILLED_KEY) != true || fromPanel)) {
             savedStateHandle[PREFILLED_KEY] = true
             val kind = runCatching { CategoryKind.valueOf(savedStateHandle.get<String>("createKind").orEmpty()) }
                 .getOrDefault(CategoryKind.EXPENSE)
@@ -227,6 +283,7 @@ class CategoriesViewModel @Inject constructor(
             savedStateHandle[FROM_PANEL_KEY] = true
             editor.value = CategoryEditor(name = name.trim().take(MAX_NAME), kind = kind)
         }
+        editor.onEach { persistEditor(it) }.launchIn(viewModelScope)
     }
 
     fun create(kind: CategoryKind) { editor.value = CategoryEditor(kind = kind) }
@@ -271,6 +328,7 @@ class CategoriesViewModel @Inject constructor(
     }
 
     private companion object {
+        const val EDITOR_KEY = "categories_editor"
         const val FROM_PANEL_KEY = "createFromPanel"
         const val PREFILLED_KEY = "createPrefilled"
         const val MAX_NAME = 40
@@ -292,7 +350,7 @@ fun CategoriesScreen(
     val all by vm.categories.collectAsStateWithLifecycle()
     val editor by vm.editor.collectAsStateWithLifecycle()
     val rearrange by vm.rearrange.collectAsStateWithLifecycle()
-    var tab by remember { mutableStateOf(CategoryKind.EXPENSE) }
+    var tab by rememberSaveable { mutableStateOf(CategoryKind.EXPENSE) }
     val openParent = rearrange?.openParent
     val parentName = all?.firstOrNull { it.id == openParent }?.name
 
@@ -450,7 +508,7 @@ private fun CategoryRow(c: Category, indent: Boolean, vm: CategoriesViewModel) {
 
 @Composable
 private fun CategoryEditorDialog(e: CategoryEditor, all: List<Category>, vm: CategoriesViewModel) {
-    var pickParent by remember { mutableStateOf(false) }
+    var pickParent by rememberSaveable { mutableStateOf(false) }
     val mains = all.filter { it.kind == e.kind && it.parentId == null && it.id != e.id }
     val parentName = e.parentId?.let { p -> all.firstOrNull { it.id == p }?.name }
     AlertDialog(

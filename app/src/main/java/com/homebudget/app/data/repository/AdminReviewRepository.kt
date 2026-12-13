@@ -1,5 +1,6 @@
 package com.homebudget.app.data.repository
 
+import com.homebudget.app.domain.finance.ExpenseLineRules
 import androidx.room.withTransaction
 import com.homebudget.app.data.bill.BillRepository
 import com.homebudget.app.data.db.AccountSnapshot
@@ -9,6 +10,8 @@ import com.homebudget.app.data.db.BillSnapshot
 import com.homebudget.app.data.db.BudgetSnapshot
 import com.homebudget.app.data.db.CategorySnapshot
 import com.homebudget.app.data.db.EntityVersionEntity
+import com.homebudget.app.data.db.ExpenseLineSnapshot
+import com.homebudget.app.data.db.lineEntities
 import com.homebudget.app.data.db.FamilyPersonSnapshot
 import com.homebudget.app.data.db.FamilyTagMemberSnapshot
 import com.homebudget.app.data.db.FamilyTagSnapshot
@@ -22,17 +25,24 @@ import com.homebudget.app.data.db.TransactionSnapshot
 import com.homebudget.app.data.db.TransactionMemberSnapshot
 import com.homebudget.app.data.db.SyncStateEntity
 import com.homebudget.app.data.db.toEntity
+import com.homebudget.app.data.settings.CurrencyProvider
+import com.homebudget.app.data.settings.DefaultCurrencyProvider
+import com.homebudget.app.domain.money.MoneyFormatter
 import com.homebudget.app.domain.model.AccountType
+import com.homebudget.app.domain.model.CategoryKind
+import com.homebudget.app.domain.model.TransactionType
 import com.homebudget.app.domain.review.AdminReviewRepository as AdminReviewRepositoryContract
 import com.homebudget.app.domain.review.AdminReviewRequest
 import com.homebudget.app.domain.review.ProposedChange
 import com.homebudget.app.domain.review.SkippedBulkChangeNotice
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -48,6 +58,7 @@ class RoomAdminReviewRepository @Inject constructor(
     private val clock: Clock,
     private val writer: VersionedWriter,
     private val bills: BillRepository,
+    private val currencyProvider: CurrencyProvider = DefaultCurrencyProvider,
 ) : AdminReviewRepositoryContract {
     private val versions = db.entityVersionDao()
     private val snapshotCodec = Json { ignoreUnknownKeys = true }
@@ -55,6 +66,7 @@ class RoomAdminReviewRepository @Inject constructor(
     override fun observePending(): Flow<List<AdminReviewRequest>> =
         combine(versions.observePendingShared(), versions.observeAll()) { pending, all ->
             val uidLabels = loadEntityLabels()
+            val money = MoneyFormatter(currencyProvider.currencyCode.first())
             pending.map { request ->
                 val latest = all.filter {
                     !it.isPrivate && it.entityType == request.entityType && it.entityUid == request.entityUid &&
@@ -65,7 +77,7 @@ class RoomAdminReviewRepository @Inject constructor(
                         it.version == request.baseVersion && it.status == "APPROVED"
                 }
                 val displayBase = if (latest?.version != request.baseVersion) latest?.snapshot ?: base?.snapshot else base?.snapshot
-                val changes = changes(displayBase, request.snapshot, uidLabels)
+                val changes = changes(displayBase, request.snapshot, uidLabels, money)
                 val displayedChanges = changes.map {
                     ProposedChange(it.field.asFieldLabel(), it.oldValue, it.newValue, it.field)
                 } + if (request.kind == "MAKE_PRIVATE") {
@@ -371,13 +383,16 @@ class RoomAdminReviewRepository @Inject constructor(
                 requireSpaceChangeUid(snapshot.uid, entityUid, snapshot.isPrivate, allowPrivate)
                 val old = db.transactionDao().getAll().firstOrNull { it.uid == entityUid }
                 old?.let { requireSharedRow(it.isPrivate) }
+                // Lines (v6) are deleted with their transaction (CASCADE) and written with it here.
                 if (deleted) old?.let { db.transactionDao().delete(it.id) }
                 else if (old == null) {
                     val id = db.transactionDao().insert(snapshot.toEntity(localRefs))
-                    return snapshotCodec.encodeToString(snapshot.copy(id = id))
+                    val lines = writeSnapshotLines(snapshot, localRefs, id)
+                    return snapshotCodec.encodeToString(snapshot.copy(id = id, lines = lines))
                 } else {
                     db.transactionDao().update(snapshot.toEntity(localRefs, old.id))
-                    return snapshotCodec.encodeToString(snapshot.copy(id = old.id))
+                    val lines = writeSnapshotLines(snapshot, localRefs, old.id)
+                    return snapshotCodec.encodeToString(snapshot.copy(id = old.id, lines = lines))
                 }
             }
             "bill" -> {
@@ -558,13 +573,15 @@ class RoomAdminReviewRepository @Inject constructor(
         oldJson: String?,
         newJson: String,
         uidLabels: Map<String, String> = emptyMap(),
+        money: MoneyFormatter = MoneyFormatter(MoneyFormatter.DEFAULT_CURRENCY),
     ): List<RawChange> =
-        changes(oldJson?.let(::parseObject) ?: JsonObject(emptyMap()), parseObject(newJson), uidLabels)
+        changes(oldJson?.let(::parseObject) ?: JsonObject(emptyMap()), parseObject(newJson), uidLabels, money)
 
     private fun changes(
         old: JsonObject,
         new: JsonObject,
         uidLabels: Map<String, String> = emptyMap(),
+        money: MoneyFormatter = MoneyFormatter(MoneyFormatter.DEFAULT_CURRENCY),
     ): List<RawChange> =
         (old.keys + new.keys).asSequence()
             .filterNot(::isInternalField)
@@ -574,8 +591,8 @@ class RoomAdminReviewRepository @Inject constructor(
                 val after = new[field] ?: JsonNull
                 if (before == after) null else RawChange(
                     field,
-                    before.display(field, uidLabels),
-                    after.display(field, uidLabels),
+                    before.display(field, uidLabels, money),
+                    after.display(field, uidLabels, money),
                     after,
                 )
             }
@@ -604,6 +621,7 @@ class RoomAdminReviewRepository @Inject constructor(
         "billUid" -> "Bill"
         "recurringUid" -> "Repeating transaction"
         "memberId" -> "Member"
+        ExpenseLinesText.FIELD -> ExpenseLinesText.LABEL
         else -> replace(Regex("([a-z])([A-Z])"), "$1 $2")
             .replace('_', ' ')
             .lowercase()
@@ -632,6 +650,55 @@ class RoomAdminReviewRepository @Inject constructor(
         mapOf("uid" to JsonPrimitive(uid), "tombstone" to JsonPrimitive(true)),
     ).toString()
 
+    /**
+     * Replaces the stored lines of transaction [transactionId] with the snapshot's lines (v6), keeping the
+     * ids of lines whose uid is unchanged. The member's own checks don't run again at approval, so the
+     * line rules are checked here too. Returns the lines as stored, for the approved snapshot.
+     */
+    private suspend fun writeSnapshotLines(
+        snapshot: TransactionSnapshot,
+        localRefs: LocalEntityReferences,
+        transactionId: Long,
+    ): List<ExpenseLineSnapshot> {
+        val lineDao = db.expenseLineDao()
+        val existing = lineDao.getForTransaction(transactionId)
+        if (snapshot.lines.isNotEmpty()) {
+            // The same rules as saving, so an approved change can't store lines a backup would refuse.
+            ExpenseLineRules.problem(
+                isExpense = snapshot.type == TransactionType.EXPENSE.name,
+                isRefund = snapshot.isRefund,
+                isRepeating = snapshot.recurringUid != null,
+                hasOwnGroup = snapshot.categoryUid != null,
+                fromBill = snapshot.billUid != null,
+                amount = snapshot.amount,
+                lines = snapshot.lines.map { ExpenseLineRules.Line(it.item, it.amount, it.quantityMilli, it.unit) },
+            )?.let { throw IntegrityException(it) }
+            if (snapshot.lines.map { it.uid }.toSet().size != snapshot.lines.size) {
+                throw IntegrityException("An item appears twice")
+            }
+        }
+        val ownIds = existing.associate { it.uid to it.id }
+        val wanted = snapshot.lineEntities(localRefs, transactionId, ownIds)
+        wanted.forEach { line ->
+            val category = db.categoryDao().getById(line.categoryId)
+            if (category == null || category.kind != CategoryKind.EXPENSE) {
+                throw IntegrityException("An item's group is missing or not an expense group")
+            }
+        }
+        val wantedUids = wanted.map { it.uid }.toSet()
+        lineDao.deleteByIds(existing.filter { it.uid !in wantedUids }.map { it.id })
+        lineDao.updateAll(wanted.filter { it.id != 0L })
+        lineDao.insertAll(wanted.filter { it.id == 0L })
+        return lineDao.getForTransaction(transactionId).map { stored ->
+            ExpenseLineSnapshot(
+                id = stored.id, uid = stored.uid, position = stored.position, item = stored.item,
+                categoryUid = snapshot.lines.first { it.uid == stored.uid }.categoryUid,
+                amount = stored.amount, quantityMilli = stored.quantityMilli, unit = stored.unit,
+                systemAdded = stored.systemAdded,
+            )
+        }
+    }
+
     private fun requireSharedRow(isPrivate: Boolean) {
         if (isPrivate) throw IntegrityException("A private-space row cannot be changed through shared review")
     }
@@ -640,7 +707,17 @@ class RoomAdminReviewRepository @Inject constructor(
         if (snapshotUid != requestedUid) throw IntegrityException("The snapshot does not match the requested entry")
     }
 
-    private fun JsonElement.display(field: String, uidLabels: Map<String, String>): String = when (this) {
+    private fun JsonElement.display(
+        field: String,
+        uidLabels: Map<String, String>,
+        money: MoneyFormatter = MoneyFormatter(MoneyFormatter.DEFAULT_CURRENCY),
+    ): String = when {
+        this is JsonArray && field == ExpenseLinesText.FIELD ->
+            ExpenseLinesText.format(this, money) { uid -> uidLabels[uid] ?: "Linked entry ${uid.take(8)}" }
+        else -> displayPlain(field, uidLabels)
+    }
+
+    private fun JsonElement.displayPlain(field: String, uidLabels: Map<String, String>): String = when (this) {
         JsonNull -> "—"
         is JsonPrimitive -> if (field.endsWith("Uid") || field == "memberId") {
             uidLabels[content] ?: "Linked entry ${content.take(8)}"

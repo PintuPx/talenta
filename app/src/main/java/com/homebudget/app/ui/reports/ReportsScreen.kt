@@ -44,7 +44,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -57,7 +57,14 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.homebudget.app.FeatureFlags
+import com.homebudget.app.domain.finance.LineQuantity
+import com.homebudget.app.domain.inventory.StockUnit
 import com.homebudget.app.domain.report.ItemPriceHistory
+import com.homebudget.app.domain.report.PricePoint
+import com.homebudget.app.domain.report.PurchaseSource
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.ui.platform.testTag
 import com.homebudget.app.domain.family.FamilyReportFilter
 import com.homebudget.app.ui.common.CategoryBadge
 import com.homebudget.app.ui.common.CategoryIcons
@@ -81,11 +88,13 @@ private val shortDate = DateTimeFormatter.ofPattern("d MMM yy")
 @Composable
 fun ReportsScreen(
     onOpenBudgets: () -> Unit,
+    onOpenBill: (Long) -> Unit = {},
+    onOpenExpense: (Long) -> Unit = {},
     vm: ReportsViewModel = hiltViewModel(),
 ) {
     val state by vm.state.collectAsStateWithLifecycle()
-    var exportAsk by remember { mutableStateOf(false) }
-    var exportAll by remember { mutableStateOf(false) }
+    var exportAsk by rememberSaveable { mutableStateOf(false) }
+    var exportAll by rememberSaveable { mutableStateOf(false) }
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
         uri?.let { vm.exportCsv(it.toString(), exportAll) }
     }
@@ -111,7 +120,7 @@ fun ReportsScreen(
                 item { SummaryCard(state) }
                 item { TrendCard(state, vm::selectTrend) }
                 item { BreakdownCard(state, vm::drillInto) }
-                item { PriceCard(state, vm) }
+                item { PriceCard(state, vm, onOpenBill, onOpenExpense) }
                 item { Spacer(Modifier.height(16.dp)) }
             }
         }
@@ -364,12 +373,15 @@ private fun BreakdownCard(state: ReportsUiState, onDrill: (Long?) -> Unit) {
 }
 
 @Composable
-private fun PriceCard(state: ReportsUiState, vm: ReportsViewModel) {
+private fun PriceCard(state: ReportsUiState, vm: ReportsViewModel, onOpenBill: (Long) -> Unit, onOpenExpense: (Long) -> Unit) {
     val fmt = LocalMoneyFormatter.current
     val selected = state.selectedItem
     ReportCard("Item prices") {
         if (selected != null) {
-            PriceHistoryView(selected, state.selection.pricePointSelected, vm::selectPricePoint)
+            PriceHistoryView(
+                selected, state.selection.pricePointSelected, vm::selectPricePoint,
+                onOpenPurchase = { source -> openPurchase(source, onOpenBill, onOpenExpense) },
+            )
             TextButton(onClick = { vm.selectItem(null) }) { Text("Back to items") }
             return@ReportCard
         }
@@ -398,11 +410,11 @@ private fun PriceCard(state: ReportsUiState, vm: ReportsViewModel) {
         }
         state.items.take(12).forEach { item ->
             Row(
-                Modifier.fillMaxWidth().clickable { vm.selectItem(item.key) }.padding(vertical = 6.dp),
+                Modifier.fillMaxWidth().clickable { vm.selectItem(item.key, item.unit?.name) }.padding(vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(Modifier.weight(1f)) {
-                    Text(item.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(itemTitle(item), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
                         "${item.points.size} purchase${if (item.points.size == 1) "" else "s"} · last ${item.points.last().date.format(shortDate)}",
                         style = MaterialTheme.typography.bodySmall,
@@ -415,19 +427,52 @@ private fun PriceCard(state: ReportsUiState, vm: ReportsViewModel) {
     }
 }
 
-/** Line chart of one item's price over purchase dates, with the numbers as text too. */
+/** What an item's price is per: "kg", "L", "pc", "pack"; null for a history with no unit. */
+fun priceUnitLabel(unit: StockUnit?): String? = when (unit) {
+    null -> null
+    StockUnit.PCS -> "pc"
+    else -> unit.label
+}
+
+/** "Rice · per kg"; just "Rice" when the history has no unit. */
+fun itemTitle(item: ItemPriceHistory): String = item.label + (priceUnitLabel(item.unit)?.let { " · per $it" } ?: "")
+
+/** TalkBack text of a purchase that can be opened: "Open bill from Fresh Mart, 18 Nov 2026, ₹96.00"; null when it can't. */
+fun purchaseOpenDescription(point: PricePoint, format: (Long) -> String): String? {
+    val what = when (point.source) {
+        is PurchaseSource.Bill -> "bill"
+        is PurchaseSource.Expense -> "expense"
+        null -> return null
+    }
+    val from = if (point.merchant.isNotBlank()) " from ${point.merchant}" else ""
+    return "Open $what$from, ${point.date.format(DateFormats.date)}, ${format(point.amount)}"
+}
+
+private fun openButtonLabel(point: PricePoint): String? = when (point.source) {
+    is PurchaseSource.Bill -> "Open bill"
+    is PurchaseSource.Expense -> "Open expense"
+    null -> null
+}
+
+/** Line chart of one item's price per unit over purchase dates, with the numbers and the purchases as text too. */
 @Composable
-fun PriceHistoryView(item: ItemPriceHistory, selected: Int?, onSelect: (Int) -> Unit) {
+fun PriceHistoryView(
+    item: ItemPriceHistory,
+    selected: Int?,
+    onSelect: (Int) -> Unit,
+    onOpenPurchase: (PurchaseSource?) -> Unit = {},
+) {
     val fmt = LocalMoneyFormatter.current
     val color = MaterialTheme.colorScheme.primary
-    Text(item.label, style = MaterialTheme.typography.titleSmall)
+    val per = priceUnitLabel(item.unit)?.let { " per $it" } ?: ""
+    Text(itemTitle(item), style = MaterialTheme.typography.titleSmall, modifier = Modifier.testTag("priceItemTitle"))
     LineChart(
-        values = item.points.map { it.amount },
+        values = item.points.map { it.price },
         color = color,
         selected = selected,
         onSelect = onSelect,
-        description = "Price of ${item.label} over time: " + item.points.joinToString("; ") {
-            "${it.date.format(DateFormats.date)} ${fmt.format(it.amount)}"
+        description = "Price of ${item.label}$per over time: " + item.points.joinToString("; ") {
+            "${it.date.format(DateFormats.date)} ${fmt.format(it.price)}"
         },
     )
     Row(Modifier.fillMaxWidth()) {
@@ -437,10 +482,19 @@ fun PriceHistoryView(item: ItemPriceHistory, selected: Int?, onSelect: (Int) -> 
     val point = selected?.let { item.points.getOrNull(it) }
     if (point != null) {
         Text(
-            "${point.date.format(DateFormats.date)} · ${fmt.format(point.amount)}" +
-                (if (point.merchant.isNotBlank()) " · ${point.merchant}" else "") + " · \"${point.description}\"",
+            "${point.date.format(DateFormats.date)} · ${fmt.format(point.price)}$per · paid ${fmt.format(point.amount)}" +
+                (if (point.merchant.isNotBlank()) " · ${point.merchant}" else "") + " · \"${point.description}\"" +
+                (point.quantityMilli?.let { " · " + LineQuantity.label(it, point.unit) } ?: ""),
             style = MaterialTheme.typography.bodyMedium,
         )
+        val label = openButtonLabel(point)
+        if (label != null) {
+            val description = purchaseOpenDescription(point) { fmt.format(it) }.orEmpty()
+            OutlinedButton(
+                onClick = { onOpenPurchase(point.source) },
+                modifier = Modifier.semantics { contentDescription = description }.testTag("openPurchase"),
+            ) { Text(label) }
+        }
     }
     Text(
         "Latest ${fmt.format(item.latest)} · lowest ${fmt.format(item.lowest)} · highest ${fmt.format(item.highest)} · average ${fmt.format(item.average)}" +
@@ -448,8 +502,39 @@ fun PriceHistoryView(item: ItemPriceHistory, selected: Int?, onSelect: (Int) -> 
         style = MaterialTheme.typography.bodySmall,
     )
     Text(
-        "Amounts are what you paid for the line on each bill, so a bigger pack also shows as a higher price.",
+        "Price per kg, L, pc or pack (g and ml count per kg and L). Lines without a quantity count as 1.",
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
+    Text("Purchases", style = MaterialTheme.typography.titleSmall, modifier = Modifier.semantics { heading() })
+    item.points.withIndex().sortedByDescending { it.value.date }.forEach { (index, p) ->
+        val description = purchaseOpenDescription(p) { fmt.format(it) }
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .then(
+                    if (description != null) {
+                        Modifier.clickable(onClickLabel = openButtonLabel(p)) { onOpenPurchase(p.source) }
+                            .semantics(mergeDescendants = true) { contentDescription = description }
+                    } else Modifier
+                )
+                .testTag("purchase$index"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    p.date.format(shortDate) + if (p.merchant.isNotBlank()) " · ${p.merchant}" else "",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Text(
+                    "\"${p.description}\"" + (p.quantityMilli?.let { " · " + LineQuantity.label(it, p.unit) } ?: ""),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Text(fmt.format(p.amount), style = MaterialTheme.typography.bodyMedium)
+        }
+    }
 }

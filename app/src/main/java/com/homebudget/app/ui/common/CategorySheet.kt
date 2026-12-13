@@ -17,6 +17,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -39,7 +40,7 @@ fun CategorySheet(
     title: String = "Choose category",
 ) {
     val steps = remember(categories) { CategorySteps(categories) }
-    var openMainId by remember { mutableStateOf(steps.initialOpenMain(selectedId)) }
+    var openMainId by rememberSaveable { mutableStateOf(steps.initialOpenMain(selectedId)) }
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {

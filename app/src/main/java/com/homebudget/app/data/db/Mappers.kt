@@ -5,6 +5,7 @@ import com.homebudget.app.domain.model.Bill
 import com.homebudget.app.domain.model.BillItem
 import com.homebudget.app.domain.model.BudgetLimit
 import com.homebudget.app.domain.model.Category
+import com.homebudget.app.domain.model.ExpenseLine
 import com.homebudget.app.domain.model.RecurringRule
 import com.homebudget.app.domain.model.Transaction
 import com.homebudget.app.domain.investment.InvestmentValue
@@ -26,7 +27,8 @@ fun AccountEntity.toDomain() = Account(id, name, type, openingBalance, includeIn
 
 fun CategoryEntity.toDomain() = Category(id, name, kind, iconKey, colorArgb, sortOrder, active, parentId)
 
-fun TransactionEntity.toDomain() = Transaction(
+/** [lines] are the stored expense lines of this transaction (v6); empty for one group. */
+fun TransactionEntity.toDomain(lines: List<ExpenseLineEntity> = emptyList()) = Transaction(
     id = id,
     type = type,
     amount = amount,
@@ -41,8 +43,23 @@ fun TransactionEntity.toDomain() = Transaction(
     updatedAt = updatedAt,
     billId = billId,
     recurringId = recurringId,
+    lines = lines.sortedWith(compareBy({ it.position }, { it.id })).map { it.toDomain() },
 )
 
+fun TransactionWithLinesRow.toDomain() = transaction.toDomain(lines)
+
+fun ExpenseLineEntity.toDomain() = ExpenseLine(
+    id = id, uid = uid, item = item, categoryId = categoryId, amount = amount,
+    quantityMilli = quantityMilli, unit = unit, systemAdded = systemAdded,
+)
+
+/** Stored row for line [position] of transaction [transactionId]. */
+fun ExpenseLine.toEntity(transactionId: Long, position: Int) = ExpenseLineEntity(
+    id = id, transactionId = transactionId, position = position, item = item, categoryId = categoryId,
+    amount = amount, quantityMilli = quantityMilli, unit = unit, systemAdded = systemAdded, uid = uid,
+)
+
+/** Lines are stored in their own table; see [ExpenseLine.toEntity]. */
 fun Transaction.toEntity() = TransactionEntity(
     id = id,
     type = type,
@@ -65,16 +82,24 @@ fun BudgetEntity.toDomain() = BudgetLimit(id, month.toYearMonth(), categoryId, l
 fun BillEntity.toDomain() = Bill(
     id = id, merchant = merchant, billDate = FloatingTime.fromStored(billDate), total = total, accountId = accountId,
     imageFile = imageFile, ocrText = ocrText, status = status, createdAt = createdAt, updatedAt = updatedAt,
+    scanned = scanned, receiptNumber = receiptNumber, keepUntil = keepUntil?.let(FloatingTime::fromStored),
 )
 
 fun Bill.toEntity() = BillEntity(
     id = id, merchant = merchant, billDate = FloatingTime.toStored(billDate), total = total, accountId = accountId,
     imageFile = imageFile, ocrText = ocrText, status = status, createdAt = createdAt, updatedAt = updatedAt,
+    scanned = scanned, receiptNumber = receiptNumber, keepUntil = keepUntil?.let(FloatingTime::toStored),
 )
 
-fun BillItemEntity.toDomain() = BillItem(id, billId, position, description, amount, categoryId, included)
+fun BillItemEntity.toDomain() = BillItem(
+    id, billId, position, description, amount, categoryId, included,
+    quantityMilli = quantityMilli, unit = unit, systemAdded = systemAdded,
+)
 
-fun BillItem.toEntity() = BillItemEntity(id, billId, position, description, amount, categoryId, included)
+fun BillItem.toEntity() = BillItemEntity(
+    id, billId, position, description, amount, categoryId, included,
+    quantityMilli = quantityMilli, unit = unit, systemAdded = systemAdded,
+)
 
 fun BudgetLimit.toEntity() = BudgetEntity(id, month.toStoredMonth(), categoryId, limit)
 
@@ -140,6 +165,21 @@ data class TransactionSnapshot(
     val billUid: String?,
     val recurringUid: String?,
     val isPrivate: Boolean,
+    /** v6: the expense's lines travel in the same History event, so they are always written together. */
+    val lines: List<ExpenseLineSnapshot> = emptyList(),
+)
+
+@Serializable
+data class ExpenseLineSnapshot(
+    val id: Long,
+    val uid: String,
+    val position: Int,
+    val item: String,
+    val categoryUid: String,
+    val amount: Long,
+    val quantityMilli: Long? = null,
+    val unit: String? = null,
+    val systemAdded: Boolean = false,
 )
 
 @Serializable
@@ -156,6 +196,9 @@ data class BillSnapshot(
     val createdAt: Long,
     val updatedAt: Long,
     val isPrivate: Boolean,
+    val scanned: Boolean = false,
+    val receiptNumber: String? = null,
+    val keepUntil: Long? = null,
 )
 
 @Serializable
@@ -168,6 +211,9 @@ data class BillItemSnapshot(
     val amount: Long,
     val categoryUid: String?,
     val included: Boolean,
+    val quantityMilli: Long? = null,
+    val unit: String? = null,
+    val systemAdded: Boolean = false,
 )
 
 @Serializable
@@ -283,6 +329,12 @@ data class InvestmentValueSnapshot(
     val isPrivate: Boolean,
 )
 
+/** A transaction with the lines being written with it, for its History snapshot (v6). */
+data class TransactionWithLines(
+    val transaction: TransactionEntity,
+    val lines: List<ExpenseLineEntity>,
+)
+
 data class SnapshotReferences(
     val accountUidsById: Map<Long, String> = emptyMap(),
     val categoryUidsById: Map<Long, String> = emptyMap(),
@@ -356,7 +408,11 @@ fun CategorySnapshot.toEntity(
     uid = uid,
 )
 
-fun TransactionEntity.toSnapshot(references: SnapshotReferences) = TransactionSnapshot(
+/** [lines] must be this transaction's lines (stored ones, or the ones being written). */
+fun TransactionEntity.toSnapshot(
+    references: SnapshotReferences,
+    lines: List<ExpenseLineEntity> = emptyList(),
+) = TransactionSnapshot(
     id = id,
     uid = uid,
     type = type.name,
@@ -373,7 +429,34 @@ fun TransactionEntity.toSnapshot(references: SnapshotReferences) = TransactionSn
     billUid = billId?.let { references.billUidsById.required(it, "bill") },
     recurringUid = recurringId?.let { references.recurringRuleUidsById.required(it, "recurring rule") },
     isPrivate = isPrivate,
+    lines = lines.sortedWith(compareBy({ it.position }, { it.id })).map {
+        ExpenseLineSnapshot(
+            id = it.id, uid = it.uid, position = it.position, item = it.item,
+            categoryUid = references.categoryUidsById.required(it.categoryId, "line category"),
+            amount = it.amount, quantityMilli = it.quantityMilli, unit = it.unit, systemAdded = it.systemAdded,
+        )
+    },
 )
+
+/** Line rows of this snapshot for transaction [transactionId]; ids come from [keepIdsByUid] (0 = new). */
+fun TransactionSnapshot.lineEntities(
+    references: LocalEntityReferences,
+    transactionId: Long,
+    keepIdsByUid: Map<String, Long> = emptyMap(),
+) = lines.sortedBy { it.position }.mapIndexed { index, line ->
+    ExpenseLineEntity(
+        id = keepIdsByUid[line.uid] ?: 0,
+        transactionId = transactionId,
+        position = index,
+        item = line.item,
+        categoryId = references.categoryIdsByUid.required(line.categoryUid, "line category"),
+        amount = line.amount,
+        quantityMilli = line.quantityMilli,
+        unit = line.unit,
+        systemAdded = line.systemAdded,
+        uid = line.uid,
+    )
+}
 
 fun TransactionSnapshot.toEntity(
     references: LocalEntityReferences,
@@ -410,6 +493,9 @@ fun BillEntity.toSnapshot(references: SnapshotReferences) = BillSnapshot(
     createdAt = createdAt,
     updatedAt = updatedAt,
     isPrivate = isPrivate,
+    scanned = scanned,
+    receiptNumber = receiptNumber,
+    keepUntil = keepUntil,
 )
 
 fun BillSnapshot.toEntity(
@@ -428,6 +514,9 @@ fun BillSnapshot.toEntity(
     updatedAt = updatedAt,
     uid = uid,
     isPrivate = isPrivate,
+    scanned = scanned,
+    receiptNumber = receiptNumber,
+    keepUntil = keepUntil,
 )
 
 fun BillItemEntity.toSnapshot(references: SnapshotReferences) = BillItemSnapshot(
@@ -439,6 +528,9 @@ fun BillItemEntity.toSnapshot(references: SnapshotReferences) = BillItemSnapshot
     amount = amount,
     categoryUid = categoryId?.let { references.categoryUidsById.required(it, "category") },
     included = included,
+    quantityMilli = quantityMilli,
+    unit = unit,
+    systemAdded = systemAdded,
 )
 
 fun BillItemSnapshot.toEntity(
@@ -453,6 +545,9 @@ fun BillItemSnapshot.toEntity(
     categoryId = categoryUid?.let { references.categoryIdsByUid.required(it, "category") },
     included = included,
     uid = uid,
+    quantityMilli = quantityMilli,
+    unit = unit,
+    systemAdded = systemAdded,
 )
 
 fun BudgetEntity.toSnapshot(references: SnapshotReferences) = BudgetSnapshot(

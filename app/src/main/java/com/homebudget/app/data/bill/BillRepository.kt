@@ -9,6 +9,7 @@ import com.homebudget.app.data.db.FloatingTime
 import com.homebudget.app.data.db.toDomain
 import com.homebudget.app.data.db.toEntity
 import com.homebudget.app.data.repository.IntegrityException
+import com.homebudget.app.domain.finance.LineQuantity
 import com.homebudget.app.data.repository.BulkWriteResult
 import com.homebudget.app.data.repository.VersionedChange
 import com.homebudget.app.data.repository.VersionedWriter
@@ -114,6 +115,8 @@ class BillRepository @Inject constructor(
             imageFile = imageFile,
             createdAt = now,
             updatedAt = now,
+            // v6: only Scan bill (createFromPhoto) passes a photo here; set once, never changed later.
+            scanned = imageFile != null,
         ).toEntity().copy(isPrivate = privateSpace)
         var insertedId = 0L
         val result = writer.apply(
@@ -192,7 +195,6 @@ class BillRepository @Inject constructor(
         if (requireSharedSpace && (identity.appMode != AppMode.SHARED || identity.role != FamilyRole.ADMIN)) {
             throw IntegrityException("Only the Family Admin can apply skipped family entries.")
         }
-        val admin = identity.appMode != AppMode.SHARED || identity.role == FamilyRole.ADMIN
         val changes = mutableListOf<VersionedChange>()
         val undoChanges = mutableListOf<VersionedChange>()
         var foundEntries = 0
@@ -206,7 +208,7 @@ class BillRepository @Inject constructor(
             if (matching.isEmpty()) return@forEach
             foundEntries += matching.size
             val month = billMonth(bill)
-            if (!admin && db.monthLockDao().getByMonth(month) != null) {
+            if (db.monthLockDao().getByMonth(month) != null) {
                 skippedEntries += matching.size
                 return@forEach
             }
@@ -554,9 +556,14 @@ class BillRepository @Inject constructor(
         val updatedBill = bill.copy(
             merchant = bill.merchant.trim().take(100),
             updatedAt = clock.millis(),
-        ).toEntity().copy(uid = existing.uid, isPrivate = existing.isPrivate)
+        ).toEntity().copy(
+            uid = existing.uid,
+            isPrivate = existing.isPrivate,
+            // Set once when Scan bill creates the bill and never changed (it decides the bill card).
+            scanned = existing.scanned,
+        )
         writer.apply(
-            writer.change("bill", updatedBill.uid, updatedBill.isPrivate, "EDIT", updatedBill, month = billMonth(updatedBill)) {
+            writer.change("bill", updatedBill.uid, updatedBill.isPrivate, "EDIT", updatedBill, month = billMonth(updatedBill), previousMonth = billMonth(existing)) {
                 dao.update(updatedBill)
             },
         ).requireAccepted()
@@ -566,11 +573,14 @@ class BillRepository @Inject constructor(
         items.forEachIndexed { index, item ->
             val old = oldItems[item.id]
             if (item.id != 0L && old == null) throw IntegrityException("A bill line no longer exists")
+            val unit = item.unit?.trim()?.ifEmpty { null }
+            LineQuantity.problem(item.quantityMilli, unit)?.let { throw IntegrityException(it) }
             val entity = item.copy(
                 id = old?.id ?: 0,
                 billId = bill.id,
                 position = index,
                 description = item.description.trim().take(MAX_DESCRIPTION),
+                unit = unit,
             ).toEntity().let { fresh ->
                 if (old == null) fresh else fresh.copy(uid = old.uid)
             }

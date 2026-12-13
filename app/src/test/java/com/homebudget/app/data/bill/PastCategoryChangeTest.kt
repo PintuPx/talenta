@@ -58,7 +58,7 @@ import java.time.ZoneOffset
 
 /**
  * BillRepository.countPastCategoryMatches / changePastCategories / undoPastCategoryChange against an
- * in-memory Room database. Individual mode: the user is Admin, so closed months are NOT skipped.
+ * in-memory Room database. Individual mode: the user is Admin; closed months are still skipped (locked for everyone).
  */
 @RunWith(AndroidJUnit4::class)
 class PastCategoryChangeTest {
@@ -297,27 +297,22 @@ class PastCategoryChangeTest {
     }
 
     @Test
-    fun closedMonthsAreNotSkippedForTheAdminInIndividualMode() = runTest {
+    fun closedMonthsAreSkippedEvenForTheAdminInIndividualMode() = runTest {
+        // Owner rule 2026-12-01 (built in 0.4.0): a closed month is locked for everyone, the Admin included.
         val veg = cat("Vegetables")
         val dairy = cat("Dairy & Eggs")
         val dining = cat("Dining")
         val a = post("Fresh Mart", nov18, line(0, "Veggie", 4_000, veg), line(1, "Milk", 5_600, dairy))
         repos.monthLocks.close(YearMonth.of(2026, 11))
-        assertTrue(repos.monthLocks.isClosed(YearMonth.of(2026, 11)))
-        val dairyTxBefore = txByCategory(a).getValue(dairy)
+        val before = txByCategory(a)
 
         val result = bills.changePastCategories("Veggie", dining)
 
         assertEquals(1, result.foundEntries)
-        assertEquals(1, result.changedEntries)
-        assertEquals(0, result.skippedClosedMonths)
-        assertEquals(0, result.writeResult.skippedClosedMonths)
-        assertEquals(listOf("Veggie" to dining, "Milk" to dairy), itemCategories(a))
-        val after = txByCategory(a)
-        assertEquals(setOf<Long?>(dining, dairy), after.keys)
-        assertEquals(4_000L, after.getValue(dining).amount)
-        assertEquals(dairyTxBefore, after.getValue(dairy)) // unchanged group is not rewritten
-        assertNull(db.syncStateDao().get("admin_skipped_bulk_changes")) // no "skipped entries" notice
+        assertEquals(0, result.changedEntries)
+        assertEquals(1, result.skippedClosedMonths)
+        assertEquals(listOf("Veggie" to veg, "Milk" to dairy), itemCategories(a))
+        assertEquals(before, txByCategory(a))
     }
 
     // ---- undoPastCategoryChange ----

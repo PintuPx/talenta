@@ -1,5 +1,6 @@
 package com.homebudget.app.domain.backup
 
+import com.homebudget.app.domain.finance.ExpenseLineRules
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -291,5 +292,120 @@ class BackupValidationTest {
         val future = BackupCodec.encode(validFile().copy(formatVersion = BackupFile.CURRENT_FORMAT_VERSION + 1))
         val r = BackupCodec.decode(future, v)
         assertTrue(r is BackupDecodeResult.Invalid && r.reason.contains("newer version"))
+    }
+
+    // --- Format 9: expense lines ---
+
+    private fun line(id: Long, uid: String, amount: Long, categoryId: Long = 10, position: Int = 0) =
+        BackupExpenseLine(id = id, uid = uid, position = position, item = "Item $id", categoryId = categoryId, amount = amount)
+
+    private fun withLinesTx(
+        lines: List<BackupExpenseLine>,
+        amount: Long = lines.sumOf { it.amount },
+        type: String = "EXPENSE",
+        categoryId: Long? = null,
+        isRefund: Boolean = false,
+    ) = BackupTransaction(
+        9, type, amount, 1, categoryId = categoryId, isRefund = isRefund,
+        occurredAtIso = "2026-11-05T10:00:00", createdAt = 1, updatedAt = 1, uid = "tx-9", lines = lines,
+    )
+
+    private fun validate(tx: BackupTransaction): String? {
+        val base = validFile()
+        return BackupValidator.validate(base.copy(transactions = base.transactions + tx))
+    }
+
+    private val twoLines = listOf(line(1, "line-1", 600), line(2, "line-2", 400, position = 1))
+
+    @Test
+    fun `an expense with lines that add up is accepted and round trips through the codec`() {
+        val base = validFile()
+        val f = base.copy(transactions = base.transactions + withLinesTx(twoLines))
+        assertNull(BackupValidator.validate(f))
+        assertEquals(BackupDecodeResult.Valid(f), BackupCodec.decode(BackupCodec.encode(f), BackupValidator::validate))
+    }
+
+    @Test
+    fun `lines that do not add up to the amount are refused`() {
+        assertEquals("Expense 9: The items don't add up to the amount", validate(withLinesTx(twoLines, amount = 1_001)))
+        assertEquals("Expense 9: The items don't add up to the amount", validate(withLinesTx(twoLines, amount = 999)))
+    }
+
+    @Test
+    fun `an expense with both a group and lines is refused`() {
+        assertEquals("Expense 9 has both a group and items", validate(withLinesTx(twoLines, categoryId = 10)))
+    }
+
+    @Test
+    fun `lines on an income or a refund are refused`() {
+        assertEquals(
+            "Transaction 9 has items but is not an expense that can have them",
+            validate(withLinesTx(twoLines, type = "INCOME")),
+        )
+        assertEquals(
+            "Transaction 9 has items but is not an expense that can have them",
+            validate(withLinesTx(twoLines, isRefund = true)),
+        )
+    }
+
+    @Test
+    fun `a line in a missing or income category is refused`() {
+        val reason = "Expense 9 has an item with a missing or non-expense group"
+        assertEquals(reason, validate(withLinesTx(listOf(line(1, "line-1", 1_000, categoryId = 99)))))
+        assertEquals(reason, validate(withLinesTx(listOf(line(1, "line-1", 1_000, categoryId = 20)))))
+    }
+
+    @Test
+    fun `duplicate line ids and duplicate or blank line uids are refused`() {
+        assertEquals("Duplicate or invalid item id 1", validate(withLinesTx(listOf(line(1, "line-1", 600), line(1, "line-2", 400)))))
+        assertEquals("Items have missing or duplicate identities", validate(withLinesTx(listOf(line(1, "same", 600), line(2, "same", 400)))))
+        assertEquals("Items have missing or duplicate identities", validate(withLinesTx(listOf(line(1, "", 600), line(2, "line-2", 400)))))
+        assertEquals("Items have missing or duplicate identities", validate(withLinesTx(listOf(line(1, "  ", 600), line(2, "line-2", 400)))))
+    }
+
+    @Test
+    fun `a line id or uid used by another expense is refused`() {
+        val base = validFile()
+        val first = withLinesTx(listOf(line(1, "line-1", 1_000)))
+        val second = withLinesTx(listOf(line(2, "line-1", 500))).copy(id = 10, uid = "tx-10")
+        assertEquals(
+            "Items have missing or duplicate identities",
+            BackupValidator.validate(base.copy(transactions = base.transactions + first + second)),
+        )
+    }
+
+    @Test
+    fun `a line amount of zero or less is refused`() {
+        assertEquals(
+            "Expense 9: Each item must have an amount",
+            validate(withLinesTx(listOf(line(1, "line-1", 1_000), line(2, "line-2", 0)), amount = 1_000)),
+        )
+        // A line above the total can't be balanced by a negative one.
+        assertEquals(
+            "Expense 9: The items don't add up to the amount",
+            validate(withLinesTx(listOf(line(1, "line-1", 1_100), line(2, "line-2", -100)), amount = 1_000)),
+        )
+    }
+
+    @Test
+    fun `more lines than the limit are refused, so their sum can never overflow`() {
+        val many = (1..ExpenseLineRules.MAX_LINES + 1).map { line(it.toLong(), "line-$it", 1) }
+        assertEquals("Expense 9: Too many items", validate(withLinesTx(many, amount = many.size.toLong())))
+    }
+
+    @Test
+    fun `lines on an expense from a bill are refused`() {
+        val base = validFile().copy(bills = listOf(linkBill(isPrivate = false)))
+        val tx = withLinesTx(twoLines).copy(billId = 1)
+        assertEquals(
+            "Expense 9: An expense from a bill can't have items",
+            BackupValidator.validate(base.copy(transactions = base.transactions + tx)),
+        )
+    }
+
+    @Test
+    fun `a line with a unit but no quantity is refused`() {
+        val bad = listOf(line(1, "line-1", 600).copy(unit = "KG"), line(2, "line-2", 400))
+        assertEquals("Expense 9: Enter a quantity for the unit", validate(withLinesTx(bad)))
     }
 }

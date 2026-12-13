@@ -12,6 +12,12 @@ import com.homebudget.app.data.repository.CategoryRepository
 import com.homebudget.app.data.repository.TransactionFilter
 import com.homebudget.app.data.repository.TransactionRepository
 import com.homebudget.app.data.repository.TransactionSort
+import com.homebudget.app.data.settings.SharedSpaceProvider
+import com.homebudget.app.data.settings.Space
+import com.homebudget.app.data.settings.SpaceProvider
+import com.homebudget.app.ui.common.readDraft
+import com.homebudget.app.ui.common.writeDraft
+import kotlinx.serialization.Serializable
 import com.homebudget.app.domain.finance.DateRange
 import com.homebudget.app.domain.finance.FinanceRules
 import com.homebudget.app.domain.finance.PeriodSummary
@@ -50,6 +56,39 @@ data class ListFilters(
     val activeCount: Int get() = listOfNotNull(type, accountId, categoryId).size
 }
 
+/**
+ * The list filter choices as saved state (the search text has its own key). [month] is "all" or ISO year-month
+ * text; [privateSpace] is the space they were chosen in, and a draft from the other space is dropped.
+ */
+@Serializable
+internal data class ListFiltersDraft(
+    val month: String = "all",
+    val type: String? = null,
+    val accountId: Long? = null,
+    val categoryId: Long? = null,
+    val sort: String = TransactionSort.NEWEST.name,
+    val privateSpace: Boolean = false,
+)
+
+internal fun ListFilters.toDraft(privateSpace: Boolean) = ListFiltersDraft(
+    month = month?.toString() ?: "all",
+    type = type?.name,
+    accountId = accountId,
+    categoryId = categoryId,
+    sort = sort.name,
+    privateSpace = privateSpace,
+)
+
+/** These filters with the saved choices put back; a value that cannot be read keeps the current one. */
+internal fun ListFilters.restoreFrom(draft: ListFiltersDraft?): ListFilters =
+    if (draft == null) this else copy(
+        month = if (draft.month == "all") null else runCatching { YearMonth.parse(draft.month) }.getOrDefault(month),
+        type = draft.type?.let { n -> TransactionType.entries.firstOrNull { it.name == n } },
+        accountId = draft.accountId,
+        categoryId = draft.categoryId,
+        sort = TransactionSort.entries.firstOrNull { it.name == draft.sort } ?: sort,
+    )
+
 sealed interface ListItem {
     /** A day heading with that day's totals, from the rows shown under it. */
     data class Header(val date: LocalDate, val summary: PeriodSummary) : ListItem
@@ -74,14 +113,24 @@ class TransactionListViewModel @Inject constructor(
     accountRepository: AccountRepository,
     categoryRepository: CategoryRepository,
     transactionRepository: TransactionRepository,
+    private val spaceProvider: SpaceProvider = SharedSpaceProvider,
 ) : ViewModel() {
 
     private val initialAccount = savedStateHandle.toRoute<TransactionsRoute>().accountId.takeIf { it > 0 }
 
+    private fun inPrivateSpace() = spaceProvider.current.value == Space.PRIVATE
+
     private val filters = MutableStateFlow(
         // Opening an account's history shows all of its transactions, not just this month.
         ListFilters(accountId = initialAccount, month = if (initialAccount != null) null else YearMonth.now())
+            // After rotation or process death the chosen filters come back; ones from the other space are dropped.
+            .restoreFrom(savedStateHandle.readDraft(FILTERS_KEY, ListFiltersDraft.serializer())?.takeIf { it.privateSpace == inPrivateSpace() })
     )
+
+    private fun updateFilters(transform: (ListFilters) -> ListFilters) {
+        filters.update(transform)
+        savedStateHandle.writeDraft(FILTERS_KEY, ListFiltersDraft.serializer(), filters.value.toDraft(inPrivateSpace()))
+    }
 
     /**
      * The text shown in the search box. Compose state, so each key press is in the box in the same
@@ -154,23 +203,24 @@ class TransactionListViewModel @Inject constructor(
         searchText = q
         savedStateHandle[QUERY_KEY] = q
     }
-    fun setType(t: TransactionType?) = filters.update {
+    fun setType(t: TransactionType?) = updateFilters {
         // Clearing type-incompatible category filter avoids an impossible empty combination.
         val keepCategory = t == null || t != TransactionType.TRANSFER
         it.copy(type = t, categoryId = if (keepCategory) it.categoryId else null)
     }
-    fun setAccount(id: Long?) = filters.update { it.copy(accountId = id) }
-    fun setCategory(id: Long?) = filters.update { it.copy(categoryId = id) }
-    fun setSort(s: TransactionSort) = filters.update { it.copy(sort = s) }
-    fun previousMonth() = filters.update { it.copy(month = (it.month ?: YearMonth.now()).minusMonths(1)) }
-    fun nextMonth() = filters.update { it.copy(month = (it.month ?: YearMonth.now()).plusMonths(1)) }
-    fun setAllTime(allTime: Boolean) = filters.update { it.copy(month = if (allTime) null else YearMonth.now()) }
+    fun setAccount(id: Long?) = updateFilters { it.copy(accountId = id) }
+    fun setCategory(id: Long?) = updateFilters { it.copy(categoryId = id) }
+    fun setSort(s: TransactionSort) = updateFilters { it.copy(sort = s) }
+    fun previousMonth() = updateFilters { it.copy(month = (it.month ?: YearMonth.now()).minusMonths(1)) }
+    fun nextMonth() = updateFilters { it.copy(month = (it.month ?: YearMonth.now()).plusMonths(1)) }
+    fun setAllTime(allTime: Boolean) = updateFilters { it.copy(month = if (allTime) null else YearMonth.now()) }
     fun clearFilters() {
         setQuery("")
-        filters.update { it.copy(type = null, accountId = null, categoryId = null) }
+        updateFilters { it.copy(type = null, accountId = null, categoryId = null) }
     }
 
     private companion object {
+        const val FILTERS_KEY = "transactions_filters"
         const val QUERY_KEY = "transactions_query"
         const val SEARCH_DEBOUNCE_MS = 250L
     }

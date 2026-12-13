@@ -52,7 +52,16 @@ data class TransactionRowModel(
                     iconKey = null,
                     colorArgb = null,
                 )
-                else -> {
+                else -> if (t.lines.isNotEmpty() && !t.isRefund) {
+                    val first = categories[t.lines.first().categoryId]
+                    TransactionRowModel(
+                        transaction = t,
+                        title = linesTitle(t, categories),
+                        subtitle = listOf(t.payee, t.note, accountName).filter { it.isNotBlank() }.joinToString(" · "),
+                        iconKey = first?.iconKey,
+                        colorArgb = first?.colorArgb,
+                    )
+                } else {
                     val cat = t.categoryId?.let { categories[it] }
                     val name = categories.pathLabel(t.categoryId) ?: "Uncategorised"
                     TransactionRowModel(
@@ -64,6 +73,15 @@ data class TransactionRowModel(
                     )
                 }
             }
+        }
+
+        /** "Vegetables, Groceries · 5 items": distinct group names in first-line order (at most 2, then "+N"). */
+        private fun linesTitle(t: Transaction, categories: Map<Long, Category>): String {
+            val names = t.lines.map { categories[it.categoryId]?.name ?: "Uncategorised" }.distinct()
+            val shown = names.take(2).joinToString(", ")
+            val more = if (names.size > 2) " +${names.size - 2}" else ""
+            val n = t.lines.size
+            return "$shown$more · $n ${if (n == 1) "item" else "items"}"
         }
     }
 }

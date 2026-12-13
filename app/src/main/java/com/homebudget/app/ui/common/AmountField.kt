@@ -1,7 +1,10 @@
 package com.homebudget.app.ui.common
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -13,6 +16,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -56,6 +60,13 @@ fun amountPreview(result: ExpressionResult, format: (Long) -> String): String? =
         null
     }
 
+/**
+ * True when the keyboard went away while the amount field still has focus. The field then gives up
+ * focus, so the operator row (shown only while the field is focused) goes with the keyboard.
+ */
+internal fun shouldClearFocusWhenKeyboardHides(keyboardWasShown: Boolean, keyboardShown: Boolean, focused: Boolean): Boolean =
+    focused && keyboardWasShown && !keyboardShown
+
 /** What an [AmountField] offers the shared operator row while it has focus. */
 internal interface AmountKeyTarget {
     fun insert(text: String)
@@ -93,6 +104,7 @@ class AmountInputController {
 @Composable
 fun rememberAmountInputController(): AmountInputController = remember { AmountInputController() }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AmountField(
     value: String,
@@ -107,13 +119,22 @@ fun AmountField(
     modifier: Modifier = Modifier,
     testTag: String = "amount",
     imeAction: ImeAction = ImeAction.Done,
+    readOnly: Boolean = false,
+    /** Helper text shown under the field while there is no error. */
+    supporting: String? = null,
+    /** Called when the field gets focus (a line shows its typed `5*30` again). */
+    onFocus: () -> Unit = {},
 ) {
     var field by remember { mutableStateOf(TextFieldValue(value, TextRange(value.length))) }
     if (field.text != value) field = TextFieldValue(value, TextRange(value.length))
     var hadFocus by remember { mutableStateOf(false) }
+    var focused by remember { mutableStateOf(false) }
+    var keyboardWasShown by remember { mutableStateOf(false) }
+    val keyboardShown = WindowInsets.isImeVisible
     val focusManager = LocalFocusManager.current
     val currentOnChange by rememberUpdatedState(onValueChange)
     val currentOnCommit by rememberUpdatedState(onCommit)
+    val currentOnFocus by rememberUpdatedState(onFocus)
 
     val target = remember {
         object : AmountKeyTarget {
@@ -143,7 +164,17 @@ fun AmountField(
         }
     }
 
-    val supporting: String? = error ?: preview
+    LaunchedEffect(keyboardShown, focused) {
+        if (shouldClearFocusWhenKeyboardHides(keyboardWasShown, keyboardShown, focused)) {
+            keyboardWasShown = false
+            focusManager.clearFocus()
+        } else if (keyboardShown && focused) {
+            keyboardWasShown = true
+        } else if (!focused) {
+            keyboardWasShown = false
+        }
+    }
+
     OutlinedTextField(
         value = field,
         onValueChange = { new ->
@@ -155,7 +186,10 @@ fun AmountField(
         label = { Text(label) },
         prefix = { Text(prefix) },
         isError = error != null,
-        supportingText = supporting?.let { { Text(it) } },
+        // The "= 350.00" result sits inside the field, so the field never changes height while typing.
+        trailingIcon = preview?.let { { Text(it, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(end = 12.dp)) } },
+        supportingText = (error ?: supporting)?.let { { Text(it) } },
+        readOnly = readOnly,
         keyboardOptions = KeyboardOptions(
             keyboardType = if (decimalKeyboard) KeyboardType.Decimal else KeyboardType.Number,
             imeAction = imeAction,
@@ -168,9 +202,11 @@ fun AmountField(
         textStyle = MaterialTheme.typography.headlineSmall,
         modifier = modifier
             .onFocusChanged { f ->
+                focused = f.isFocused
                 if (f.isFocused) {
                     hadFocus = true
                     controller.attach(target)
+                    currentOnFocus()
                 } else {
                     controller.detach(target)
                     if (hadFocus) {

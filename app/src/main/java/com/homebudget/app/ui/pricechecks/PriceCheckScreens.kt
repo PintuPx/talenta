@@ -159,18 +159,18 @@ private fun MiniItemPriceChart(history: ItemPriceHistory?) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text("Recent purchase prices", style = MaterialTheme.typography.titleSmall)
         LineChart(
-            values = history.points.map { it.amount },
+            values = history.points.map { it.price },
             color = MaterialTheme.colorScheme.primary,
             selected = null,
             onSelect = {},
-            description = "Recent purchase line amounts: ${history.points.joinToString { formatter.format(it.amount) }}",
+            description = "Recent purchase prices: ${history.points.joinToString { formatter.format(it.price) }}",
             height = 100.dp,
         )
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text("Latest ${formatter.format(history.latest)}", style = MaterialTheme.typography.bodySmall)
             Text("High ${formatter.format(history.highest)}", style = MaterialTheme.typography.bodySmall)
         }
-        Text("Line amounts from approved bills; chart is read-only.", style = MaterialTheme.typography.bodySmall)
+        Text("Price per unit from approved bills; chart is read-only.", style = MaterialTheme.typography.bodySmall)
     }
 }
 
