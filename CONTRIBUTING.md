@@ -15,7 +15,7 @@ The plan lives in [docs/FEATURES.md → Release plan](docs/FEATURES.md#release-p
 | **0.2.1** | Hardening (fixes only), no database change: Android 9-10 Private mode, pre-push hook, real-phone check, CI |
 | **0.3.0** | Faster entry: calculations in amount fields, category panel with icons and typing, rearrange categories, default account, repeat every 2 months, in-app bug report with share; no database change |
 | **0.3.1** | Fixes: category panel steps, Save under the required fields, search boxes keep every letter, day totals in Transactions, family members made active or inactive, month close asks first; no database change |
-| **0.4.0** | Add items to a new expense: one expense with item lines (a blocking item); quantity and price per unit; Missed item check; expense screen layout with a bottom action bar; receipt number on bills; Keep for warranty (lock); expenses from a scanned bill changed only through the bill; Duplicate confirmation; one database change; module step 1 |
+| **0.4.0** | Add items to a new expense: one expense with item lines (a blocking item); quantity and price per unit; Missed item check; expense screen layout with a bottom action bar; receipt number on bills; Keep for warranty (lock); expenses from a scanned bill changed only through the bill; re-approving a bill updates its expenses in place; Duplicate confirmation; one database change; module step 1 |
 | **0.4.1** | Fixes, with a database update for member order and people on repeating entries; module steps 2 and 3 |
 | **0.4.2** | Fixes only, no database change; module step 4 |
 | **0.5.0** | Empty (the release after the one in progress stays empty) |
