@@ -434,11 +434,8 @@ class PastCategoryChangeTest {
         spaceState.value = Space.SHARED
     }
 
-    // EXPECTED TO FAIL: for a PRIVATE bill, changePastCategories records the bill_item version with
-    // isPrivate = bill.isPrivate (BillRepository.kt:203-210, flag at :206), while every other bill_item write records it with
-    // isPrivate = false (BillRepository.kt:531 in writeBill, :538, :487 in delete). Versions are chained per space
-    // (EntityVersionDao.latestApprovedForSpace), so the same item uid gets version 1 in both chains: the history of
-    // one bill line is split across the shared and private spaces and the version numbers collide.
+    // Regression: every bill_item write of a private bill records its version in the private space, so one
+    // bill line keeps a single version chain when its group is changed (versions are chained per space).
     @Test
     fun aBillLineKeepsASingleVersionChainWhenItsGroupIsChangedInPrivateSpace() = runTest {
         val veg = cat("Vegetables")
@@ -463,10 +460,8 @@ class PastCategoryChangeTest {
 
     // ---- Interaction with family shares (backup validity) ----
 
-    // EXPECTED TO FAIL: changePastCategories rewrites a grouped transaction's amount (BillRepository.kt:246-260) but never
-    // updates its transaction_members shares. BackupValidator requires the shares to add up to the transaction amount
-    // (BackupValidator.kt:285-293), so after the change the app's own backup is rejected by its own validator
-    // ("Transaction member shares do not match their transaction") and can no longer be restored.
+    // Regression: when change past entries changes an entry's amount, its "For" shares are rescaled, so the
+    // shares still add up and the app's own backup passes validation.
     @Test
     fun afterAPastChangeTheBackupIsStillValidBecauseSharesFollowTheNewAmount() = runTest {
         val veg = cat("Vegetables")

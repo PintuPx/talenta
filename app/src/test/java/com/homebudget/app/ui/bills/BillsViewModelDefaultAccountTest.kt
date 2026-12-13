@@ -55,7 +55,7 @@ class BillsViewModelDefaultAccountTest {
         repos = TestRepositories(db, clock)
         val images = BillImageStore(context)
         bills = BillRepository(db, clock, images, recognizer, repos.writer, repos.expenseFamily)
-        vm = BillsViewModel(bills, repos.accounts(), images, UserMessages())
+        vm = BillsViewModel(androidx.lifecycle.SavedStateHandle(), bills, repos.accounts(), images, UserMessages())
         runBlocking {
             db.accountDao().deleteAll()
             repos.accounts().save(Account(name = "Fund", type = AccountType.INVESTMENT))

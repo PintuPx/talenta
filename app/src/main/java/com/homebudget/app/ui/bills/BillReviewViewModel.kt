@@ -19,6 +19,7 @@ import com.homebudget.app.domain.finance.MissedItem
 import com.homebudget.app.domain.finance.MissedItemLine
 import com.homebudget.app.domain.finance.MissedItemResult
 import com.homebudget.app.domain.model.Account
+import com.homebudget.app.domain.model.AccountType
 import com.homebudget.app.domain.model.Bill
 import com.homebudget.app.domain.model.BillItem
 import com.homebudget.app.domain.model.BillStatus
@@ -39,6 +40,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
@@ -51,6 +57,17 @@ import javax.inject.Inject
 
 private const val CATEGORY_QUERY_KEY = "categoryQuery"
 private const val CREATE_LINE_KEY = "createCategoryLine"
+private const val DRAFT_KEY = "billReviewDraft"
+/** How many characters of a receipt number may be typed; more than [BillRepository.MAX_RECEIPT_NUMBER] shows an error. */
+private const val RECEIPT_TYPING_LIMIT = 60
+internal const val KEEP_YEARS = 5L
+internal const val KEEP_BEFORE_BILL_DATE = "The keep-until date can't be before the bill date."
+internal fun investmentSkippedNote(count: Int): String = when {
+    count <= 0 -> ""
+    count == 1 -> " 1 entry on a bill paid from an investment account was left unchanged. Change its Paid from first."
+    else -> " $count entries on bills paid from an investment account were left unchanged. Change their Paid from first."
+}
+internal const val UNDO_UNAVAILABLE = "Undo is no longer available."
 internal const val MAX_CATEGORY_QUERY = 60
 
 /** One editable line on the review page. [key] is a local id that stays stable while editing. */
@@ -69,7 +86,79 @@ data class BillLineUi(
     val systemAdded: Boolean = false,
     /** What was typed in the amount before it became its result (`5*30`); screen state only, never saved. */
     val typedText: String? = null,
+    /** The line's database id; 0 for a new line. Unchanged lines keep it so a save only edits what changed. */
+    val id: Long = 0,
 )
+
+/** One line of a [BillReviewDraft]; mirrors [BillLineUi]. */
+@Serializable
+data class DraftBillLine(
+    val key: Long,
+    val id: Long = 0,
+    val description: String = "",
+    val amountText: String = "",
+    val categoryId: Long? = null,
+    val included: Boolean = true,
+    val suggested: Boolean = false,
+    val quantityMilli: Long? = null,
+    val unit: String? = null,
+    val systemAdded: Boolean = false,
+    val typedText: String? = null,
+)
+
+/**
+ * Everything the user can change on the bill review, as plain values, written to the saved state on every
+ * change so a half-edited bill survives rotation and process death. Dates and times are ISO text.
+ */
+@Serializable
+data class BillReviewDraft(
+    val merchant: String = "",
+    val date: String = "",
+    val time: String = "",
+    val accountId: Long? = null,
+    val totalText: String = "",
+    val receiptNumber: String = "",
+    val keepEnabled: Boolean = false,
+    val keepUntil: String? = null,
+    val lines: List<DraftBillLine> = emptyList(),
+    val preserveLearnedKeys: Set<String> = emptySet(),
+    val dirty: Boolean = false,
+    val showProblems: Boolean = false,
+    val missedItemDialog: Boolean = false,
+)
+
+private val draftJson = Json { ignoreUnknownKeys = true }
+
+internal fun BillReviewState.toDraft() = BillReviewDraft(
+    merchant = merchant, date = date.toString(), time = time.toString(), accountId = accountId, totalText = totalText,
+    receiptNumber = receiptNumber, keepEnabled = keepEnabled, keepUntil = keepUntil?.toString(),
+    lines = lines.map {
+        DraftBillLine(it.key, it.id, it.description, it.amountText, it.categoryId, it.included, it.suggested, it.quantityMilli, it.unit, it.systemAdded, it.typedText)
+    },
+    preserveLearnedKeys = preserveLearnedKeys, dirty = dirty, showProblems = showProblems, missedItemDialog = missedItemDialog,
+)
+
+internal fun BillReviewState.withDraft(d: BillReviewDraft) = copy(
+    merchant = d.merchant,
+    date = runCatching { LocalDate.parse(d.date) }.getOrDefault(date),
+    time = runCatching { LocalTime.parse(d.time) }.getOrDefault(time),
+    accountId = d.accountId,
+    totalText = d.totalText,
+    receiptNumber = d.receiptNumber,
+    keepEnabled = d.keepEnabled,
+    keepUntil = d.keepUntil?.let { runCatching { LocalDate.parse(it) }.getOrNull() },
+    lines = d.lines.map {
+        BillLineUi(
+            it.key, it.description, it.amountText, it.categoryId, it.included, it.suggested, it.quantityMilli, it.unit,
+            it.systemAdded, it.typedText, it.id,
+        )
+    },
+    preserveLearnedKeys = d.preserveLearnedKeys,
+    dirty = d.dirty, showProblems = d.showProblems, missedItemDialog = d.missedItemDialog,
+)
+
+private fun decodeBillDraft(text: String?): BillReviewDraft? =
+    if (text.isNullOrEmpty()) null else runCatching { draftJson.decodeFromString(BillReviewDraft.serializer(), text) }.getOrNull()
 
 /** Item text of the line added by the Missed item check on a bill. */
 internal const val BILL_MISSED_ITEM_TEXT = "Missed item"
@@ -111,10 +200,31 @@ data class BillReviewState(
     val categoryQuery: String = "",
     /** True while the Missed item dialog is open; the dialog's content is recomputed from the lines. */
     val missedItemDialog: Boolean = false,
+    val receiptNumber: String = "",
+    /** Keep for warranty switch and its end date (the date is set whenever the switch is on). */
+    val keepEnabled: Boolean = false,
+    val keepUntil: LocalDate? = null,
+    /** True when the saved bill is kept for warranty; turning the switch off then asks first. */
+    val storedKept: Boolean = false,
 ) {
     val categoriesById: Map<Long, Category> get() = allCategories.associateBy { it.id }
     val account: Account? get() = allAccounts.firstOrNull { it.id == accountId }
-    val selectableAccounts: List<Account> get() = allAccounts.filter { !it.archived || it.id == accountId }
+    /** No investment account is offered: a bill is never paid from one (money into an investment is a transfer). */
+    val selectableAccounts: List<Account>
+        get() = allAccounts.filter { (!it.archived || it.id == accountId) && it.type != AccountType.INVESTMENT }
+
+    /** True for a bill saved before 0.4.0 whose Paid from is an investment account; it must be changed to approve. */
+    val accountIsInvestment: Boolean get() = account?.type == AccountType.INVESTMENT
+
+    /** Friendly problem with the receipt number; null when fine. */
+    val receiptError: String?
+        get() = if (receiptNumber.trim().length > BillRepository.MAX_RECEIPT_NUMBER) {
+            "A receipt number has at most ${BillRepository.MAX_RECEIPT_NUMBER} characters"
+        } else null
+
+    /** Problem with the keep-until date; null when fine or the switch is off. */
+    val keepError: String?
+        get() = if (keepEnabled && keepUntil != null && keepUntil < date) KEEP_BEFORE_BILL_DATE else null
 
     /** Active expense main groups and groups (plus anything already used on this bill). */
     val selectableCategories: List<Category>
@@ -158,7 +268,7 @@ data class BillReviewState(
         get() = lines.mapIndexed { i, l ->
             BillItem(
                 billId = billId, position = i, description = l.description, amount = amountOf(l) ?: 0,
-                categoryId = l.categoryId, included = l.included,
+                categoryId = l.categoryId, included = l.included, id = l.id,
                 quantityMilli = l.quantityMilli, unit = l.unit, systemAdded = l.systemAdded,
             )
         }
@@ -181,7 +291,8 @@ data class BillReviewState(
             items, accountId, categoriesById,
             accountArchived = account?.archived == true && accountId != keptAccountId,
             keptCategoryIds = keptCategoryIds,
-        ) + lines.mapIndexedNotNull { i, l ->
+            accountIsInvestment = accountIsInvestment,
+        ) + listOfNotNull(receiptError, keepError) + lines.mapIndexedNotNull { i, l ->
             LineQuantity.problem(l.quantityMilli, l.unit)?.let { "${l.description.ifBlank { "Line ${i + 1}" }}: $it" }
         }
     val isPosted: Boolean get() = status == BillStatus.POSTED
@@ -223,7 +334,21 @@ class BillReviewViewModel @Inject constructor(
 
     private var nextKey = 1L
 
+    /** True when the review came back from the saved state; the database then only fills what the draft lacks. */
+    private val restored: Boolean
+
     init {
+        val draft = decodeBillDraft(savedStateHandle.get<String>(DRAFT_KEY))
+        restored = draft != null
+        if (draft != null) {
+            _state.update { it.withDraft(draft) }
+            nextKey = (draft.lines.maxOfOrNull { it.key } ?: 0L) + 1
+        }
+        viewModelScope.launch {
+            _state.map { s -> s.takeIf { !it.loading && !it.notFound }?.toDraft() }
+                .distinctUntilChanged()
+                .collect { d -> if (d != null) savedStateHandle[DRAFT_KEY] = draftJson.encodeToString(BillReviewDraft.serializer(), d) }
+        }
         viewModelScope.launch {
             combine(accounts.observeAccounts(), categories.observeCategories()) { a, c -> a to c }
                 .collect { (a, c) -> _state.update { it.copy(allAccounts = a, allCategories = c) } }
@@ -264,33 +389,40 @@ class BillReviewViewModel @Inject constructor(
         val kept = bills.keptTargets(billId)
         val startAccountId = bill.accountId ?: accounts.defaultAccountId().first()
         _state.update {
-            it.copy(
+            // What the database owns is always loaded; the fields the user edits only when no draft came back.
+            val fromDatabase = it.copy(
                 loading = false,
                 keptAccountId = kept.accountId,
                 keptCategoryIds = kept.categoryIds,
                 status = bill.status,
                 imageFile = bill.imageFile,
-                merchant = bill.merchant,
-                date = bill.billDate.toLocalDate(),
-                time = bill.billDate.toLocalTime(),
-                accountId = startAccountId,
-                totalText = bill.total?.let(Money::toEditableText) ?: "",
-                lines = items.map { item -> item.toLine() },
                 ocrText = bill.ocrText?.let(SensitiveInfo::mask),
                 sensitiveKinds = bill.ocrText?.let(SensitiveInfo::find).orEmpty(),
                 learnedCategories = learnedCategories,
                 transactionCount = txCount,
                 fractionDigits = fmt.fractionDigits,
                 currencySymbol = fmt.symbol,
+                storedKept = bill.keepUntil != null,
+            )
+            if (restored) fromDatabase else fromDatabase.copy(
+                merchant = bill.merchant,
+                date = bill.billDate.toLocalDate(),
+                time = bill.billDate.toLocalTime(),
+                accountId = startAccountId,
+                totalText = bill.total?.let(Money::toEditableText) ?: "",
+                lines = items.map { item -> item.toLine() },
+                receiptNumber = bill.receiptNumber.orEmpty(),
+                keepEnabled = bill.keepUntil != null,
+                keepUntil = bill.keepUntil?.toLocalDate(),
             )
         }
-        // A fresh photo bill: read it straight away.
-        if (bill.status == BillStatus.DRAFT && bill.imageFile != null && bill.ocrText == null && items.isEmpty()) readText()
+        // A fresh photo bill: read it straight away (not when the review came back from a draft).
+        if (!restored && bill.status == BillStatus.DRAFT && bill.imageFile != null && bill.ocrText == null && items.isEmpty()) readText()
     }
 
     private fun BillItem.toLine() = BillLineUi(
         nextKey++, description, if (amount > 0) Money.toEditableText(amount) else "", categoryId, included,
-        quantityMilli = quantityMilli, unit = unit, systemAdded = systemAdded,
+        quantityMilli = quantityMilli, unit = unit, systemAdded = systemAdded, id = id,
     )
 
     /** Reads the photo on the device and replaces the line items with what was found. */
@@ -340,6 +472,35 @@ class BillReviewViewModel @Inject constructor(
     fun setTime(v: LocalTime) = edit { it.copy(time = v) }
     fun setAccount(id: Long) = edit { it.copy(accountId = id) }
     fun setTotal(v: String) = edit { it.copy(totalText = v.take(AmountExpression.MAX_LENGTH)) }
+    fun setReceiptNumber(v: String) = edit { it.copy(receiptNumber = v.take(RECEIPT_TYPING_LIMIT)) }
+    fun setKeepUntil(v: LocalDate) = edit { it.copy(keepUntil = v) }
+
+    /** Turns the Keep for warranty switch on; the end date starts at the bill date plus five years. */
+    fun startKeeping() = edit { it.copy(keepEnabled = true, keepUntil = it.keepUntil ?: it.date.plusYears(KEEP_YEARS)) }
+
+    /**
+     * Turns it off. The caller asks "Stop keeping this bill?" first when the saved bill is kept; then the
+     * saved bill stops being kept at once (so it can be deleted), without saving the rest of the form.
+     */
+    fun stopKeeping() {
+        val before = _state.value
+        if (!before.storedKept) {
+            edit { it.copy(keepEnabled = false, keepUntil = null) }
+            return
+        }
+        // Saved at once, so it doesn't count as an unsaved change of the form.
+        _state.update { it.copy(keepEnabled = false, keepUntil = null) }
+        viewModelScope.launch {
+            try {
+                bills.setKeepUntil(billId, null)
+                _state.update { it.copy(storedKept = false) }
+                messages.show("This bill is no longer kept for warranty")
+            } catch (e: IntegrityException) {
+                _state.update { it.copy(keepEnabled = before.keepEnabled, keepUntil = before.keepUntil) }
+                messages.show(e.message ?: "Could not stop keeping this bill")
+            }
+        }
+    }
 
     private fun committed(s: BillReviewState, text: String): String {
         val r = s.amountResult(text)
@@ -496,10 +657,16 @@ class BillReviewViewModel @Inject constructor(
                         "${result.changedEntries} changed, ${result.skippedClosedMonths} in closed months skipped. Only the Admin can change those."
                     bulk.pendingApproval > 0 -> "Change request sent for ${result.changedEntries} past entries."
                     else -> "Changed ${result.changedEntries} past entries."
-                }
+                } + investmentSkippedNote(result.skippedInvestmentEntries)
                 val undoAction = if (bulk.applied > 0 || bulk.pendingApproval > 0) {
                     suspend {
-                        bills.undoPastCategoryChange(bulk.bulkId)
+                        try {
+                            bills.undoPastCategoryChange(bulk.bulkId)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            messages.show(UNDO_UNAVAILABLE)
+                        }
                         Unit
                     }
                 } else {
@@ -535,11 +702,18 @@ class BillReviewViewModel @Inject constructor(
         total = s.total,
         accountId = s.accountId,
         status = s.status,
+        receiptNumber = s.receiptNumber.trim().ifEmpty { null },
+        keepUntil = if (s.keepEnabled) s.keepUntil?.atStartOfDay() else null,
     )
 
     fun saveDraft(thenClose: Boolean = true) {
         if (_state.value.saving || _state.value.isPosted) return
         val s = normalizeSums()
+        listOfNotNull(s.receiptError, s.keepError).firstOrNull()?.let { problem ->
+            _state.update { it.copy(showProblems = true) }
+            messages.show(problem)
+            return
+        }
         viewModelScope.launch {
             _state.update { it.copy(saving = true) }
             try {
@@ -633,9 +807,14 @@ class BillReviewViewModel @Inject constructor(
 
     fun delete() {
         viewModelScope.launch {
-            val n = bills.delete(billId)
-            messages.show(if (n > 0) "Bill and its $n ${if (n == 1) "expense" else "expenses"} deleted" else "Bill deleted")
-            _done.send(Unit)
+            try {
+                val n = bills.delete(billId)
+                messages.show(if (n > 0) "Bill and its $n ${if (n == 1) "expense" else "expenses"} deleted" else "Bill deleted")
+                _done.send(Unit)
+            } catch (e: IntegrityException) {
+                // A bill kept for warranty is not deleted: the message says why and what to do.
+                messages.show(e.message ?: "The bill could not be deleted")
+            }
         }
     }
 }

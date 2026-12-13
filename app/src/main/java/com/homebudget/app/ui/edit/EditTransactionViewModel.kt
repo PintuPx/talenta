@@ -4,7 +4,9 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.navigation.toRoute
+import com.homebudget.app.data.bill.BillRepository
 import com.homebudget.app.data.repository.AccountRepository
+import com.homebudget.app.domain.bill.BillSplit
 import com.homebudget.app.domain.family.ExpenseFamilyRepository
 import com.homebudget.app.domain.family.ExpensePerson
 import com.homebudget.app.domain.family.ExpensePersonTag
@@ -160,7 +162,16 @@ data class EditFormState(
     val pendingDialog: SaveDialog? = null,
     /** Expense this form was copied from by Duplicate; 0 otherwise. */
     val duplicateOfId: Long = 0,
+    /** The bill of a bill expense is being read (the form is locked until it is known); never saved in the draft. */
+    val billLoading: Boolean = false,
+    /** The bill card of an expense made from a scanned bill; null for any other expense. Not saved in the draft. */
+    val billCard: BillCardState? = null,
+    /** The expense names a bill that no longer exists: no card, and the fields are editable. */
+    val billMissing: Boolean = false,
 ) {
+    /** Type, amount, group, account, date, time and payee come from the bill and change only in Edit bill. */
+    val billLocked: Boolean get() = billLoading || billCard != null
+
     /** Item lines can be used: an expense that is not a refund, repeating entry, rule or bill expense. */
     val linesAllowed: Boolean
         get() = type == TransactionType.EXPENSE && !isRefund && repeat == null && !isRule && billId == null
@@ -393,6 +404,36 @@ internal fun suggestPayees(payees: List<String>, query: String): List<String> {
         .take(5)
 }
 
+/** One included line of a scanned bill, as the bill card shows it (read-only). */
+data class BillCardLine(
+    val description: String,
+    val categoryId: Long?,
+    val amount: Long,
+    val quantityMilli: Long? = null,
+    val unit: String? = null,
+    /** The line belongs to this expense's group. */
+    val thisExpense: Boolean = false,
+)
+
+/** What the bill card on the Expense screen shows; the account and group names are looked up from the form's lists. */
+data class BillCardState(
+    val billId: Long,
+    val merchant: String,
+    val date: LocalDate,
+    val accountId: Long?,
+    val total: Long?,
+    val linkedExpenses: Int,
+    val receiptNumber: String?,
+    val keepUntil: LocalDate?,
+    val lines: List<BillCardLine>,
+    /** The expense differs from what its bill gives for its group; nothing is changed automatically. */
+    val mismatch: Boolean,
+)
+
+internal const val BILL_MISMATCH = "This expense doesn't match its bill. Open Edit bill and tap Update expenses to match it."
+internal const val BILL_ENTRY_REMOVED = "This expense was removed by Edit bill."
+internal const val BILL_FIELDS_FROM_BILL = "From the bill · change it in Edit bill"
+
 @HiltViewModel
 class EditTransactionViewModel @Inject constructor(
     private val savedStateHandle: SavedStateHandle,
@@ -404,6 +445,7 @@ class EditTransactionViewModel @Inject constructor(
     private val userMessages: UserMessages,
     private val monthLocks: MonthLockRepository,
     private val expenseFamily: ExpenseFamilyRepository,
+    private val bills: BillRepository,
     private val discardedEntries: DiscardedEntryStore = DiscardedEntryStore(),
 ) : ViewModel() {
 
@@ -450,7 +492,97 @@ class EditTransactionViewModel @Inject constructor(
                 _state.update { it.copy(payeeSuggestions = suggestPayees(payees, it.payee)) }
             }
         }
-        viewModelScope.launch { load(accounts) }
+        viewModelScope.launch {
+            load(accounts)
+            loadBillCard()
+        }
+    }
+
+    /**
+     * The Expense screen of a bill expense is visible again after Edit bill. Reads the entry and its bill from
+     * the database: an entry Edit bill removed closes the screen with a message; otherwise the fields that
+     * come from the bill and the bill card are refreshed. What was typed in For and note is kept (the note
+     * is refreshed only when it was not edited here), and the unsaved-changes baseline follows the reload.
+     */
+    fun reloadAfterBillChange() {
+        val start = _state.value
+        if (start.loading || start.editingId == 0L || start.billId == null) return
+        viewModelScope.launch {
+            val source = transactions.get(start.editingId)
+            if (source == null) {
+                userMessages.show(BILL_ENTRY_REMOVED)
+                _done.send(Unit)
+                return@launch
+            }
+            val baseline = baselineDraft ?: decodeEditFormDraft(savedStateHandle.get<String>(FORM_BASELINE_KEY)) ?: start.toDraft()
+            val amountText = Money.toEditableText(source.amount)
+            _state.update { s ->
+                val noteEdited = s.note != baseline.note
+                val reloaded = s.copy(
+                    type = source.type, amountText = amountText, accountId = source.accountId, toAccountId = source.toAccountId,
+                    categoryId = source.categoryId, isRefund = source.isRefund, initiallyRefund = source.isRefund,
+                    date = source.occurredAt.toLocalDate(), time = source.occurredAt.toLocalTime(), payee = source.payee,
+                    billId = source.billId, note = if (noteEdited) s.note else source.note,
+                    errors = emptyMap(), generalError = null,
+                )
+                baselineDraft = baseline.copy(
+                    type = source.type.name, amountText = amountText, accountId = source.accountId, toAccountId = source.toAccountId,
+                    categoryId = source.categoryId, isRefund = source.isRefund, date = reloaded.date.toString(),
+                    time = reloaded.time.toString(), payee = source.payee, billId = source.billId, note = source.note,
+                )
+                reloaded
+            }
+            baselineDraft?.let { savedStateHandle[FORM_BASELINE_KEY] = it.encode() }
+            persist()
+            loadBillCard()
+        }
+    }
+
+    /** Reads the bill of an expense made from one; a scanned bill gets the card and locks the bill's fields. */
+    private suspend fun loadBillCard() {
+        val s = _state.value
+        val billId = s.billId
+        if (billId == null || s.editingId == 0L) {
+            _state.update { it.copy(billLoading = false) }
+            return
+        }
+        val bill = bills.get(billId)
+        if (bill == null) {
+            _state.update { it.copy(billLoading = false, billCard = null, billMissing = true) }
+            return
+        }
+        if (!bill.scanned) {
+            _state.update { it.copy(billLoading = false, billCard = null, billMissing = false) }
+            return
+        }
+        val items = bills.items(billId).filter { it.included }
+        val linked = bills.transactionCount(billId)
+        _state.update { current ->
+            val mine = current.categoryId
+            val line = BillSplit.postingLines(items).firstOrNull { it.categoryId == mine }
+            val amount = (current.amountResult as? ExpressionResult.Valid)?.minor
+            val mismatch = line == null || amount != line.amount || current.isRefund || current.accountId != bill.accountId ||
+                LocalDateTime.of(current.date, current.time) != bill.billDate ||
+                current.payee.trim() != bill.merchant.trim().take(100)
+            current.copy(
+                billLoading = false,
+                billMissing = false,
+                billCard = BillCardState(
+                    billId = billId,
+                    merchant = bill.merchant.trim(),
+                    date = bill.billDate.toLocalDate(),
+                    accountId = bill.accountId,
+                    total = bill.total,
+                    linkedExpenses = linked,
+                    receiptNumber = bill.receiptNumber?.trim()?.ifEmpty { null },
+                    keepUntil = bill.keepUntil?.toLocalDate(),
+                    lines = items.map {
+                        BillCardLine(it.description, it.categoryId, it.amount, it.quantityMilli, it.unit, it.categoryId == mine)
+                    },
+                    mismatch = mismatch,
+                ),
+            )
+        }
     }
 
     /**
@@ -459,7 +591,7 @@ class EditTransactionViewModel @Inject constructor(
      */
     private fun applyLoaded(baselineOf: (EditFormState) -> EditFormDraft = { it.toDraft() }, build: (EditFormState) -> EditFormState) {
         _state.update { s ->
-            val built = build(s)
+            val built = build(s).let { if (it.billId != null && it.editingId > 0) it.copy(billLoading = true) else it }
             baselineDraft = baselineOf(built)
             built
         }
@@ -978,7 +1110,13 @@ class EditTransactionViewModel @Inject constructor(
         val id = _state.value.editingId
         if (id == 0L) return
         viewModelScope.launch {
-            val removed = transactions.delete(id)
+            val removed = try {
+                transactions.delete(id)
+            } catch (e: IntegrityException) {
+                // An expense of a scanned or kept bill is not deleted on its own: the message says why.
+                userMessages.show(e.message ?: "This transaction can't be deleted")
+                return@launch
+            }
             if (removed != null) {
                 userMessages.show(
                     UserMessage("Transaction deleted", actionLabel = "Undo") {

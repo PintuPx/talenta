@@ -90,7 +90,16 @@ import com.homebudget.app.ui.common.itemIconDescription
 import com.homebudget.app.ui.common.itemSheetTitle
 import com.homebudget.app.ui.common.quantitySuffix
 import androidx.compose.material.icons.filled.Inventory2
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material3.Switch
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import java.time.LocalDate
 import com.homebudget.app.ui.common.AmountInputController
 import com.homebudget.app.ui.common.AmountOperatorRow
 import com.homebudget.app.ui.common.rememberAmountInputController
@@ -101,6 +110,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.homebudget.app.data.bill.BillImageStore
+import com.homebudget.app.data.bill.BillRepository
 import com.homebudget.app.domain.money.ExpressionResult
 import com.homebudget.app.domain.finance.MissedItemResult
 import com.homebudget.app.ui.edit.missedReasonText
@@ -136,7 +146,48 @@ private sealed interface ReviewDialog {
     data object Discard : ReviewDialog
     data object Photo : ReviewDialog
     data class BillText(val selectedItemKey: Long?) : ReviewDialog
+    data object KeepUntilDate : ReviewDialog
+    data object StopKeeping : ReviewDialog
 }
+
+/** Keeps the open dialog across rotation and process death as short text (a line is named by its stable key). */
+private val ReviewDialogSaver = Saver<ReviewDialog?, String>(
+    save = { d ->
+        when (d) {
+            null -> ""
+            ReviewDialog.Account -> "Account"
+            ReviewDialog.Date -> "Date"
+            ReviewDialog.Time -> "Time"
+            is ReviewDialog.Category -> "Category:${d.lineKey}"
+            ReviewDialog.ApplyToUnassigned -> "ApplyToUnassigned"
+            ReviewDialog.Delete -> "Delete"
+            ReviewDialog.ReRead -> "ReRead"
+            ReviewDialog.Discard -> "Discard"
+            ReviewDialog.Photo -> "Photo"
+            is ReviewDialog.BillText -> "BillText:${d.selectedItemKey ?: ""}"
+            ReviewDialog.KeepUntilDate -> "KeepUntilDate"
+            ReviewDialog.StopKeeping -> "StopKeeping"
+        }
+    },
+    restore = { text ->
+        val (name, arg) = text.substringBefore(':') to text.substringAfter(':', "")
+        when (name) {
+            "Account" -> ReviewDialog.Account
+            "Date" -> ReviewDialog.Date
+            "Time" -> ReviewDialog.Time
+            "Category" -> arg.toLongOrNull()?.let { ReviewDialog.Category(it) }
+            "ApplyToUnassigned" -> ReviewDialog.ApplyToUnassigned
+            "Delete" -> ReviewDialog.Delete
+            "ReRead" -> ReviewDialog.ReRead
+            "Discard" -> ReviewDialog.Discard
+            "Photo" -> ReviewDialog.Photo
+            "BillText" -> ReviewDialog.BillText(arg.toLongOrNull())
+            "KeepUntilDate" -> ReviewDialog.KeepUntilDate
+            "StopKeeping" -> ReviewDialog.StopKeeping
+            else -> null
+        }
+    },
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -149,7 +200,7 @@ fun BillReviewScreen(
     vm: BillReviewViewModel = hiltViewModel(),
 ) {
     val state by vm.state.collectAsStateWithLifecycle()
-    var dialog by remember { mutableStateOf<ReviewDialog?>(null) }
+    var dialog by rememberSaveable(stateSaver = ReviewDialogSaver) { mutableStateOf<ReviewDialog?>(null) }
     val focusManager = LocalFocusManager.current
     LaunchedEffect(vm) { vm.done.collect { onDone() } }
     LaunchedEffect(createdCategoryId) {
@@ -198,19 +249,17 @@ fun BillReviewScreen(
             onSelect = { vm.setAccount(it.id); dialog = null },
             onDismiss = { dialog = null },
         )
-        ReviewDialog.Date -> {
-            val picker = rememberDatePickerState(initialSelectedDateMillis = state.date.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli())
-            DatePickerDialog(
-                onDismissRequest = { dialog = null },
-                confirmButton = {
-                    TextButton(onClick = {
-                        picker.selectedDateMillis?.let { vm.setDate(Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate()) }
-                        dialog = null
-                    }) { Text("OK") }
-                },
-                dismissButton = { TextButton(onClick = { dialog = null }) { Text("Cancel") } },
-            ) { DatePicker(state = picker) }
-        }
+        ReviewDialog.Date -> ReviewDatePicker(state.date, onPick = vm::setDate, onDismiss = { dialog = null })
+        ReviewDialog.KeepUntilDate -> ReviewDatePicker(
+            state.keepUntil ?: state.date.plusYears(KEEP_YEARS), onPick = vm::setKeepUntil, onDismiss = { dialog = null },
+        )
+        ReviewDialog.StopKeeping -> AlertDialog(
+            onDismissRequest = { dialog = null },
+            title = { Text("Stop keeping this bill?") },
+            text = { Text("It can then be deleted.") },
+            confirmButton = { TextButton(onClick = { dialog = null; vm.stopKeeping() }) { Text("Stop keeping") } },
+            dismissButton = { TextButton(onClick = { dialog = null }) { Text("Cancel") } },
+        )
         ReviewDialog.Time -> {
             val picker = rememberTimePickerState(initialHour = state.time.hour, initialMinute = state.time.minute)
             AlertDialog(
@@ -369,6 +418,22 @@ fun BillReviewScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ReviewDatePicker(initial: LocalDate, onPick: (LocalDate) -> Unit, onDismiss: () -> Unit) {
+    val picker = rememberDatePickerState(initialSelectedDateMillis = initial.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli())
+    DatePickerDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = {
+            TextButton(onClick = {
+                picker.selectedDateMillis?.let { onPick(Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate()) }
+                onDismiss()
+            }) { Text("OK") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    ) { DatePicker(state = picker) }
+}
+
 /** The Missed item check on Approve: "Add a Missed item?" when the lines are short, or the lines-are-more choice. */
 @Composable
 private fun BillMissedItemDialog(state: BillReviewState, vm: BillReviewViewModel) {
@@ -423,7 +488,7 @@ private fun BillMissedItemDialog(state: BillReviewState, vm: BillReviewViewModel
 @Composable
 private fun ReviewContent(state: BillReviewState, vm: BillReviewViewModel, onDialog: (ReviewDialog) -> Unit, modifier: Modifier) {
     val categories = state.categoriesById
-    var selectedLineKey by remember { mutableStateOf(state.lines.firstOrNull { it.included }?.key) }
+    var selectedLineKey by rememberSaveable { mutableStateOf(state.lines.firstOrNull { it.included }?.key) }
     val amountInput = rememberAmountInputController()
     var sheetKey by rememberSaveable { mutableStateOf<Long?>(null) }
     state.lines.withIndex().firstOrNull { it.value.key == sheetKey }?.let { (index, line) ->
@@ -490,6 +555,15 @@ private fun ReviewContent(state: BillReviewState, vm: BillReviewViewModel, onDia
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
+                OutlinedTextField(
+                    value = state.receiptNumber,
+                    onValueChange = vm::setReceiptNumber,
+                    label = { Text("Receipt no. (optional)") },
+                    supportingText = { Text(state.receiptError ?: "Up to ${BillRepository.MAX_RECEIPT_NUMBER} characters. Not unique, never used as the bill's ID.") },
+                    isError = state.receiptError != null,
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("billReceiptNumber"),
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     SelectField(
                         label = "Date", value = state.date.format(DateFormats.date), onClick = { onDialog(ReviewDialog.Date) },
@@ -523,6 +597,30 @@ private fun ReviewContent(state: BillReviewState, vm: BillReviewViewModel, onDia
                         testTag = "billTotal",
                     )
                 }
+                if (state.accountIsInvestment) {
+                    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {
+                        Text(
+                            "This bill is paid from an investment account. Pick another Paid from account to approve it again; " +
+                                "to move money out of an investment, use a transfer.",
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.padding(12.dp).testTag("billInvestmentNotice"),
+                        )
+                    }
+                    Text(
+                        "Choose a bank, cash or card account.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                KeepForWarranty(
+                    state,
+                    onToggle = { on ->
+                        if (on) vm.startKeeping()
+                        else if (state.storedKept) onDialog(ReviewDialog.StopKeeping) else vm.stopKeeping()
+                    },
+                    onPickDate = { onDialog(ReviewDialog.KeepUntilDate) },
+                )
             }
         }
 
@@ -597,6 +695,48 @@ private fun ReviewContent(state: BillReviewState, vm: BillReviewViewModel, onDia
         item { Spacer(Modifier.height(8.dp)) }
     }
     AmountOperatorRow(amountInput)
+    }
+}
+
+/** Keep for warranty: the switch, the end date, and the lock label (text, never an icon alone). */
+@Composable
+private fun KeepForWarranty(state: BillReviewState, onToggle: (Boolean) -> Unit, onPickDate: () -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                .toggleable(value = state.keepEnabled, role = Role.Switch, onValueChange = onToggle)
+                .testTag("billKeepSwitch"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("Keep for warranty", style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    "Can't be deleted until you stop keeping it",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(checked = state.keepEnabled, onCheckedChange = null)
+        }
+        val until = state.keepUntil
+        if (state.keepEnabled && until != null) {
+            SelectField(
+                label = "Keep until", value = until.format(DateFormats.date), onClick = onPickDate,
+                leading = { Icon(Icons.Filled.CalendarToday, contentDescription = null) }, showArrow = false,
+                error = state.keepError,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(Icons.Filled.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
+                Text(keepLabel(until), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.testTag("billKeepLabel"))
+            }
+            Text(
+                "5 years after the bill date by default. It never unlocks the bill by itself.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 }
 

@@ -128,6 +128,7 @@ import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.LocalTime
 import java.time.ZoneOffset
+import com.homebudget.app.data.bill.BillRepository
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -139,6 +140,8 @@ fun EditTransactionScreen(
     onCreateCategory: (name: String, kind: String) -> Unit = { _, _ -> },
     createdCategoryId: Long? = null,
     onCreatedCategoryHandled: () -> Unit = {},
+    billChanged: Boolean = false,
+    onBillChangedHandled: () -> Unit = {},
     onOpenRecurring: (Long) -> Unit = {},
     onOpenHistory: (String) -> Unit = {},
     onManageMembers: () -> Unit = {},
@@ -148,6 +151,9 @@ fun EditTransactionScreen(
     val scope = rememberCoroutineScope()
     var confirmDelete by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(vm) { vm.done.collect { onDone() } }
+    LaunchedEffect(billChanged) {
+        if (billChanged) { vm.reloadAfterBillChange(); onBillChangedHandled() }
+    }
     LaunchedEffect(createdCategoryId) {
         createdCategoryId?.let { vm.setCategory(it); onCreatedCategoryHandled() }
     }
@@ -215,7 +221,22 @@ fun EditTransactionScreen(
         }
     }
 
-    if (confirmDelete) {
+    if (confirmDelete && state.billCard != null) {
+        // An expense of a scanned bill is never deleted on its own.
+        val billId = state.billCard?.billId
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("Part of a bill") },
+            text = { Text(BillRepository.PART_OF_A_BILL) },
+            confirmButton = {
+                TextButton(
+                    onClick = { confirmDelete = false; billId?.let(onOpenBill) },
+                    modifier = Modifier.testTag("deleteEditBill"),
+                ) { Text("Edit bill") }
+            },
+            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
+        )
+    } else if (confirmDelete) {
         ConfirmDialog(
             title = if (state.isRule) "Delete repeating transaction?" else "Delete transaction?",
             message = if (state.isRule) "No more transactions will be added. Transactions it already added are kept."
@@ -340,6 +361,8 @@ fun EditTransactionForm(state: EditFormState, actions: EditFormActions, modifier
     val focusManager = LocalFocusManager.current
     val locked = state.monthLocked
     val readOnlyReason = if (locked) READ_ONLY_MONTH_CLOSED else null
+    // Fields that come from a scanned bill: read-only, with the reason read out (For and note stay editable).
+    val billReason = if (state.billLocked) BILL_FIELDS_FROM_BILL else null
     // Opening any picker, sheet or dialog ends amount typing first: the sum is committed and the operator row goes.
     fun open(d: FormDialog) {
         focusManager.clearFocus()
@@ -378,7 +401,9 @@ fun EditTransactionForm(state: EditFormState, actions: EditFormActions, modifier
                     if (locked) {
                         LockedMonthNotice(monthLabel = state.date.month.name.lowercase().replaceFirstChar { it.uppercase() })
                     }
-                    RequiredFields(state, actions, amountInput, readOnlyReason, ::open, ::openLineGroup)
+                    if (state.billLoading) BillCardPlaceholder()
+                    state.billCard?.let { BillCard(state, it, actions.onOpenBill) }
+                    RequiredFields(state, actions, amountInput, readOnlyReason ?: billReason, ::open, ::openLineGroup)
 
                     // The action bar's slot: holds its space in the list; the bar itself is drawn pinned.
                     if (!locked) {
@@ -391,7 +416,7 @@ fun EditTransactionForm(state: EditFormState, actions: EditFormActions, modifier
                         )
                     }
 
-                    OptionalSection(state, actions, readOnlyReason, showRefundInfo, { showRefundInfo = !showRefundInfo }, ::open)
+                    OptionalSection(state, actions, readOnlyReason, billReason, showRefundInfo, { showRefundInfo = !showRefundInfo }, ::open)
                 }
             }
             if (pinned) {
@@ -944,6 +969,7 @@ private fun OptionalSection(
     state: EditFormState,
     actions: EditFormActions,
     readOnlyReason: String?,
+    billReason: String?,
     showRefundInfo: Boolean,
     onToggleRefundInfo: () -> Unit,
     open: (FormDialog) -> Unit,
@@ -970,10 +996,10 @@ private fun OptionalSection(
             onValueChange = actions.onPayee,
             label = { Text(if (state.type == TransactionType.INCOME) "Payer (optional)" else "Payee / merchant (optional)") },
             singleLine = true,
-            readOnly = locked,
-            modifier = Modifier.fillMaxWidth().readOnlySemantics(readOnlyReason).testTag("payee"),
+            readOnly = locked || billReason != null,
+            modifier = Modifier.fillMaxWidth().readOnlySemantics(readOnlyReason ?: billReason).testTag("payee"),
         )
-        if (state.payeeSuggestions.isNotEmpty() && !locked) {
+        if (state.payeeSuggestions.isNotEmpty() && !locked && billReason == null) {
             Row(
                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1097,7 +1123,8 @@ private fun OptionalSection(
         RefundRow(state, actions, locked, showRefundInfo, onToggleRefundInfo)
     }
 
-    state.billId?.let { billId ->
+    // The bill card replaces this chip for a scanned bill; a bill from Enter manually keeps it. A missing bill shows neither.
+    state.billId?.takeIf { state.billCard == null && !state.billLoading && !state.billMissing }?.let { billId ->
         AssistChip(
             onClick = { actions.onOpenBill(billId) },
             enabled = !locked,

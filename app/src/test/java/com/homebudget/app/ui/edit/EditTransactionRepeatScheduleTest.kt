@@ -102,7 +102,7 @@ class EditTransactionRepeatScheduleTest {
         )
         val vm = EditTransactionViewModel(
             handle, repos.transactions(), recurring, repos.accounts(), repos.categories(),
-            settings, UserMessages(), repos.monthLocks, repos.expenseFamily,
+            settings, UserMessages(), repos.monthLocks, repos.expenseFamily, repos.bills(),
         )
         awaitLoaded(vm)
         return vm

@@ -2,7 +2,7 @@
 
 Current: **0.3.1, GitHub pre-release** (tag `v0.3.1`, 2026-12-06). Not on Google Play.
 
-In progress: **0.4.0 batch A (Expense screen) is built on `release/0.4.0`, uncommitted (weekday)**: Add items, quantity on lines, Missed item check, Duplicate confirmation, Expense screen layout, refund row, operator row, tag chips, Discard/Restore, screen state for the add/edit and editor screens, closed-month lock for every role. Remaining: batch B (Bills: bill card with Edit bill, receipt number, Keep for warranty, bill bugs, bill review screen state) and batch C (Process: personal-data check fix, modules step 1). Only targeted unit tests have been run. The full done rule and MigrationTest 5→6 on an emulator have not been run yet.
+In progress: **0.4.0 batches A and B are built on `release/0.4.0`, uncommitted (weekday)**. Batch A (Expense screen): Add items, quantity on lines, Missed item check, Duplicate confirmation, Expense screen layout, refund row, operator row, tag chips, Discard/Restore, screen state for the add/edit and editor screens, closed-month lock for every role. Batch B (Bills): bill card with Edit bill, receipt number, Keep for warranty, bill review fixes (line ids, re-approve in place, investment accounts, Undo, change past entries, For shares) and bill review screen state. Remaining: batch C (Process: personal-data check fix, modules step 1). Only targeted unit tests have been run. The full done rule and MigrationTest 5→6 on an emulator have not been run yet.
 
 ## Next
 Plan: [FEATURES.md → Release plan](FEATURES.md#release-plan). Work order: P0 items first, then features; other bugs go in patches or with the feature that changes their code (owner, 2026-12-06).

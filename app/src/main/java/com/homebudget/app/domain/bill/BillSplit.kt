@@ -42,9 +42,11 @@ object BillSplit {
         categories: Map<Long, Category>,
         accountArchived: Boolean = false,
         keptCategoryIds: Set<Long> = emptySet(),
+        accountIsInvestment: Boolean = false,
     ): List<String> {
         val result = ArrayList<String>()
         if (accountId == null) result += "Choose the account the bill was paid from"
+        else if (accountIsInvestment) result += INVESTMENT_ACCOUNT
         else if (accountArchived) result += "This account is archived. Choose another account"
         val included = items.filter { it.included }
         if (included.isEmpty()) result += "Add at least one line item"
@@ -62,6 +64,9 @@ object BillSplit {
         if (included.sumOf { it.amount } > Money.MAX_AMOUNT) result += "The bill total is too large"
         return result
     }
+
+    const val INVESTMENT_ACCOUNT =
+        "A bill can't be paid from an investment account. Use a transfer to move money into an investment."
 
     private fun isRetired(category: Category, categories: Map<Long, Category>): Boolean =
         !category.active || category.parentId?.let { categories[it]?.active } == false
