@@ -6,7 +6,7 @@ Optional. Personal mode has no sync, no sign-in and no network use.
 | Role | Can do |
 |---|---|
 | Admin (exactly one) | Everything. Adds members, approves or rejects requests. Owns the household data. |
-| Reviewer | Proposes new, changed or deleted transactions and purchase requests. Nothing counts until the Admin approves, except money entries at or below the Admin's approval limit (default 0, so none), which the Admin's phone approves automatically (planned for 0.8.0, owner 2026-12-02). |
+| Reviewer | Proposes new, changed or deleted transactions and purchase requests. Nothing counts until the Admin approves, except money entries at or below the Admin's approval limit (default 0, so none), which the Admin's phone approves automatically (planned for 0.9.0, owner 2026-12-02). |
 | Read-only | Views data and reports. |
 
 ## Where data lives
@@ -46,7 +46,7 @@ The Admin's phone builds its events by comparing the current data with what it l
 
 **Lag:** `behind` = the Admin's head offset minus the member's consumed Admin offset. Everyone can see the member list and each member's lag. The Admin follows up personally if someone is far behind.
 
-## Reliability (design for 0.8.0; owner, 2026-12-03)
+## Reliability (design for 0.9.0; owner, 2026-12-03)
 Applies to every transport (local Wi-Fi and Google Drive). Not built yet: the sync code is present but disabled and has no tests.
 
 **Repeats are harmless.**
@@ -62,21 +62,21 @@ Applies to every transport (local Wi-Fi and Google Drive). Not built yet: the sy
 - An upload counts only after the transport confirms it: Drive returns the saved file, or the other phone confirms the offset it saved. **Last synced** changes only after a run that fully succeeded; the app never says "synced" otherwise.
 
 **Retries.**
-- A failed step ends the run without saving half of it. Automatic retries, only while family sync is on and through the network guard: after 30 seconds, 2 minutes and 10 minutes (WorkManager, from 0.7.0), then at the next app start or **Sync now**. When Drive says it is busy and gives a wait time, the app waits that long.
+- A failed step ends the run without saving half of it. Automatic retries, only while family sync is on and through the network guard: after 30 seconds, 2 minutes and 10 minutes (WorkManager, from 0.8.0), then at the next app start or **Sync now**. When Drive says it is busy and gives a wait time, the app waits that long.
 - No automatic retry when the user must act: sign-in expired, folder no longer shared, wrong passphrase, damaged key. The message says what to do.
 
 **Damaged or unreachable files.**
-- One member's file that can't be reached, read, decrypted or parsed, or isn't owned by that member, is skipped with a warning; the other members still sync (see the 0.8.0 bug "one offline phone stops the whole sync"). Events after a missing one wait until the gap is filled; a phone that can't fill it starts again from the snapshot.
+- One member's file that can't be reached, read, decrypted or parsed, or isn't owned by that member, is skipped with a warning; the other members still sync (see the 0.9.0 bug "one offline phone stops the whole sync"). Events after a missing one wait until the gap is filled; a phone that can't fill it starts again from the snapshot.
 
 **Conflicts.**
 - Each file has one writer and only the Admin changes household data, so two phones never write the same row.
-- A Reviewer's proposal names the version it was based on. When the row changed since, Admin review shows "based on version X; current is Y" and applies only the fields the proposal changed, onto the live row (see the 0.8.0 bug "Admin Review merges onto the last history version"). When the Admin changed the same field in the meantime (owner, 2026-12-03), Admin review shows both values side by side, the current one and the proposed one, and the Admin picks one per field before approving; nothing is chosen automatically, and Approve stays off until every such field is picked. A proposal for a row the Admin deleted can only be rejected. A proposal into a closed month waits as the closed-month rule says ([ACCOUNTING_RULES.md](ACCOUNTING_RULES.md)).
+- A Reviewer's proposal names the version it was based on. When the row changed since, Admin review shows "based on version X; current is Y" and applies only the fields the proposal changed, onto the live row (see the 0.9.0 bug "Admin Review merges onto the last history version"). When the Admin changed the same field in the meantime (owner, 2026-12-03), Admin review shows both values side by side, the current one and the proposed one, and the Admin picks one per field before approving; nothing is chosen automatically, and Approve stays off until every such field is picked. A proposal for a row the Admin deleted can only be rejected. A proposal into a closed month waits as the closed-month rule says ([ACCOUNTING_RULES.md](ACCOUNTING_RULES.md)).
 
 **Status and recovery.**
 - Settings → Family shows the last successful sync, each member's lag and the last problem in plain words, with **Retry**.
 - A phone whose sync data is lost or damaged rebuilds from the snapshot and the Admin's events; its own unsent proposals are kept.
 
-**Tests (with the 0.8.0 build):** an in-memory transport for unit tests; the same event twice; a crash between applying and saving the offset; an upload stopped before the member file; the same proposal twice; one damaged member file while others sync; no retry after an expired sign-in.
+**Tests (with the 0.9.0 build):** an in-memory transport for unit tests; the same event twice; a crash between applying and saving the offset; an upload stopped before the member file; the same proposal twice; one damaged member file while others sync; no retry after an expired sign-in.
 
 ## Encryption
 - **Key:** PBKDF2-HMAC-SHA256 of the household passphrase with a random 16-byte salt and 210,000 iterations, giving a 256-bit key.
