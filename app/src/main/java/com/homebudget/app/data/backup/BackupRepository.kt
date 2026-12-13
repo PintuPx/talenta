@@ -278,7 +278,7 @@ class BackupRepository @Inject constructor(
                         total = it.total, accountId = it.accountId, imageFile = it.imageFile, ocrText = it.ocrText,
                         status = BillStatus.valueOf(it.status), createdAt = it.createdAt, updatedAt = it.updatedAt,
                         uid = it.uid, isPrivate = it.isPrivate,
-                        scanned = it.scanned, receiptNumber = it.receiptNumber,
+                        scanned = it.scanned, receiptNumber = it.receiptNumber?.trim()?.ifEmpty { null },
                         keepUntil = it.keepUntil?.let { at -> FloatingTime.toStored(LocalDateTime.parse(at)) },
                     )
                 })
@@ -308,7 +308,8 @@ class BackupRepository @Inject constructor(
                         ExpenseLineEntity(
                             id = it.id, transactionId = t.id, position = it.position, item = it.item,
                             categoryId = it.categoryId, amount = it.amount, quantityMilli = it.quantityMilli,
-                            unit = it.unit, systemAdded = it.systemAdded, uid = it.uid,
+                            // The validator checks the trimmed unit, so the trimmed one is stored.
+                            unit = it.unit?.trim()?.ifEmpty { null }, systemAdded = it.systemAdded, uid = it.uid,
                         )
                     }
                 })
@@ -385,6 +386,8 @@ class BackupRepository @Inject constructor(
                 }
             }
         }
+        // Every row was replaced (and committed): pending Undo and the discarded entry hold ids of the old data.
+        DataMaintenanceRepository.markDataReplaced(db)
         billImages.deleteAllExcept(bills.mapNotNullTo(HashSet()) { it.imageFile })
         settings.setCurrency(file.currencyCode)
         return ImportSummary(withUids.accounts.size, withUids.categories.size, withUids.transactions.size)

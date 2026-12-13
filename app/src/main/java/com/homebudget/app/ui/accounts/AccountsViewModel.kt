@@ -30,6 +30,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -125,12 +126,28 @@ class AccountsViewModel @Inject constructor(
 
     private fun inPrivateSpace() = spaceProvider.current.value == Space.PRIVATE
 
+    /** The space the open editor was opened in; a later change of space must not re-stamp its draft. */
+    private var editorInPrivateSpace = false
+
+    private fun openEditor(e: AccountEditorState) {
+        editorInPrivateSpace = inPrivateSpace()
+        setEditor(e)
+    }
+
+    /** Closes an editor opened in the other space and drops its draft; true when it did. */
+    private fun closeEditorFromOtherSpace(): Boolean {
+        if (_editor.value == null || editorInPrivateSpace == inPrivateSpace()) return false
+        setEditor(null)
+        return true
+    }
+
     private fun setEditor(e: AccountEditorState?) {
         _editor.value = e
         persistEditor()
     }
 
     private fun editEditor(transform: (AccountEditorState) -> AccountEditorState) {
+        if (closeEditorFromOtherSpace()) return
         _editor.update { it?.let(transform) }
         persistEditor()
     }
@@ -140,7 +157,7 @@ class AccountsViewModel @Inject constructor(
         savedStateHandle.writeDraft(
             EDITOR_KEY,
             AccountEditorDraft.serializer(),
-            e?.let { AccountEditorDraft(it.id, it.name, it.type.name, it.openingText, it.includeInTotal, it.archived, inPrivateSpace()) },
+            e?.let { AccountEditorDraft(it.id, it.name, it.type.name, it.openingText, it.includeInTotal, it.archived, editorInPrivateSpace) },
         )
     }
 
@@ -152,6 +169,7 @@ class AccountsViewModel @Inject constructor(
         when {
             draft == null || type == null || draft.privateSpace != inPrivateSpace() -> savedStateHandle.writeDraft(EDITOR_KEY, AccountEditorDraft.serializer(), null)
             else -> {
+                editorInPrivateSpace = draft.privateSpace
                 val restored = AccountEditorState(
                     id = draft.id, name = draft.name, type = type, openingText = draft.openingText,
                     includeInTotal = draft.includeInTotal, archived = draft.archived,
@@ -161,7 +179,7 @@ class AccountsViewModel @Inject constructor(
                 } else {
                     viewModelScope.launch {
                         val exists = runCatching { repository.observeAccounts().first().any { it.id == draft.id } }.getOrDefault(false)
-                        if (exists && _editor.value == null) _editor.value = restored
+                        if (exists && _editor.value == null && draft.privateSpace == inPrivateSpace()) _editor.value = restored
                         persistEditor()
                     }
                 }
@@ -172,6 +190,12 @@ class AccountsViewModel @Inject constructor(
     /** True while the "Choose a new default account" dialog is showing after the default was archived. */
     private val _choosingNewDefault = MutableStateFlow(false)
     val choosingNewDefault: StateFlow<Boolean> = _choosingNewDefault.asStateFlow()
+
+    init {
+        viewModelScope.launch { spaceProvider.current.collect { closeEditorFromOtherSpace() } }
+        // The default account question lists the accounts of one space, so it closes when the space changes.
+        viewModelScope.launch { spaceProvider.current.drop(1).collect { _choosingNewDefault.value = false } }
+    }
 
     fun setDefault(accountId: Long) {
         viewModelScope.launch {
@@ -191,11 +215,11 @@ class AccountsViewModel @Inject constructor(
         viewModelScope.launch { repository.clearDefaultAccount() }
     }
 
-    fun startCreate() { setEditor(AccountEditorState()) }
+    fun startCreate() { openEditor(AccountEditorState()) }
 
     fun startEdit(a: Account) {
         val shown = if (a.type == AccountType.CREDIT_CARD) -a.openingBalance else a.openingBalance
-        setEditor(
+        openEditor(
             AccountEditorState(
                 id = a.id, name = a.name, type = a.type,
                 openingText = if (shown == 0L) "" else Money.toEditableSignedText(shown),
@@ -224,6 +248,7 @@ class AccountsViewModel @Inject constructor(
     }
 
     fun saveEditor() {
+        if (closeEditorFromOtherSpace()) return
         val e = _editor.value ?: return
         val nameError = if (e.name.isBlank()) "Enter a name" else null
         val result = openingResult(e.openingText)
@@ -246,12 +271,13 @@ class AccountsViewModel @Inject constructor(
                 userMessages.show(if (e.isNew) "Account added" else "Account updated")
                 if (archivingDefault) _choosingNewDefault.value = true
             } catch (ex: IntegrityException) {
-                setEditor(e.copy(nameError = ex.message))
+                editEditor { it.copy(nameError = ex.message) }
             }
         }
     }
 
     fun deleteEditing() {
+        if (closeEditorFromOtherSpace()) return
         val e = _editor.value ?: return
         viewModelScope.launch {
             if (repository.deleteIfUnused(e.id)) {

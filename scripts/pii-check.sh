@@ -25,6 +25,9 @@ trap 'rm -rf "$tmp"' EXIT INT TERM
 
 hits="$tmp/hits"
 : > "$hits"
+# Added or tracked lines of this script. The generic patterns would match themselves, so it gets the
+# origin rules only: home folders and this machine's or owner's exact values.
+: > "$tmp/self"
 block() { # $1 = where, $2 = kind, $3 = matched text. Runs in pipelines (subshells), so hits go to a file.
     echo x >> "$hits"
     if [ -n "$CI" ]; then
@@ -81,7 +84,7 @@ scan_origin() {
     # Home folders with a user name; variables ($USERNAME, %USERNAME%) and placeholders are fine.
     rule "home folder with a user name" '(Users|home)[\/]' \
         '([A-Za-z]:[\/]+|/[A-Za-z]/|/)(Users|home)[\/]+[A-Za-z0-9._$%<>-]+' \
-        '[\/](\$|%|<|you|your|user|username|name|me|runner|public|default|example|shared)[^\/]*$' -i
+        '[\/]((you|your|user|username|name|me|runner|public|default|example|shared)|[$%<][^\/]*)$' -i
     scan_values
 }
 # Generic address patterns. Applied to text only: compiled bytes are full of number runs that look
@@ -91,11 +94,19 @@ scan_generic() {
     # Library versions with four parts (e.g. 3.41.2.2) look like addresses, so only the version part
     # of a library entry is left out (owner, 2026-12-03): the "group:artifact:version=" prefix of a
     # Gradle *.lockfile line, and version="..." and artifact file names in verification-metadata.xml.
+    # Widened (owner, 2026-12-09) to version declarations in Gradle build files: a pinned
+    # "group:artifact" to "version" entry or a quoted "group:artifact:version" in *.gradle.kts, and a
+    # version entry (key = "version") in libs.versions.toml.
     # Everything else in those files, and every other file, is checked as before.
     ipscan="$tmp/ipscan"
     awk 'BEGIN { FS = OFS = "\t" } {
             tab = index($0, "\t"); w = substr($0, 1, tab - 1); t = substr($0, tab + 1)
             if (w ~ /(^|[\/!])[^\/!:]*\.lockfile:[0-9]+$/) sub(/^[^:= \t]+:[^:= \t]+:[^:= \t]+=/, "", t)
+            else if (w ~ /(^|[\/!])[^\/!:]*\.gradle\.kts:[0-9]+$/) {
+                gsub(/"[a-z][A-Za-z0-9._-]*:[A-Za-z0-9._-]+" to "[^"]*"/, "", t)
+                gsub(/"[a-z][A-Za-z0-9._-]*:[A-Za-z0-9._-]+:[0-9][^"]*"/, "", t)
+            }
+            else if (w ~ /(^|[\/!])libs\.versions\.toml:[0-9]+$/) sub(/^[A-Za-z][A-Za-z0-9_-]* *= *"[0-9][^"]*"/, "", t)
             else if (w ~ /(^|[\/!])verification-metadata\.xml:[0-9]+$/) {
                 gsub(/version="[^"]*"/, "", t); gsub(/name="[^"]*\.(jar|aar|pom|module|klib)"/, "", t)
             }
@@ -145,12 +156,17 @@ scan_image() { # $1 = where, $2 = file holding the bytes
 }
 is_image() { echo "$1" | grep -qiE '\.(jpe?g|png|webp|heic|heif|gif|tiff?)$'; }
 
+# Fixed diff options so a user's git settings (external diff tool, colour, rename or copy detection) never
+# change what is scanned.
+dopts="--no-ext-diff --no-textconv --no-color --no-renames --src-prefix=a/ --dst-prefix=b/"
 case "$mode" in
 staged)
-    git diff --cached --name-only --diff-filter=AMR | while read -r f; do printf 'file name\t%s\n' "$f"; done > "$tmp/t"
-    git diff --cached --unified=0 --diff-filter=AMR -- . ":(exclude)$self" |
+    git diff $dopts --cached --name-only --diff-filter=AMR | while read -r f; do printf 'file name\t%s\n' "$f"; done > "$tmp/t"
+    git diff $dopts --cached --unified=0 --diff-filter=AMR -- . ":(exclude)$self" |
         awk '/^\+\+\+ b\//{f=substr($0,7)} /^@@/{split($3,a,",");n=substr(a[1],2)-1} /^\+[^+]/{n++; print f":"n"\t"substr($0,2)}' >> "$tmp/t"
-    git diff --cached --name-only --diff-filter=AM | while read -r f; do
+    git diff $dopts --cached --unified=0 --diff-filter=AMR -- "$self" |
+        awk '/^\+\+\+ b\//{f=substr($0,7)} /^@@/{split($3,a,",");n=substr(a[1],2)-1} /^\+[^+]/{n++; print f":"n"\t"substr($0,2)}' >> "$tmp/self"
+    git diff $dopts --cached --no-renames --name-only --diff-filter=AM | while read -r f; do
         is_image "$f" && { git show ":$f" > "$tmp/img"; scan_image "$f" "$tmp/img"; }
     done
     ;;
@@ -168,10 +184,15 @@ commits)
             [ "$z" = "+0000" ] || block "commit $s" "commit time zone is not UTC (commit with TZ=UTC)" "$z"
         done
         git show -s --format=%B "$c" | awk -v s="$s" '{print "commit "s" message:"NR"\t"$0}' >> "$tmp/t"
-        git diff-tree --no-commit-id --name-only -r --diff-filter=AMR "$c" | awk -v s="$s" '{print "commit "s" file name\t"$0}' >> "$tmp/t"
-        git show --format= --unified=0 "$c" -- . ":(exclude)$self" |
+        # Changes against the first parent (the empty tree for a root commit): a merge commit's own
+        # combined diff would skip text added while resolving it.
+        if git rev-parse -q --verify "$c^1" >/dev/null 2>&1; then base="$c^1"; else base=$(git hash-object -t tree /dev/null); fi
+        git diff $dopts --name-only --diff-filter=AMR "$base" "$c" | awk -v s="$s" '{print "commit "s" file name\t"$0}' >> "$tmp/t"
+        git diff $dopts --unified=0 --diff-filter=AMR "$base" "$c" -- . ":(exclude)$self" |
             awk -v s="$s" '/^\+\+\+ b\//{f=substr($0,7)} /^@@/{split($3,a,",");n=substr(a[1],2)-1} /^\+[^+]/{n++; print "commit "s" "f":"n"\t"substr($0,2)}' >> "$tmp/t"
-        git diff-tree --no-commit-id --name-only -r --diff-filter=AM "$c" | while read -r f; do
+        git diff $dopts --unified=0 --diff-filter=AMR "$base" "$c" -- "$self" |
+            awk -v s="$s" '/^\+\+\+ b\//{f=substr($0,7)} /^@@/{split($3,a,",");n=substr(a[1],2)-1} /^\+[^+]/{n++; print "commit "s" "f":"n"\t"substr($0,2)}' >> "$tmp/self"
+        git diff $dopts --no-renames --name-only --diff-filter=AM "$base" "$c" | while read -r f; do
             is_image "$f" && { git show "$c:$f" > "$tmp/img"; scan_image "commit $s $f" "$tmp/img"; }
         done
     done
@@ -180,6 +201,7 @@ tree)
     git ls-files | awk '{print "file name	"$0}' > "$tmp/t"
     # One pass over every tracked text file: "path:line:text" becomes "path:line<TAB>text".
     git grep -n -I -e '' -- . ":(exclude)$self" | sed 's/^\([^:]*:[0-9]*\):/\1	/' >> "$tmp/t"
+    git grep -n -I -e '' -- "$self" | sed 's/^\([^:]*:[0-9]*\):/\1	/' >> "$tmp/self"
     git ls-files | while read -r f; do
         is_image "$f" && [ -f "$f" ] && scan_image "$f" "$f"
     done
@@ -209,6 +231,10 @@ esac
 scanfile="$tmp/t"
 scan_origin
 scan_generic
+if [ -s "$tmp/self" ]; then
+    scanfile="$tmp/self"
+    scan_origin
+fi
 if [ -f "$tmp/tb" ]; then
     # Strings from compiled entries: only exact machine and owner values. Prebuilt third-party
     # libraries carry their own vendors' build paths, which say nothing about this project.

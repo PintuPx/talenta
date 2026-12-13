@@ -1,11 +1,10 @@
 import java.util.Properties
 
 plugins {
-    alias(libs.plugins.android.application)
-    alias(libs.plugins.kotlin.compose)
+    id("talenta.android.application")
+    id("talenta.compose")
     alias(libs.plugins.kotlin.serialization)
-    alias(libs.plugins.ksp)
-    alias(libs.plugins.hilt)
+    id("talenta.hilt")
     alias(libs.plugins.room)
 }
 
@@ -18,15 +17,8 @@ val keystoreProps = Properties().apply {
 
 android {
     namespace = "com.homebudget.app"
-    // Compose BOM 2026.11.01 requires compiling against Android API 37.1.
-    compileSdk {
-        version = release(37) { minorApiLevel = 1 }
-    }
-
     defaultConfig {
         applicationId = providers.gradleProperty("APP_ID").get()
-        // API 26 (Android 8.0): native java.time, adaptive icons; covers the vast majority of active devices.
-        minSdk = 26
         // Google Play requires API 36+ for new apps and updates since 31 Aug 2026.
         targetSdk = 36
         versionCode = providers.gradleProperty("APP_VERSION_CODE").get().toInt()
@@ -61,13 +53,7 @@ android {
         }
     }
 
-    compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_17
-        targetCompatibility = JavaVersion.VERSION_17
-    }
-
     buildFeatures {
-        compose = true
         resValues = true
         buildConfig = true
     }
@@ -84,6 +70,8 @@ room {
 }
 
 dependencies {
+    implementation(project(":core:model"))
+
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.runtime.compose)
@@ -101,8 +89,6 @@ dependencies {
     debugImplementation(libs.compose.ui.tooling)
     debugImplementation(libs.compose.ui.test.manifest)
 
-    implementation(libs.hilt.android)
-    ksp(libs.hilt.compiler)
     implementation(libs.androidx.hilt.viewmodel.compose)
 
     implementation(libs.room.runtime)
@@ -139,4 +125,20 @@ dependencies {
 
 dependencyLocking {
     lockAllConfigurations()
+}
+
+// Minimum versions of build-tool libraries that the Android lint tool pulls in. Keep in step with
+// the same list in the root build.gradle.kts; remove an entry once lint itself resolves that
+// version or newer.
+val lintToolMinimumVersions = mapOf(
+    "org.bouncycastle:bcprov-jdk18on" to "1.86",
+    "org.bouncycastle:bcpkix-jdk18on" to "1.86",
+    "com.google.guava:guava" to "33.7.2-jre",
+    "org.apache.commons:commons-lang3" to "3.18.0",
+    "org.apache.httpcomponents:httpclient" to "4.5.14",
+)
+configurations.matching { it.name == "androidLintTool" }.configureEach {
+    lintToolMinimumVersions.forEach { (module, version) ->
+        dependencyConstraints.add(project.dependencies.constraints.create("$module:$version"))
+    }
 }

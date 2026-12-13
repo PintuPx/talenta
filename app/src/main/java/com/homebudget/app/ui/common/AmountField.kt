@@ -135,10 +135,12 @@ fun AmountField(
     val currentOnChange by rememberUpdatedState(onValueChange)
     val currentOnCommit by rememberUpdatedState(onCommit)
     val currentOnFocus by rememberUpdatedState(onFocus)
+    val currentReadOnly by rememberUpdatedState(readOnly)
 
     val target = remember {
         object : AmountKeyTarget {
             override fun insert(text: String) {
+                if (currentReadOnly) return
                 val sel = field.selection
                 val newText = field.text.replaceRange(sel.min, sel.max, text)
                 if (newText.length > AmountExpression.MAX_LENGTH) return
@@ -147,6 +149,7 @@ fun AmountField(
             }
 
             override fun delete() {
+                if (currentReadOnly) return
                 val sel = field.selection
                 val from: Int
                 val to: Int
@@ -205,7 +208,8 @@ fun AmountField(
                 focused = f.isFocused
                 if (f.isFocused) {
                     hadFocus = true
-                    controller.attach(target)
+                    // A read-only field gets no operator row: + - x / would change its text.
+                    if (!currentReadOnly) controller.attach(target)
                     currentOnFocus()
                 } else {
                     controller.detach(target)

@@ -169,4 +169,26 @@ class FinanceRulesLinesTest {
         assertEquals(threeLines.lines.map { it.item }, scaled.lines.map { it.item })
         assertEquals(threeLines.lines.map { it.categoryId }, scaled.lines.map { it.categoryId })
     }
+
+    // --- withinGroups (group filter on the transaction list) ---
+
+    @Test
+    fun `a group filter keeps only that group's lines and their sum`() {
+        val result = FinanceRules.withinGroups(threeLines, setOf(groupA), rollUp)
+        assertEquals(100_00L, result.amount)
+        assertEquals(listOf(1L, 2L), result.lines.map { it.id })
+        assertEquals(100_00L, FinanceRules.summarize(listOf(result), novRange).grossExpense)
+    }
+
+    @Test
+    fun `a main group includes its groups and overlapping choices count a line once`() {
+        assertEquals(150_00L, FinanceRules.withinGroups(threeLines, setOf(main), rollUp).amount)
+        assertEquals(150_00L, FinanceRules.withinGroups(threeLines, setOf(main, groupA, groupB), rollUp).amount)
+    }
+
+    @Test
+    fun `a transaction without lines is unchanged by a group filter`() {
+        val refund = plain(30_00, groupA, refund = true)
+        assertEquals(refund, FinanceRules.withinGroups(refund, setOf(groupA), rollUp))
+    }
 }

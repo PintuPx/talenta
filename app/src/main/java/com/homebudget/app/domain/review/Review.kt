@@ -37,10 +37,22 @@ data class SkippedBulkChangeNotice(
     val sourceBillId: Long? = null,
 )
 
+/** What approving a request did. */
+enum class ApproveOutcome {
+    APPROVED,
+
+    /** The request deletes a bill that is kept for warranty; nothing was changed until the Admin confirms. */
+    KEPT_BILL_NEEDS_CONFIRMATION,
+}
+
 interface AdminReviewRepository {
     fun observePending(): Flow<List<AdminReviewRequest>>
     fun observeSkippedBulkChanges(): Flow<List<SkippedBulkChangeNotice>>
-    suspend fun approve(entryId: String, resolutions: Map<String, String>)
+    suspend fun approve(
+        entryId: String,
+        resolutions: Map<String, String>,
+        confirmDeleteKeptBill: Boolean = false,
+    ): ApproveOutcome
     suspend fun reject(entryId: String, reason: String?)
     suspend fun applySkippedBulkChange(noticeId: String)
     suspend fun ignoreSkippedBulkChange(noticeId: String)

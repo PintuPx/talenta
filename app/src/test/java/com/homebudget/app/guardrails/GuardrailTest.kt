@@ -20,6 +20,12 @@ class GuardrailTest {
     private val root: File = app.parentFile
     private val mainSrc = File(app, "src/main/java")
 
+    /** Folders of the library modules (`core/<name>`), so code that moves out of `app` stays checked. */
+    private val coreModules: List<File> = File(root, "core").listFiles { f -> f.isDirectory }?.sorted().orEmpty()
+
+    /** Production source folders of every module. */
+    private val allMainSrc: List<File> = listOf(mainSrc) + coreModules.map { File(it, "src/main/java") }
+
     private fun kotlinFiles(dir: File) = dir.walkTopDown().filter { it.isFile && it.extension == "kt" }.toList()
 
     private fun rel(f: File) = f.relativeTo(root).path.replace('\\', '/')
@@ -59,7 +65,7 @@ class GuardrailTest {
     @Test
     fun productionCodeNeverLogs() {
         val pattern = Regex("""\b(Log\.[vdiwe]|Log\.wtf|println\(|print\(|Timber\.|printStackTrace\(|System\.out|System\.err)""")
-        val hits = kotlinFiles(mainSrc).flatMap { f -> codeLines(f).filter { (_, l) -> pattern.containsMatchIn(l) }.map { (n, l) -> "${rel(f)}:$n ${l.trim()}" } }
+        val hits = allMainSrc.flatMap { kotlinFiles(it) }.flatMap { f -> codeLines(f).filter { (_, l) -> pattern.containsMatchIn(l) }.map { (n, l) -> "${rel(f)}:$n ${l.trim()}" } }
         assertEquals("Logging can leak financial data; remove these", emptyList<String>(), hits)
     }
 
@@ -67,12 +73,50 @@ class GuardrailTest {
 
     @Test
     fun domainLayerHasNoAndroidDependencies() {
-        val domain = File(mainSrc, "com/homebudget/app/domain")
-        val hits = kotlinFiles(domain).flatMap { f ->
+        val hits = allMainSrc.flatMap { kotlinFiles(File(it, "com/homebudget/app/domain")) }.flatMap { f ->
             codeLines(f).filter { (_, l) -> l.startsWith("import android.") || l.startsWith("import androidx.") || l.startsWith("import com.homebudget.app.data") || l.startsWith("import com.homebudget.app.ui") }
                 .map { (n, l) -> "${rel(f)}:$n $l" }
         }
         assertEquals("domain/ must stay pure Kotlin (testable on the JVM)", emptyList<String>(), hits)
+    }
+
+    /**
+     * Module plan (docs/ARCHITECTURE.md): a screen area (`ui/<area>`) never imports another area's
+     * package, so each can become its own feature module. `ui/common`, `ui/theme` and `ui/navigation`
+     * are shared. The imports below exist today, each with its planned fix; the list may only shrink: a
+     * new one fails this test, and so does an entry that no longer exists (remove it from the list).
+     */
+    @Test
+    fun screenAreasDoNotImportEachOther() {
+        val allowed = setOf(
+            "bills -> edit.missedReasonText", // move the Missed item texts to ui/common
+            "budgets -> wallet.SetBudgetPrompt", // move to ui/common
+            "dashboard -> budgets.BudgetProgress", // move the budget visuals to ui/common
+            "dashboard -> budgets.levelVisual", // move the budget visuals to ui/common
+            "dashboard -> monthclose.MonthCloseReminderBanner", // pass in as content from the nav graph
+            "dashboard -> wallet.SetBudgetPrompt", // move to ui/common
+            "dashboard -> wallet.WalletImage", // move to ui/common
+            "edit -> bills.billNumberLabel", // move the bill labels to ui/common
+            "edit -> bills.keepLabel", // move the bill labels to ui/common
+            "edit -> monthclose.LockedMonthNotice", // move to ui/common
+            "edit -> transactions.typeLabel", // move to ui/common
+            "settings -> bugreport.CrashReportProvider", // move the interface out of ui
+        )
+        val shared = setOf("common", "theme", "navigation")
+        val reference = Regex("""com\.homebudget\.app\.ui\.([a-zA-Z]+)\.([A-Za-z0-9_*]+)""")
+        val found = allMainSrc.flatMap { src ->
+            File(src, "com/homebudget/app/ui").listFiles { f -> f.isDirectory && f.name !in shared }.orEmpty().flatMap { area ->
+                kotlinFiles(area).flatMap { f ->
+                    codeLines(f).filterNot { (_, l) -> l.startsWith("package ") }
+                        .flatMap { (_, l) -> reference.findAll(l).toList() }
+                        .map { it.groupValues[1] to it.groupValues[2] }
+                        .filter { (other, _) -> other != area.name && other !in shared }
+                        .map { (other, name) -> "${area.name} -> $other.$name" }
+                }
+            }
+        }.toSet()
+        assertEquals("New import between screen areas: move the shared code to ui/common", emptySet<String>(), found - allowed)
+        assertEquals("These imports are gone: remove them from the allowed list", emptySet<String>(), allowed - found)
     }
 
     @Test
@@ -168,7 +212,9 @@ class GuardrailTest {
             Regex("""-----BEGIN (RSA |EC )?PRIVATE KEY-----"""),
             Regex("""(?i)(storePassword|keyPassword)\s*=\s*"[^"]+""""),
         )
-        val files = (kotlinFiles(File(app, "src")) + File(app, "build.gradle.kts") + File(root, "gradle.properties"))
+        val files = (kotlinFiles(File(app, "src")) + File(app, "build.gradle.kts") + File(root, "gradle.properties")) +
+            coreModules.flatMap { kotlinFiles(File(it, "src")) + File(it, "build.gradle.kts") } +
+            kotlinFiles(File(root, "build-logic"))
         val hits = files.flatMap { f -> f.readLines().mapIndexedNotNull { i, l -> if (patterns.any { it.containsMatchIn(l) }) "${rel(f)}:${i + 1}" else null } }
         assertEquals("Possible secrets in source", emptyList<String>(), hits)
     }

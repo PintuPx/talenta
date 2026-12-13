@@ -3,7 +3,9 @@ package com.homebudget.app.domain.finance
 import com.homebudget.app.domain.inventory.InventoryRules
 import com.homebudget.app.domain.inventory.StockUnit
 import com.homebudget.app.domain.money.AmountExpression
+import com.homebudget.app.domain.money.ExpressionResult
 import com.homebudget.app.domain.money.Money
+import java.math.BigInteger
 
 /** Units that can be compared with each other: kg with g, L with ml; pcs and pack stay apart. */
 enum class UnitFamily { MASS, VOLUME, COUNT, PACK }
@@ -23,6 +25,8 @@ object LineQuantity {
     data class Typed(val quantityMilli: Long, val rateMinor: Long, val amount: Long)
 
     private val qTimesR = Regex("^([0-9]+(?:\\.[0-9]{1,3})?|\\.[0-9]{1,3})\\*([0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)$")
+
+    private val waitingForRate = Regex("^([0-9]+(?:\\.[0-9]{1,3})?|\\.[0-9]{1,3})\\*$")
 
     /**
      * Reads exactly `quantity × rate` (`*`, `×` or `x`; currency signs, spaces and digit grouping as in
@@ -47,6 +51,38 @@ object LineQuantity {
         val amount = FinanceRules.lineAmount(quantityMilli, rateMinor, fractionDigits) ?: return null
         if (amount <= 0) return null
         return Typed(quantityMilli, rateMinor, amount)
+    }
+
+    /**
+     * What a line's amount field holds. A `quantity × rate` is read by [parse], so the quantity may have
+     * 3 decimals whatever the currency has; any other text is an ordinary amount for
+     * [AmountExpression.evaluate], where money keeps the currency's decimals. A 3-decimal quantity with
+     * nothing after the `×` yet is still being typed, and a product above the limit is too large.
+     */
+    fun evaluate(input: String, fractionDigits: Int = Money.MAX_FRACTION_DIGITS): ExpressionResult {
+        val typed = parse(input, fractionDigits)
+        if (typed == null) {
+            val s = AmountExpression.clean(input)
+            if (waitingForRate.matches(s)) return ExpressionResult.Unfinished
+            if (isTooLarge(s, fractionDigits)) return ExpressionResult.TooLarge
+            return AmountExpression.evaluate(input, allowNegative = false, maxFractionDigits = fractionDigits)
+        }
+        val exact = BigInteger.valueOf(typed.quantityMilli).multiply(BigInteger.valueOf(typed.rateMinor))
+        val rounded = exact != BigInteger.valueOf(typed.amount).multiply(BigInteger.valueOf(1000))
+        return ExpressionResult.Valid(typed.amount, rounded = rounded, wasExpression = true)
+    }
+
+    /** A well-formed `q × r` whose rate or product is above the money limit. */
+    private fun isTooLarge(s: String, fractionDigits: Int): Boolean {
+        if (s.length > AmountExpression.MAX_LENGTH) return false
+        val m = qTimesR.matchEntire(s) ?: return false
+        val quantityMilli = toScaled(m.groupValues[1], QUANTITY_DECIMALS) ?: return false
+        if (quantityMilli <= 0 || quantityMilli > MAX_QUANTITY_MILLI) return false
+        val rateText = m.groupValues[2].trimEnd('.')
+        if (rateText.substringAfter('.', "").length > fractionDigits) return false
+        val rateMinor = toScaled(rateText, Money.MAX_FRACTION_DIGITS) ?: return true
+        if (rateMinor > Money.MAX_AMOUNT) return true
+        return rateMinor > 0 && FinanceRules.lineAmount(quantityMilli, rateMinor, fractionDigits) == null
     }
 
     /**

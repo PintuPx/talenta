@@ -2,7 +2,7 @@
 
 **A free, private household budget app for Android.** Track income, expenses and account balances, scan shop bills into grouped expenses, set budgets and see clear reports. It works **fully offline**: no ads, no account, no internet access. Your records stay on your phone.
 
-**[⬇ Download the latest APK](https://github.com/PintuPx/talenta/releases/latest)** · **[📖 User guide](docs/USER_GUIDE.md)** · Android 8.0 or newer · Current version 0.3.0 (pre-release, not on Google Play yet)
+**[⬇ Download the latest APK](https://github.com/PintuPx/talenta/releases/latest)** · **[📖 User guide](docs/USER_GUIDE.md)** · Android 8.0 or newer · Current version 0.4.0 (pre-release, not on Google Play yet)
 
 <p>
 <img src="docs/images/home.png" alt="Home screen with balance and budget" width="200">
@@ -15,10 +15,11 @@
 
 ### Everyday money
 - **Income, expenses and transfers** with exact amounts. Edit, duplicate, or delete with Undo.
+- **Items on one expense:** split a payment into item lines, each with its own group, amount and optional quantity, for example 5 × ₹30. A missed item check helps the lines match the total.
 - **Refunds** that reduce your spending instead of counting as income.
 - **Accounts:** cash, savings, current, credit card and **investment** accounts. A card payment is a transfer, not a second expense.
 - **Categories with groups** (for example Groceries › Vegetables). Payee suggestions as you type.
-- **Search, filter and sort** your transactions by text, type, account, category or date.
+- **Search, filter and sort** your transactions by text (including item names), type, account, category or date.
 - **Family members and tags:** mark who an expense was for and split it equally. This is local to your phone.
 - **Sums in amount fields** (`150+50*2`), a **category panel** with Recent and Default tabs and search, a **default account**, and **rearranging categories**.
 - **Report a bug** in the app: write, save, preview and share it as plain text.
@@ -26,6 +27,8 @@
 ### Scan shop bills
 - Take a photo or pick one, and Talenta **reads the bill on your phone**: shop, date, total and item lines.
 - **Review page:** check each line, then approve. Talenta creates **one expense per group**, and learns your groups over time.
+- **Bill card:** each of those expenses shows its bill, with **Edit bill** to change it.
+- **Receipt numbers**, and **Keep for warranty** so a bill isn't deleted by mistake.
 - Warns you if a bill shows a card number, PIN, OTP or CVV.
 
 <p>
@@ -39,9 +42,9 @@
 - **Monthly budgets**, overall or per category. You get a warning at 80%, an "over" mark at 100%, and the amount you can spend per day.
 - **Smart budget suggestion** based on your recent spending.
 - **Reports** by month or year: income, expenses, savings rate, trend chart and category drill-down.
-- **Item price history** from your bills, for example how the price of sugar changed.
+- **Item price history** from your bills and item lines, per kg, L or piece where a quantity is given, for example how the price of sugar changed.
 - **Repeating transactions:** daily, weekly, monthly, every 2 months, yearly and more.
-- **Month close:** lock a finished month so it can't change by accident.
+- **Month close:** lock a finished month; reopen it to make changes.
 - **History:** see every earlier version of an entry.
 - **Wallet widget and app icon** that empty as you use your monthly budget.
 - **CSV export** for spreadsheets, and **backup and restore** of all your data.
@@ -85,8 +88,8 @@ A plan, not a promise; details and priorities are in [docs/FEATURES.md → Relea
 | **0.2.0** | Investments, family members and tags, Private mode, change history, month close |
 | **0.2.1** | Fixes: Scan bill reads two-line GST bills, "For" people field, Android 9-10 Private mode, History dates, posted bills after deleting entries |
 | **0.3.0** | Faster entry: sums in amount fields, a category panel with icons and typing (Recent and Default order), rearrange categories, default account, repeat every 2 months, in-app bug report you can share by email or WhatsApp |
-| **0.3.1** (current) | Fixes: category panel steps, Save under the required fields, search boxes keep every letter, day totals in Transactions, family members made active or inactive, month close asks first; no database change |
-| **0.4.0** | Add items to a new expense: one expense with many item lines (a blocking item), quantities like 5 × ₹30 with price per unit and the bill behind each price, a check for missed items, a clearer expense screen with Save always at hand, receipt numbers on bills, keep a bill for warranty so it can't be deleted, expenses from a scanned bill changed only through the bill, bill updates that keep each expense, a question before saving an unchanged copy of an entry; one database update; module step 1 |
+| **0.3.1** | Fixes: category panel steps, Save under the required fields, search boxes keep every letter, day totals in Transactions, family members made active or inactive, month close asks first; no database change |
+| **0.4.0** (current) | Add items to a new expense: one expense with many item lines (a blocking item), quantities like 5 × ₹30 with price per unit and the bill behind each price, a check for missed items, a clearer expense screen with Save always at hand, receipt numbers on bills, keep a bill for warranty so it can't be deleted, expenses from a scanned bill changed only through the bill, bill updates that keep each expense, a question before saving an unchanged copy of an entry; one database update; module step 1 |
 | **0.4.1** | Fixes, with a database update for member order and people on repeating entries; module steps 2 and 3 |
 | **0.4.2** | Fixes only, no database change; module step 4 |
 | **0.5.0** | Kept empty; planned after 0.4.0 ships |

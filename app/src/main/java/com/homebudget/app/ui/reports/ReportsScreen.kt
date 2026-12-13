@@ -5,7 +5,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CornerSize
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -14,6 +16,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
@@ -38,6 +42,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -112,15 +117,25 @@ fun ReportsScreen(
         when {
             state.loading -> LoadingState(Modifier.padding(padding))
             state.error != null -> EmptyState(Icons.Filled.ErrorOutline, "Something went wrong", state.error!!, Modifier.padding(padding))
-            else -> LazyColumn(Modifier.padding(padding), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                item { PeriodBar(state, vm) }
+            // The 12 dp between cards is on each card, not the list, so the parts of an open price history touch.
+            else -> LazyColumn(Modifier.padding(padding)) {
+                item { Spaced { PeriodBar(state, vm) } }
                 if (state.familyPeople.isNotEmpty() || state.familyTags.isNotEmpty()) {
-                    item { FamilyFilterCard(state, vm::setFamilyFilter) }
+                    item { Spaced { FamilyFilterCard(state, vm::setFamilyFilter) } }
                 }
-                item { SummaryCard(state) }
-                item { TrendCard(state, vm::selectTrend) }
-                item { BreakdownCard(state, vm::drillInto) }
-                item { PriceCard(state, vm, onOpenBill, onOpenExpense) }
+                item { Spaced { SummaryCard(state) } }
+                item { Spaced { TrendCard(state, vm::selectTrend) } }
+                item { Spaced { BreakdownCard(state, vm::drillInto) } }
+                val selected = state.selectedItem
+                if (selected == null) {
+                    item(key = PRICE_CARD_KEY) { Spaced { PriceCard(state, vm) } }
+                } else {
+                    priceHistoryItems(
+                        selected, state.selection.pricePointSelected, vm::selectPricePoint,
+                        onOpenPurchase = { source -> openPurchase(source, onOpenBill, onOpenExpense) },
+                        onBack = { vm.selectItem(null) },
+                    )
+                }
                 item { Spacer(Modifier.height(16.dp)) }
             }
         }
@@ -147,6 +162,15 @@ fun ReportsScreen(
             },
         )
     }
+}
+
+private val cardSpacing = 12.dp
+private const val PRICE_CARD_KEY = "priceCard"
+
+/** One list entry with the gap to the next one below it. */
+@Composable
+private fun Spaced(content: @Composable () -> Unit) {
+    Box(Modifier.padding(bottom = cardSpacing)) { content() }
 }
 
 @Composable
@@ -372,19 +396,11 @@ private fun BreakdownCard(state: ReportsUiState, onDrill: (Long?) -> Unit) {
     }
 }
 
+/** The item search and list; an opened item's history is [priceHistoryItems] instead. */
 @Composable
-private fun PriceCard(state: ReportsUiState, vm: ReportsViewModel, onOpenBill: (Long) -> Unit, onOpenExpense: (Long) -> Unit) {
+private fun PriceCard(state: ReportsUiState, vm: ReportsViewModel) {
     val fmt = LocalMoneyFormatter.current
-    val selected = state.selectedItem
     ReportCard("Item prices") {
-        if (selected != null) {
-            PriceHistoryView(
-                selected, state.selection.pricePointSelected, vm::selectPricePoint,
-                onOpenPurchase = { source -> openPurchase(source, onOpenBill, onOpenExpense) },
-            )
-            TextButton(onClick = { vm.selectItem(null) }) { Text("Back to items") }
-            return@ReportCard
-        }
         Text(
             "Price history of items from your approved bills. Search for an item such as sugar.",
             style = MaterialTheme.typography.bodySmall,
@@ -454,13 +470,64 @@ private fun openButtonLabel(point: PricePoint): String? = when (point.source) {
     null -> null
 }
 
-/** Line chart of one item's price per unit over purchase dates, with the numbers and the purchases as text too. */
-@Composable
-fun PriceHistoryView(
+/**
+ * The "Item prices" card for one opened item: the chart and numbers, then one lazy entry per purchase
+ * (newest first), so a long history only composes the rows on screen. The entries together look like
+ * one card.
+ */
+fun LazyListScope.priceHistoryItems(
     item: ItemPriceHistory,
     selected: Int?,
     onSelect: (Int) -> Unit,
     onOpenPurchase: (PurchaseSource?) -> Unit = {},
+    onBack: () -> Unit = {},
+) {
+    item(key = PRICE_CARD_KEY) {
+        CardPart(top = true) {
+            Text("Item prices", style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
+            PriceHistorySummary(item, selected, onSelect, onOpenPurchase)
+        }
+    }
+    // A purchase has no id of its own: its source and its place among that source's lines identify it.
+    val linesOfSource = HashMap<PurchaseSource?, Int>()
+    val keys = item.points.map { p ->
+        val n = linesOfSource[p.source] ?: 0
+        linesOfSource[p.source] = n + 1
+        "purchase-${p.source}-$n"
+    }
+    items(item.points.indices.sortedByDescending { item.points[it].date }, key = { keys[it] }) { index ->
+        CardPart { PurchaseRow(item.points[index], onOpenPurchase, Modifier.testTag("purchase$index")) }
+    }
+    item(key = "priceBack") {
+        Spaced {
+            CardPart(bottom = true) { TextButton(onClick = onBack) { Text("Back to items") } }
+        }
+    }
+}
+
+/** A slice of a [ReportCard] spread over several list entries: same colour, width, padding and 10 dp spacing. */
+@Composable
+private fun CardPart(top: Boolean = false, bottom: Boolean = false, content: @Composable () -> Unit) {
+    val none = CornerSize(0.dp)
+    var shape = MaterialTheme.shapes.medium
+    if (!top) shape = shape.copy(topStart = none, topEnd = none)
+    if (!bottom) shape = shape.copy(bottomStart = none, bottomEnd = none)
+    Surface(Modifier.fillMaxWidth().padding(horizontal = 16.dp), shape = shape, color = MaterialTheme.colorScheme.surfaceContainer) {
+        Column(
+            Modifier.fillMaxWidth()
+                .padding(start = 16.dp, end = 16.dp, top = if (top) 16.dp else 10.dp, bottom = if (bottom) 16.dp else 0.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) { content() }
+    }
+}
+
+/** Line chart of one item's price per unit over purchase dates, with the numbers as text too. */
+@Composable
+private fun PriceHistorySummary(
+    item: ItemPriceHistory,
+    selected: Int?,
+    onSelect: (Int) -> Unit,
+    onOpenPurchase: (PurchaseSource?) -> Unit,
 ) {
     val fmt = LocalMoneyFormatter.current
     val color = MaterialTheme.colorScheme.primary
@@ -507,34 +574,37 @@ fun PriceHistoryView(
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
     Text("Purchases", style = MaterialTheme.typography.titleSmall, modifier = Modifier.semantics { heading() })
-    item.points.withIndex().sortedByDescending { it.value.date }.forEach { (index, p) ->
-        val description = purchaseOpenDescription(p) { fmt.format(it) }
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .heightIn(min = 48.dp)
-                .then(
-                    if (description != null) {
-                        Modifier.clickable(onClickLabel = openButtonLabel(p)) { onOpenPurchase(p.source) }
-                            .semantics(mergeDescendants = true) { contentDescription = description }
-                    } else Modifier
-                )
-                .testTag("purchase$index"),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text(
-                    p.date.format(shortDate) + if (p.merchant.isNotBlank()) " · ${p.merchant}" else "",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                Text(
-                    "\"${p.description}\"" + (p.quantityMilli?.let { " · " + LineQuantity.label(it, p.unit) } ?: ""),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Text(fmt.format(p.amount), style = MaterialTheme.typography.bodyMedium)
+}
+
+@Composable
+private fun PurchaseRow(p: PricePoint, onOpenPurchase: (PurchaseSource?) -> Unit, modifier: Modifier = Modifier) {
+    val fmt = LocalMoneyFormatter.current
+    val description = purchaseOpenDescription(p) { fmt.format(it) }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .then(
+                if (description != null) {
+                    Modifier.clickable(onClickLabel = openButtonLabel(p)) { onOpenPurchase(p.source) }
+                        .semantics(mergeDescendants = true) { contentDescription = description }
+                } else Modifier
+            )
+            .then(modifier),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                p.date.format(shortDate) + if (p.merchant.isNotBlank()) " · ${p.merchant}" else "",
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            Text(
+                "\"${p.description}\"" + (p.quantityMilli?.let { " · " + LineQuantity.label(it, p.unit) } ?: ""),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
+        Text(fmt.format(p.amount), style = MaterialTheme.typography.bodyMedium)
     }
 }

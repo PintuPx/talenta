@@ -82,8 +82,11 @@ data class ItemSheetState(
     private fun evaluate(text: String): ExpressionResult =
         AmountExpression.evaluate(text, allowNegative = false, maxFractionDigits = fractionDigits)
 
+    /** The amount may be a `quantity × rate`, whose quantity has its own decimals; the rate is money. */
+    private fun evaluateAmount(): ExpressionResult = LineQuantity.evaluate(amountText, fractionDigits)
+
     val rateMinor: Long? get() = (evaluate(rateText) as? ExpressionResult.Valid)?.minor
-    val amountMinor: Long? get() = (evaluate(amountText) as? ExpressionResult.Valid)?.minor
+    val amountMinor: Long? get() = (evaluateAmount() as? ExpressionResult.Valid)?.minor
 
     val rateError: String?
         get() = if (rateText.isBlank()) null else evaluate(rateText).let { r ->
@@ -91,7 +94,7 @@ data class ItemSheetState(
         }
 
     val amountError: String?
-        get() = if (amountText.isBlank()) null else evaluate(amountText).let { r ->
+        get() = if (amountText.isBlank()) null else evaluateAmount().let { r ->
             if (r is ExpressionResult.Unfinished) null else amountWarning(r, fractionDigits)
         }
 
@@ -159,7 +162,7 @@ data class ItemSheetState(
 
     /** The amount field was left: a typed sum becomes its result. */
     fun commitAmount(): ItemSheetState {
-        val r = evaluate(amountText)
+        val r = evaluateAmount()
         return if (r is ExpressionResult.Valid && r.wasExpression) copy(amountText = Money.toEditableText(r.minor)) else this
     }
 
@@ -179,8 +182,7 @@ data class ItemSheetState(
     companion object {
         /** The sheet for a line: its quantity and unit, its amount, and the rate worked out from them. */
         fun forLine(amountText: String, quantityMilli: Long?, unit: String?, fractionDigits: Int): ItemSheetState {
-            val amount = (AmountExpression.evaluate(amountText, allowNegative = false, maxFractionDigits = fractionDigits)
-                as? ExpressionResult.Valid)?.minor
+            val amount = (LineQuantity.evaluate(amountText, fractionDigits) as? ExpressionResult.Valid)?.minor
             val plain = amount?.let(Money::toEditableText) ?: amountText
             val base = ItemSheetState(
                 quantityText = quantityMilli?.let(LineQuantity::formatQuantity).orEmpty(),

@@ -5,7 +5,12 @@ import com.homebudget.app.data.settings.SpaceProvider
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
-/** A space that tests can fix to Shared or Private. */
+/** A space that tests can set to Shared or Private, also while a screen is open. */
 class FakeSpaceProvider(space: Space) : SpaceProvider {
-    override val current: StateFlow<Space> = MutableStateFlow(space)
+    private val flow = MutableStateFlow(space)
+    override val current: StateFlow<Space> = flow
+
+    fun switchTo(space: Space) {
+        flow.value = space
+    }
 }

@@ -11,6 +11,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import com.homebudget.app.data.repository.DataMaintenanceRepository
 import com.homebudget.app.crash.BugReport
 import com.homebudget.app.crash.CrashReporter
 import com.homebudget.app.FeatureFlags
@@ -34,6 +35,7 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import com.homebudget.app.data.repository.RecurringRepository
 import com.homebudget.app.data.settings.AppSettings
 import com.homebudget.app.data.settings.AppMode
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import com.homebudget.app.data.settings.SettingsRepository
 import com.homebudget.app.data.settings.ThemeMode
@@ -92,12 +94,17 @@ class MainViewModel @Inject constructor(
     private val walletLoader: WalletSnapshotLoader,
     private val iconSwitcher: LauncherIconSwitcher,
     private val spaceProvider: SpaceProvider,
+    maintenance: DataMaintenanceRepository,
     @ApplicationContext private val appContext: Context,
 ) : ViewModel() {
     val settings: StateFlow<AppSettings?> =
         settingsRepository.settings.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     private var posting = false
+
+    init {
+        viewModelScope.launch { clearDiscardedEntryOnReplacement(maintenance.dataReplacements, discardedEntries) }
+    }
 
     /** When the app goes to the background: shows the launcher icon and widget for this month's wallet level. */
     fun onBackground() {
@@ -145,6 +152,11 @@ class MainViewModel @Inject constructor(
             }
         }
     }
+}
+
+/** After a backup restore or Clear all data, the discarded entry's ids are stale, so it is dropped. */
+internal suspend fun clearDiscardedEntryOnReplacement(replacements: StateFlow<Long>, store: DiscardedEntryStore) {
+    replacements.drop(1).collect { store.clear() }
 }
 
 @Composable

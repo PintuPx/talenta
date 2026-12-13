@@ -198,6 +198,8 @@ fun BillReviewScreen(
     createdCategoryId: Long? = null,
     onCreatedCategoryHandled: () -> Unit = {},
     vm: BillReviewViewModel = hiltViewModel(),
+    /** Leaving without the bill having changed; [onDone] is for a bill that was saved, approved or deleted. */
+    onClose: () -> Unit = onDone,
 ) {
     val state by vm.state.collectAsStateWithLifecycle()
     var dialog by rememberSaveable(stateSaver = ReviewDialogSaver) { mutableStateOf<ReviewDialog?>(null) }
@@ -206,14 +208,18 @@ fun BillReviewScreen(
     LaunchedEffect(createdCategoryId) {
         createdCategoryId?.let { vm.onCategoryCreated(it); onCreatedCategoryHandled() }
     }
-    BackHandler(enabled = state.dirty) { dialog = ReviewDialog.Discard }
+    // "Stop keeping" is saved at once, so leaving afterwards reports a changed bill.
+    var stopKeepingAsked by rememberSaveable { mutableStateOf(false) }
+    val savedInPlace = stopKeepingAsked && !state.storedKept
+    val leave = { if (savedInPlace) onDone() else onClose() }
+    BackHandler(enabled = state.dirty || savedInPlace) { if (state.dirty) dialog = ReviewDialog.Discard else leave() }
 
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text(if (state.isPosted) "Bill" else "Review bill") },
                 navigationIcon = {
-                    IconButton(onClick = { if (state.dirty) dialog = ReviewDialog.Discard else onDone() }) {
+                    IconButton(onClick = { if (state.dirty) dialog = ReviewDialog.Discard else leave() }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
@@ -230,7 +236,7 @@ fun BillReviewScreen(
             state.loading -> LoadingState(Modifier.padding(padding))
             state.notFound -> EmptyState(
                 Icons.Filled.ErrorOutline, "Bill not found", "It may have been deleted.", Modifier.padding(padding),
-                action = { TextButton(onClick = onDone) { Text("Go back") } },
+                action = { TextButton(onClick = leave) { Text("Go back") } },
             )
             else -> ReviewContent(state, vm, onDialog = {
                 focusManager.clearFocus()
@@ -257,7 +263,7 @@ fun BillReviewScreen(
             onDismissRequest = { dialog = null },
             title = { Text("Stop keeping this bill?") },
             text = { Text("It can then be deleted.") },
-            confirmButton = { TextButton(onClick = { dialog = null; vm.stopKeeping() }) { Text("Stop keeping") } },
+            confirmButton = { TextButton(onClick = { dialog = null; stopKeepingAsked = true; vm.stopKeeping() }) { Text("Stop keeping") } },
             dismissButton = { TextButton(onClick = { dialog = null }) { Text("Cancel") } },
         )
         ReviewDialog.Time -> {
@@ -332,7 +338,7 @@ fun BillReviewScreen(
             dismissButton = {
                 Row {
                     TextButton(onClick = { dialog = null }) { Text("Keep editing") }
-                    TextButton(onClick = { dialog = null; onDone() }) { Text("Discard", color = MaterialTheme.colorScheme.error) }
+                    TextButton(onClick = { dialog = null; leave() }) { Text("Discard", color = MaterialTheme.colorScheme.error) }
                 }
             },
         )
@@ -660,7 +666,7 @@ private fun ReviewContent(state: BillReviewState, vm: BillReviewViewModel, onDia
                 onAmountFocus = { vm.onAmountFocus(line.key) },
                 categories = categories,
                 currencySymbol = state.currencySymbol,
-                amountError = if (state.showProblems || (line.amountText.isNotEmpty() && !stillTyping(state.amountResult(line.amountText)))) state.amountError(line) else null,
+                amountError = if (state.showProblems || (line.amountText.isNotEmpty() && !stillTyping(state.lineAmountResult(line.amountText)))) state.amountError(line) else null,
                 categoryMissing = state.showProblems && line.included && line.categoryId == null,
                 onDescription = { vm.setDescription(line.key, it) },
                 onAmount = { vm.setAmount(line.key, it) },

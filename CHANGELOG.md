@@ -1,29 +1,33 @@
 # Changelog
 
-## Unreleased (0.4.0, in progress)
+## 0.4.0 (2026-12-13, build 8)
 **New**
 - **Add items** on New expense: one expense with item lines (item, group, amount, optional quantity). Totals, budgets, reports and Item prices count each line under its group; the Transactions list shows "N items"; History shows the lines; CSV export has one row per line.
 - **Quantity and rate:** type `5*30` in a line's amount to save ₹150 and quantity 5. The item icon on a line opens a sheet for quantity, unit and rate. Typing `5*30` in the Amount box of an expense without lines makes it one line.
 - **Missed item check:** when the lines don't add up to the total, Save (and Approve in bill review) offers to add the difference as a Missed item line, or to use the lines' total. It replaces "Add ₹X as a line".
-- **Duplicate confirmation:** saving a copy that matches its original asks "Duplicate this expense on ...?" first.
+- **Duplicate confirmation:** saving a copy that matches its original asks "Duplicate this expense on ...?" first. Duplicate with unsaved changes asks "Discard changes?" first.
 - **Bill card:** an expense made from a scanned bill shows its bill (merchant, date, account, total, lines) with **Edit bill**. Its amount, group, account, date and payee are read-only there; For and note stay editable.
 - **Receipt number** on bills: optional field in bill review, shown on the bill card and the Bills list.
 - **Keep for warranty:** a kept bill can't be deleted until **Stop keeping**; Bills has a **Kept for warranty** filter.
 
 **Improved**
 - **New expense screen layout:** required fields first, then **Optional information**, with a bottom bar showing Save (and Delete when editing).
-- **Refund switch:** stays visible and can be turned off, sits last among the optional fields, Save says "Save refund", and an info icon explains refunds.
+- **Refund switch:** stays visible and can be turned off, sits last among the optional fields, Save says "Save refund", and an info icon explains refunds. Refund and Repeat are disabled while the expense has item lines ("Remove the item lines first.").
 - **Amount field + − × ÷ row:** a typed sum is worked out when you open Category or another picker, the row hides with the keyboard, and the "= ₹…" result sits inside the field so the form no longer jumps.
 - **Tag chips** show the member count, e.g. "Fam (3)"; the split preview is gone.
-- **Discard changes?** asks before leaving add/edit transaction with unsaved changes, with Restore.
+- **Discard changes?** asks before leaving add/edit transaction with unsaved changes; a new entry left unfinished shows "Entry discarded" with **Restore**.
 - Typed values are kept on rotation and when Android closes the app, on add/edit transaction, the account, category and budget editors, the Budgets, Reports and Transactions filters, the Reports export choice, the budget category sheet and the Make inactive dialog.
 - **Reports → Item prices** shows the price per unit (kg, L, pcs) and opens the bill or expense a purchase came from.
-- **Closed months** are locked for everyone, the Admin included, in both modes; reopen the month to make changes.
+- **Closed months** are locked; reopen the month to make changes.
 - **Re-approving a bill** updates its expenses in place and keeps For people and typed notes.
 - **Bills can't be paid from an investment account.**
 - **Change past entries** no longer crashes on Undo, refuses inactive groups, and skips the whole bill when one of its entries is in a closed month.
 - **Deleting an entry** also removes its For people shares; Undo brings them back.
+- **Transactions with a group filter:** day and total figures, and amount sorting, count only that group's lines of an expense; the row still shows the whole expense.
+- **Transactions search** also finds item names on expense lines.
+- A closed date picked for a saved entry keeps the form editable and asks for a date in an open month.
 - Bill review keeps each line's id on save and keeps its typed values on rotation and when Android closes the app.
+- Internal: process checks improved; build modules step 1 (nothing changes for users).
 
 ## 0.3.1 (2026-12-06, build 7)
 **Fixed**

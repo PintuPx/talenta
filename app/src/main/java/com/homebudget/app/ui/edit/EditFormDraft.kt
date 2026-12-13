@@ -65,10 +65,12 @@ data class EditFormDraft(
     val lines: List<DraftLine> = emptyList(),
     /** Id of the expense this form was copied from by Duplicate; 0 for any other form (a Restored entry too). */
     val duplicateOfId: Long = 0,
+    /** The space it was typed in; a draft of another space (or an older one without it) is dropped, never restored. */
+    val privateSpace: Boolean? = null,
 ) {
-    /** The same form ignoring whether the Optional information section is open. */
+    /** The same form ignoring whether the Optional information section is open and which space it was typed in. */
     fun sameFormAs(other: EditFormDraft): Boolean =
-        copy(optionalExpanded = false) == other.copy(optionalExpanded = false)
+        copy(optionalExpanded = false, privateSpace = null) == other.copy(optionalExpanded = false, privateSpace = null)
 }
 
 private val draftJson = Json { ignoreUnknownKeys = true }
@@ -184,6 +186,12 @@ class DiscardedEntryStore @Inject constructor() {
     fun requestRestore(token: Long) {
         val current = synchronized(this) { held != null && heldToken == token }
         if (current) _restoreRequests.tryEmit(token)
+    }
+
+    /** Drops the held entry: its ids belong to data that has been replaced. */
+    @Synchronized
+    fun clear() {
+        held = null
     }
 
     /** Hands out and clears the entry for [token]; null when it is gone or was replaced. */

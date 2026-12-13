@@ -622,6 +622,97 @@ class BillBatchB1Test {
         assertEquals(5_600L, txByCategory(id).getValue(dairy).amount)
     }
 
+    @Test
+    fun changePastEntriesNewGroupEntryKeepsForPeople() = runTest {
+        val veg = cat("Vegetables")
+        val dairy = cat("Dairy & Eggs")
+        val id = post(false, line(0, "Rice", 10_000, veg), line(1, "Soap", 5_000, veg))
+        val a = repos.expenseFamily.addPerson("Fake Person A")
+        val b = repos.expenseFamily.addPerson("Fake Person B")
+        transactions.save(domainTx(id, veg), memberUids = setOf(a, b))
+        val oldTx = txByCategory(id).getValue(veg)
+        assertEquals(15_000L, oldTx.amount)
+
+        val change = bills.changePastCategories("Soap", dairy)
+
+        val newTx = txByCategory(id).getValue(dairy)
+        assertEquals(5_000L, newTx.amount)
+        assertEquals(setOf(a, b), shareRows(newTx.uid).map { it.personUid }.toSet())
+        assertEquals(5_000L, shareRows(newTx.uid).sumOf { it.shareAmount })
+        assertEquals(10_000L, txByCategory(id).getValue(veg).amount)
+        assertEquals(10_000L, shareRows(oldTx.uid).sumOf { it.shareAmount })
+
+        bills.undoPastCategoryChange(change.writeResult.bulkId)
+
+        assertNull(txByCategory(id)[dairy])
+        assertTrue(shareRows(newTx.uid).isEmpty())
+        assertEquals(15_000L, txByCategory(id).getValue(veg).amount)
+        assertEquals(15_000L, shareRows(oldTx.uid).sumOf { it.shareAmount })
+        assertEquals(2, db.familyAllocationDao().getAllTransactionMembersForBackup().size)
+    }
+
+    @Test
+    fun changePastEntriesNewGroupEntryKeepsForPeopleWhenAllLinesLeaveTheOldGroup() = runTest {
+        val id = veggieAndMilk()
+        val veg = cat("Vegetables")
+        val dining = cat("Dining")
+        val a = repos.expenseFamily.addPerson("Fake Person A")
+        val b = repos.expenseFamily.addPerson("Fake Person B")
+        transactions.save(domainTx(id, veg), memberUids = setOf(a, b))
+        val oldTx = txByCategory(id).getValue(veg)
+        val sharesBefore = shareRows(oldTx.uid).sortedBy { it.uid }
+
+        val change = bills.changePastCategories("Veggie", dining)
+
+        assertNull(txByCategory(id)[veg])
+        assertTrue(shareRows(oldTx.uid).isEmpty())
+        val newTx = txByCategory(id).getValue(dining)
+        assertEquals(4_001L, newTx.amount)
+        assertEquals(setOf(a, b), shareRows(newTx.uid).map { it.personUid }.toSet())
+        assertEquals(4_001L, shareRows(newTx.uid).sumOf { it.shareAmount })
+
+        bills.undoPastCategoryChange(change.writeResult.bulkId)
+
+        assertNull(txByCategory(id)[dining])
+        assertTrue(shareRows(newTx.uid).isEmpty())
+        assertEquals(oldTx, txByCategory(id).getValue(veg))
+        assertEquals(sharesBefore, shareRows(oldTx.uid).sortedBy { it.uid })
+    }
+
+    @Test
+    fun changePastEntriesNewGroupUnionFromSeveralExpenses() = runTest {
+        val veg = cat("Vegetables")
+        val dairy = cat("Dairy & Eggs")
+        val dining = cat("Dining")
+        val id = post(false, line(0, "Rice", 6_000, veg), line(1, "Rice", 4_000, dairy))
+        val a = repos.expenseFamily.addPerson("Fake Person A")
+        val b = repos.expenseFamily.addPerson("Fake Person B")
+        transactions.save(domainTx(id, veg), memberUids = setOf(a))
+        transactions.save(domainTx(id, dairy), memberUids = setOf(b))
+        val vegTx = txByCategory(id).getValue(veg)
+        val dairyTx = txByCategory(id).getValue(dairy)
+        val vegShares = shareRows(vegTx.uid).sortedBy { it.uid }
+        val dairyShares = shareRows(dairyTx.uid).sortedBy { it.uid }
+
+        val change = bills.changePastCategories("Rice", dining)
+
+        assertNull(txByCategory(id)[veg])
+        assertNull(txByCategory(id)[dairy])
+        val merged = txByCategory(id).getValue(dining)
+        assertEquals(10_000L, merged.amount)
+        assertEquals(setOf(a, b), shareRows(merged.uid).map { it.personUid }.toSet())
+        assertEquals(10_000L, shareRows(merged.uid).sumOf { it.shareAmount })
+
+        bills.undoPastCategoryChange(change.writeResult.bulkId)
+
+        assertNull(txByCategory(id)[dining])
+        assertTrue(shareRows(merged.uid).isEmpty())
+        assertEquals(vegTx, txByCategory(id).getValue(veg))
+        assertEquals(dairyTx, txByCategory(id).getValue(dairy))
+        assertEquals(vegShares, shareRows(vegTx.uid).sortedBy { it.uid })
+        assertEquals(dairyShares, shareRows(dairyTx.uid).sortedBy { it.uid })
+    }
+
     // ---- Review fixes (batch B) ----
 
     @Test

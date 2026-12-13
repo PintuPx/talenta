@@ -52,12 +52,13 @@ object BillSplit {
         if (included.isEmpty()) result += "Add at least one line item"
         included.forEachIndexed { _, item ->
             val label = item.description.ifBlank { "Line ${item.position + 1}" }
+            val categoryId = item.categoryId
             when {
                 item.amount <= 0 -> result += "$label: enter an amount greater than zero"
                 item.amount > Money.MAX_AMOUNT -> result += "$label: amount is too large"
-                item.categoryId == null -> result += "$label: choose a group or main group"
-                categories[item.categoryId]?.kind != CategoryKind.EXPENSE -> result += "$label: choose an expense category"
-                isRetired(categories.getValue(item.categoryId), categories) && item.categoryId !in keptCategoryIds ->
+                categoryId == null -> result += "$label: choose a group or main group"
+                categories[categoryId]?.kind != CategoryKind.EXPENSE -> result += "$label: choose an expense category"
+                isRetired(categories.getValue(categoryId), categories) && categoryId !in keptCategoryIds ->
                     result += "$label: this group is no longer used. Choose another"
             }
         }

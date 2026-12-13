@@ -109,17 +109,27 @@ class ReportsViewModel @Inject constructor(
     private val savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
 
+    private fun inPrivateSpace() = spaceProvider.current.value == Space.PRIVATE
+
+    /** The space the filters, item search and picked item belong to. */
+    private var openedInPrivateSpace = inPrivateSpace()
+
     private val selection = MutableStateFlow(
-        decodeSelectedItem(savedStateHandle.get<String>(ITEM_SELECTED_KEY)).let { (key, unit) ->
+        // An item name belongs to the space it was picked in, so it is dropped in the other one.
+        decodeSelectedItem(
+            savedStateHandle.get<String>(ITEM_SELECTED_KEY)
+                ?.takeIf { (savedStateHandle.get<Boolean>(ITEM_SELECTED_SPACE_KEY) ?: false) == openedInPrivateSpace },
+        ).let { (key, unit) ->
             ReportSelection(selectedItemKey = key, selectedItemUnit = unit)
         }.restoreFilters(
             savedStateHandle.readDraft(FILTERS_KEY, ReportFiltersDraft.serializer())
-                ?.takeIf { it.privateSpace == (spaceProvider.current.value == Space.PRIVATE) },
+                ?.takeIf { it.privateSpace == openedInPrivateSpace },
         ),
     )
 
     /** Keeps the period, month, drilled group and family share in the saved state (small, ids and text only). */
     private fun updateSelection(transform: (ReportSelection) -> ReportSelection) {
+        if (dropChoicesFromOtherSpace()) return
         selection.update(transform)
         val s = selection.value
         savedStateHandle.writeDraft(
@@ -130,9 +140,15 @@ class ReportsViewModel @Inject constructor(
                 month = s.month.toString(),
                 drillMainGroupId = s.drillMainGroupId,
                 familyFilter = s.familyFilter.encode(),
-                privateSpace = spaceProvider.current.value == Space.PRIVATE,
+                privateSpace = openedInPrivateSpace,
             ),
         )
+    }
+
+    init {
+        // Saved item search text from the other space is dropped, before the search box reads it.
+        val querySpace = savedStateHandle.get<Boolean>(ITEM_QUERY_SPACE_KEY) ?: false
+        if (querySpace != openedInPrivateSpace && savedStateHandle.contains(ITEM_QUERY_KEY)) savedStateHandle[ITEM_QUERY_KEY] = ""
     }
 
     /**
@@ -153,6 +169,25 @@ class ReportsViewModel @Inject constructor(
 
     /** The selection with the settled item query; the item query is the only part that waits for typing. */
     private val effectiveSelection = combine(selection, itemSearchQuery) { sel, q -> sel.copy(itemQuery = q) }
+
+    init {
+        viewModelScope.launch { spaceProvider.current.collect { dropChoicesFromOtherSpace() } }
+    }
+
+    /** Clears filters, item search and picked item from the other space, with their saved copies; true when it did. */
+    private fun dropChoicesFromOtherSpace(): Boolean {
+        if (openedInPrivateSpace == inPrivateSpace()) return false
+        openedInPrivateSpace = inPrivateSpace()
+        itemSearchText = ""
+        // Set, not removed: removing would disconnect the [itemQuery] flow.
+        savedStateHandle[ITEM_QUERY_KEY] = ""
+        savedStateHandle.remove<Boolean>(ITEM_QUERY_SPACE_KEY)
+        savedStateHandle.remove<String>(ITEM_SELECTED_KEY)
+        savedStateHandle.remove<Boolean>(ITEM_SELECTED_SPACE_KEY)
+        savedStateHandle.remove<String>(FILTERS_KEY)
+        selection.value = ReportSelection()
+        return true
+    }
 
     private data class ReportInputs(
         val selection: ReportSelection,
@@ -289,13 +324,21 @@ class ReportsViewModel @Inject constructor(
     fun selectTrend(i: Int) = selection.update { it.copy(trendSelected = if (it.trendSelected == i) null else i) }
     fun drillInto(mainGroupId: Long?) = updateSelection { it.copy(drillMainGroupId = mainGroupId) }
     fun setItemQuery(q: String) {
+        if (dropChoicesFromOtherSpace()) return
         val capped = q.take(MAX_ITEM_QUERY)
         itemSearchText = capped
         savedStateHandle[ITEM_QUERY_KEY] = capped
+        savedStateHandle[ITEM_QUERY_SPACE_KEY] = openedInPrivateSpace
     }
     /** Selects an item's history: an item is identified by its key and its unit (null = no unit). Kept as saved state. */
     fun selectItem(key: String?, unit: String? = null) {
-        if (key == null) savedStateHandle.remove<String>(ITEM_SELECTED_KEY) else savedStateHandle[ITEM_SELECTED_KEY] = encodeSelectedItem(key, unit)
+        if (dropChoicesFromOtherSpace()) return
+        if (key == null) {
+            savedStateHandle.remove<String>(ITEM_SELECTED_KEY)
+        } else {
+            savedStateHandle[ITEM_SELECTED_KEY] = encodeSelectedItem(key, unit)
+            savedStateHandle[ITEM_SELECTED_SPACE_KEY] = openedInPrivateSpace
+        }
         selection.update { it.copy(selectedItemKey = key, selectedItemUnit = if (key == null) null else unit, pricePointSelected = null) }
     }
     fun selectPricePoint(i: Int) = selection.update { it.copy(pricePointSelected = i) }
@@ -305,7 +348,9 @@ class ReportsViewModel @Inject constructor(
     private companion object {
         const val FILTERS_KEY = "reports_filters"
         const val ITEM_QUERY_KEY = "reports_item_query"
+        const val ITEM_QUERY_SPACE_KEY = "reports_item_query_private"
         const val ITEM_SELECTED_KEY = "reports_item_selected"
+        const val ITEM_SELECTED_SPACE_KEY = "reports_item_selected_private"
         const val SEARCH_DEBOUNCE_MS = 250L
         const val MAX_ITEM_QUERY = 50
     }

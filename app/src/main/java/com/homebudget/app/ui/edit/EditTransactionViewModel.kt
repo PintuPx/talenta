@@ -21,6 +21,9 @@ import com.homebudget.app.domain.recurring.Recurrence
 import com.homebudget.app.domain.recurring.RepeatOption
 import com.homebudget.app.data.repository.TransactionRepository
 import com.homebudget.app.data.settings.SettingsRepository
+import com.homebudget.app.data.settings.SharedSpaceProvider
+import com.homebudget.app.data.settings.Space
+import com.homebudget.app.data.settings.SpaceProvider
 import com.homebudget.app.domain.model.Account
 import com.homebudget.app.domain.model.AccountType
 import com.homebudget.app.domain.category.CategoryUsage
@@ -135,7 +138,17 @@ data class EditFormState(
     val sourceRecurringId: Long? = null,
     /** > 0 when this form edits a repeating transaction rule rather than a transaction. */
     val recurringId: Long = 0,
+    /**
+     * The form is read-only for a closed month: a saved entry by its stored date, a new one by the date on
+     * the form. A repeating rule is never locked.
+     */
     val monthLocked: Boolean = false,
+    /** The date on the form is in a closed month: the notice shows and Save is refused. Never set for a rule. */
+    val dateMonthClosed: Boolean = false,
+    /** The saved entry's date in the database; null for a new entry and a rule. Not saved in the draft. */
+    val storedDate: LocalDate? = null,
+    /** Groups the saved entry's item lines already use: they may stay when no longer used. Not saved in the draft. */
+    val storedLineCategories: Set<Long> = emptySet(),
     /** Repeat choice; null = does not repeat. Always set when editing a rule. */
     val repeat: RepeatOption? = null,
     /**
@@ -172,14 +185,20 @@ data class EditFormState(
     /** Type, amount, group, account, date, time and payee come from the bill and change only in Edit bill. */
     val billLocked: Boolean get() = billLoading || billCard != null
 
-    /** Item lines can be used: an expense that is not a refund, repeating entry, rule or bill expense. */
+    /** Item lines can be used: an expense that is not a refund, repeating entry (or made by a repeating rule), rule or bill expense. */
     val linesAllowed: Boolean
-        get() = type == TransactionType.EXPENSE && !isRefund && repeat == null && !isRule && billId == null
+        get() = type == TransactionType.EXPENSE && !isRefund && repeat == null && !isRule && billId == null && sourceRecurringId == null
     val showLines: Boolean get() = linesAllowed && lines.isNotEmpty()
+
+    /** Item lines are visible, so Refund can't be switched on (it would hide them); a refund already on can be switched off. */
+    val refundBlockedByLines: Boolean get() = showLines && !isRefund
+
+    /** Item lines are visible, so Repeat can't be chosen (it would hide them); a repeat already set can be changed. */
+    val repeatBlockedByLines: Boolean get() = showLines && repeat == null
 
     /** Refund or Repeat is on (or this is a rule) on an expense that is not from a bill: say why items are unavailable. */
     val linesUnavailableReason: Boolean
-        get() = type == TransactionType.EXPENSE && billId == null && (isRefund || repeat != null || isRule)
+        get() = type == TransactionType.EXPENSE && billId == null && (isRefund || repeat != null || isRule || sourceRecurringId != null)
 
     /** Active expense groups, the ones a line may be put in. */
     val lineCategories: List<Category>
@@ -193,17 +212,11 @@ data class EditFormState(
     }
 
     /** Group name on a line; "<name> (inactive)" for its own group that is no longer used. */
-    fun lineCategoryLabel(line: EditLineState): String {
-        val c = allCategories.firstOrNull { it.id == line.categoryId } ?: return ""
-        val active = lineCategories.any { it.id == c.id }
-        val parent = c.parentId?.let { p -> allCategories.firstOrNull { it.id == p } }
-        val name = if (parent == null) c.name else "${c.name} · ${parent.name}"
-        return if (active) name else "$name (inactive)"
-    }
+    fun lineCategoryLabel(line: EditLineState): String = LineCategoryLookup(allCategories).label(line.categoryId)
 
     /** Evaluated amount of a line, null when it is not a valid amount above 0. */
     fun lineAmount(line: EditLineState): Long? =
-        (AmountExpression.evaluate(line.amountText, allowNegative = false, maxFractionDigits = fractionDigits) as? ExpressionResult.Valid)?.minor
+        (LineQuantity.evaluate(line.amountText, fractionDigits) as? ExpressionResult.Valid)?.minor
 
     /** Sum of the lines that have a valid amount. */
     val linesSum: Long get() = FinanceRules.linesTotal(lines.map { lineAmount(it) ?: 0L })
@@ -212,9 +225,16 @@ data class EditFormState(
     val repeatLabel: String?
         get() = customSchedule?.let { RepeatOption.label(it.frequency, it.interval) } ?: repeat?.label
 
-    /** The typed amount (a number or a sum) evaluated for this currency's decimals. */
+    /**
+     * The typed amount (a number or a sum) evaluated for this currency's decimals. Where it can become an
+     * item line, a `quantity × rate` is read as a line's.
+     */
     val amountResult: ExpressionResult
-        get() = AmountExpression.evaluate(amountText, allowNegative = false, maxFractionDigits = fractionDigits)
+        get() = if (linesAllowed && lines.isEmpty()) {
+            LineQuantity.evaluate(amountText, fractionDigits)
+        } else {
+            AmountExpression.evaluate(amountText, allowNegative = false, maxFractionDigits = fractionDigits)
+        }
 
     /**
      * Warning shown while typing. An unfinished sum, or a value that is not above zero yet ("0" on the way
@@ -269,18 +289,41 @@ internal fun activeExpenseCategories(all: List<Category>): List<Category> {
     }
 }
 
+/** The category names and states the item lines need, looked up once for all lines. */
+internal class LineCategoryLookup(all: List<Category>) {
+    private val byId = all.associateBy { it.id }
+    private val activeIds = activeExpenseCategories(all).mapTo(hashSetOf()) { it.id }
+
+    fun category(id: Long?): Category? = id?.let { byId[it] }
+
+    /** Known, but not an active expense group. */
+    fun retired(id: Long?): Boolean = category(id) != null && id !in activeIds
+
+    fun label(id: Long?): String {
+        val c = category(id) ?: return ""
+        val parent = category(c.parentId)
+        val name = if (parent == null) c.name else "${c.name} · ${parent.name}"
+        return if (c.id in activeIds) name else "$name (inactive)"
+    }
+}
+
+/** The message for a line in a group that is no longer used; only the saved entry's own lines may keep one. */
+private fun retiredGroupProblem(lineNumber: Int) = "Line $lineNumber: this group is no longer used, pick another"
+
 /** First problem on each line ("Line 3: pick a group"), by line uid. Empty when every line is fine. */
 internal fun EditFormState.lineProblems(): Map<String, String> {
     val problems = linkedMapOf<String, String>()
+    val groups = LineCategoryLookup(allCategories)
     lines.forEachIndexed { index, line ->
         val n = index + 1
-        val result = AmountExpression.evaluate(line.amountText, allowNegative = false, maxFractionDigits = fractionDigits)
+        val result = LineQuantity.evaluate(line.amountText, fractionDigits)
         val message = when {
             result !is ExpressionResult.Valid -> {
                 val warning = if (result is ExpressionResult.Empty || result is ExpressionResult.NotPositive) null else amountWarning(result, fractionDigits)
                 "Line $n: " + (warning?.replaceFirstChar { it.lowercase() } ?: "enter an amount above ${currencySymbol}0.")
             }
             line.categoryId == null -> "Line $n: pick a group"
+            groups.retired(line.categoryId) && line.categoryId !in storedLineCategories -> retiredGroupProblem(n)
             else -> LineQuantity.problem(line.quantityMilli, line.unit)?.let { "Line $n: $it" }
         }
         if (message != null) problems[line.uid] = message
@@ -325,7 +368,9 @@ internal fun EditFormState.commitAmountToLine(): EditFormState {
         val r = amountResult
         return if (r is ExpressionResult.Valid && r.wasExpression) copy(amountText = Money.toEditableText(r.minor)) else this
     }
-    val group = categoryId?.takeIf { id -> lineCategories.any { it.id == id } }
+    // The line takes the expense's group over; one that is no longer used is flagged on the line.
+    val groups = LineCategoryLookup(allCategories)
+    val group = categoryId?.takeIf { groups.category(it)?.kind == CategoryKind.EXPENSE }
     val line = EditLineState(
         uid = java.util.UUID.randomUUID().toString(), amountText = Money.toEditableText(typed.amount),
         categoryId = group, quantityMilli = typed.quantityMilli, groupPicked = group != null, typedText = amountText.trim(),
@@ -333,6 +378,11 @@ internal fun EditFormState.commitAmountToLine(): EditFormState {
     return copy(
         amountText = Money.toEditableText(typed.amount), categoryId = null, lines = listOf(line), pendingFocusUid = line.uid,
         errors = errors - TxField.AMOUNT - TxField.CATEGORY,
+        lineErrors = if (groups.retired(group) && group !in storedLineCategories) {
+            lineErrors + (line.uid to retiredGroupProblem(1))
+        } else {
+            lineErrors
+        },
     )
 }
 
@@ -447,6 +497,7 @@ class EditTransactionViewModel @Inject constructor(
     private val expenseFamily: ExpenseFamilyRepository,
     private val bills: BillRepository,
     private val discardedEntries: DiscardedEntryStore = DiscardedEntryStore(),
+    private val spaceProvider: SpaceProvider = SharedSpaceProvider,
 ) : ViewModel() {
 
     private val route = savedStateHandle.toRoute<EditTransactionRoute>()
@@ -459,16 +510,30 @@ class EditTransactionViewModel @Inject constructor(
     val state: StateFlow<EditFormState> = _state.asStateFlow()
     private var allPayees: List<String> = emptyList()
     private var baselineDraft: EditFormDraft? = null
+    private var reloadAfterLoad = false
+
+    private fun inPrivateSpace() = spaceProvider.current.value == Space.PRIVATE
+
+    /** The space the form was opened in, read once: a later change of space must not re-stamp the draft. */
+    private val openedInPrivateSpace = inPrivateSpace()
+
+    /** The draft with the space it was opened in, so it is never restored into the other space. */
+    private fun EditFormDraft.stamped() = copy(privateSpace = openedInPrivateSpace)
 
     private val _done = Channel<Unit>(Channel.CONFLATED)
     val done = _done.receiveAsFlow()
 
     init {
         viewModelScope.launch {
-            _state.map { YearMonth.from(it.date) }
+            _state.map { Triple(YearMonth.from(it.date), it.storedDate?.let(YearMonth::from), it.isRule) }
                 .distinctUntilChanged()
-                .flatMapLatest { month -> monthLocks.observeClosed(month) }
-                .collect { closed -> _state.update { it.copy(monthLocked = closed) } }
+                .flatMapLatest { (month, storedMonth, isRule) ->
+                    combine(monthLocks.observeClosed(month), monthLocks.observeClosed(storedMonth ?: month)) { date, stored ->
+                        // A repeating rule is not an entry of a month, so no closed month locks it.
+                        (stored && !isRule) to (date && !isRule)
+                    }
+                }
+                .collect { (locked, dateClosed) -> _state.update { it.copy(monthLocked = locked, dateMonthClosed = dateClosed) } }
         }
         viewModelScope.launch {
             combine(accounts.observeAccounts(), categories.observeCategories()) { a, c -> a to c }
@@ -495,6 +560,11 @@ class EditTransactionViewModel @Inject constructor(
         viewModelScope.launch {
             load(accounts)
             loadBillCard()
+            // Edit bill finished while the form was still loading (after process death): do the reload now.
+            if (reloadAfterLoad) {
+                reloadAfterLoad = false
+                reloadAfterBillChange()
+            }
         }
     }
 
@@ -506,7 +576,12 @@ class EditTransactionViewModel @Inject constructor(
      */
     fun reloadAfterBillChange() {
         val start = _state.value
-        if (start.loading || start.editingId == 0L || start.billId == null) return
+        if (start.loading) {
+            // The screen clears its "bill changed" flag at once, so remember it until loading has finished.
+            reloadAfterLoad = true
+            return
+        }
+        if (start.editingId == 0L || start.billId == null) return
         viewModelScope.launch {
             val source = transactions.get(start.editingId)
             if (source == null) {
@@ -522,6 +597,7 @@ class EditTransactionViewModel @Inject constructor(
                     type = source.type, amountText = amountText, accountId = source.accountId, toAccountId = source.toAccountId,
                     categoryId = source.categoryId, isRefund = source.isRefund, initiallyRefund = source.isRefund,
                     date = source.occurredAt.toLocalDate(), time = source.occurredAt.toLocalTime(), payee = source.payee,
+                    storedDate = source.occurredAt.toLocalDate(),
                     billId = source.billId, note = if (noteEdited) s.note else source.note,
                     errors = emptyMap(), generalError = null,
                 )
@@ -532,7 +608,7 @@ class EditTransactionViewModel @Inject constructor(
                 )
                 reloaded
             }
-            baselineDraft?.let { savedStateHandle[FORM_BASELINE_KEY] = it.encode() }
+            baselineDraft?.let { savedStateHandle[FORM_BASELINE_KEY] = it.stamped().encode() }
             persist()
             loadBillCard()
         }
@@ -595,14 +671,14 @@ class EditTransactionViewModel @Inject constructor(
             baselineDraft = baselineOf(built)
             built
         }
-        baselineDraft?.let { savedStateHandle[FORM_BASELINE_KEY] = it.encode() }
+        baselineDraft?.let { savedStateHandle[FORM_BASELINE_KEY] = it.stamped().encode() }
         persist()
     }
 
     private fun persist() {
         val s = _state.value
         if (s.loading || s.notFound) return
-        savedStateHandle[FORM_KEY] = s.toDraft().encode()
+        savedStateHandle[FORM_KEY] = s.toDraft().stamped().encode()
     }
 
     private fun mutate(transform: (EditFormState) -> EditFormState) {
@@ -614,19 +690,29 @@ class EditTransactionViewModel @Inject constructor(
         val fmt = MoneyFormatter(settings.settings.first().currencyCode)
         val defaultAccount = accounts.defaultAccountId().first()
         // After rotation or process death the form comes back from the saved state, not from the database.
-        val saved = decodeEditFormDraft(savedStateHandle.get<String>(FORM_KEY))
+        // A draft typed in the other space is dropped (drafts remember their space).
+        val saved = decodeEditFormDraft(savedStateHandle.get<String>(FORM_KEY))?.takeIf { it.privateSpace == inPrivateSpace() }
+        if (saved == null) {
+            savedStateHandle.remove<String>(FORM_KEY)
+            savedStateHandle.remove<String>(FORM_BASELINE_KEY)
+        }
         if (saved != null) {
             val baseline = decodeEditFormDraft(savedStateHandle.get<String>(FORM_BASELINE_KEY)) ?: saved
+            // What the database holds is not part of the draft.
+            val stored = saved.editingId.takeIf { it > 0 }?.let { transactions.get(it) }
             applyLoaded(baselineOf = { baseline }) {
                 it.withDraft(saved).copy(
                     loading = false, fractionDigits = fmt.fractionDigits, currencySymbol = fmt.symbol,
                     initiallyRefund = baseline.isRefund,
+                    storedDate = stored?.occurredAt?.toLocalDate(),
+                    storedLineCategories = stored?.lines.orEmpty().mapTo(hashSetOf()) { line -> line.categoryId },
                 )
             }
             return
         }
         // "Restore" after an entry was left half-filled: a new entry that starts with what was typed.
-        val restored = if (route.restoreToken > 0) discardedEntries.take(route.restoreToken) else null
+        val restored = (if (route.restoreToken > 0) discardedEntries.take(route.restoreToken) else null)
+            ?.takeIf { it.privateSpace == inPrivateSpace() }
         if (restored != null) {
             val opening = _state.value
             val baseline = EditFormDraft(
@@ -693,6 +779,8 @@ class EditTransactionViewModel @Inject constructor(
                     sourceRecurringId = if (isDuplicate) null else source.recurringId,
                     initiallyRefund = source.isRefund,
                     duplicateOfId = if (isDuplicate) source.id else 0,
+                    storedDate = if (isDuplicate) null else source.occurredAt.toLocalDate(),
+                    storedLineCategories = if (isDuplicate) emptySet() else source.lines.mapTo(hashSetOf()) { it.categoryId },
                     lines = source.lines.map { line ->
                         EditLineState(
                             uid = if (isDuplicate) java.util.UUID.randomUUID().toString() else line.uid,
@@ -738,6 +826,7 @@ class EditTransactionViewModel @Inject constructor(
     }
 
     fun setAmount(text: String) = mutate {
+        if (it.monthLocked || it.billLocked) return@mutate it
         it.copy(amountText = text.take(AmountExpression.MAX_LENGTH), errors = it.errors - TxField.AMOUNT)
     }
 
@@ -760,9 +849,11 @@ class EditTransactionViewModel @Inject constructor(
     fun setRefund(r: Boolean) = mutate {
         // An expense made from a bill can't become a refund (an old one that already is can be switched off).
         if (r && it.billId != null && !it.initiallyRefund) it
+        // Item lines first: turning Refund on would hide them and Save would delete them.
+        else if (r && it.refundBlockedByLines) it
         else it.copy(isRefund = r, amountChanges = if (r) false else it.amountChanges)
     }
-    fun setDate(d: LocalDate) = mutate { it.copy(date = d) }
+    fun setDate(d: LocalDate) = mutate { it.copy(date = d, generalError = null) }
     fun setTime(t: LocalTime) = mutate { it.copy(time = t) }
     fun setNote(n: String) = mutate { it.copy(note = n.take(500)) }
     fun setOptionalExpanded(expanded: Boolean) = mutate { it.copy(optionalExpanded = expanded) }
@@ -793,7 +884,10 @@ class EditTransactionViewModel @Inject constructor(
         state.copy(selectedFamilyMemberUids = selected)
     }
     fun setRepeat(r: RepeatOption?) = mutate { s ->
-        if (s.isRule && r == null) s else s.copy(repeat = r, customSchedule = null, amountChanges = r != null && s.amountChanges)
+        if (s.isRule && r == null) s
+        // Item lines first: turning Repeat on would hide them and Save would delete them.
+        else if (r != null && s.repeatBlockedByLines) s
+        else s.copy(repeat = r, customSchedule = null, amountChanges = r != null && s.amountChanges)
     }
     fun setAmountChanges(value: Boolean) = mutate {
         it.copy(amountChanges = value && it.repeat != null && it.type == TransactionType.EXPENSE && !it.isRefund)
@@ -835,6 +929,8 @@ class EditTransactionViewModel @Inject constructor(
     }
 
     private fun changeLine(uid: String, transform: (EditFormState, EditLineState) -> EditLineState) = mutate { s ->
+        // Read-only lines (closed month, or fields that come from a bill) ignore input.
+        if (s.monthLocked || s.billLocked) return@mutate s
         s.copy(
             lines = s.lines.map { if (it.uid == uid) transform(s, it) else it },
             lineErrors = s.lineErrors - uid,
@@ -974,6 +1070,11 @@ class EditTransactionViewModel @Inject constructor(
             return
         }
         val amountMinor = (validation as? ValidationResult.Valid)?.amountMinor ?: (s.amountResult as ExpressionResult.Valid).minor
+        // Refused before any question: an answer such as "Add and Save" would change a form that can't be saved.
+        if (!s.isRule && s.dateMonthClosed) {
+            _state.update { it.copy(generalError = closedDateMessage(s.date), errors = emptyMap(), lineErrors = emptyMap()) }
+            return
+        }
         if (s.showLines) {
             when (val check = s.missedItemCheck()) {
                 is MissedItemResult.Short -> { setDialog(SaveDialog.MISSED_ITEM); return }
@@ -996,6 +1097,11 @@ class EditTransactionViewModel @Inject constructor(
             viewModelScope.launch {
                 _state.update { it.copy(saving = true, generalError = null, errors = emptyMap(), lineErrors = emptyMap()) }
                 try {
+                    // Asked of the database: the form's flag may not have caught up with a date just picked.
+                    if (!s.isRule && monthLocks.isClosed(YearMonth.from(s.date))) {
+                        _state.update { it.copy(generalError = closedDateMessage(s.date)) }
+                        return@launch
+                    }
                     val repeat = s.repeat
                     if (repeat != null && s.canRepeat) {
                         val rule = RecurringRule(
@@ -1080,7 +1186,7 @@ class EditTransactionViewModel @Inject constructor(
             requiredFieldsValid = requiredFieldsValid(s),
         )
         if (decision == BackDecision.LEAVE_AND_KEEP) {
-            val token = discardedEntries.keep(draft)
+            val token = discardedEntries.keep(draft.stamped())
             userMessages.show(UserMessage("Entry discarded", actionLabel = "Restore") { discardedEntries.requestRestore(token) })
         }
         return decision
@@ -1129,3 +1235,6 @@ class EditTransactionViewModel @Inject constructor(
         }
     }
 }
+
+private fun closedDateMessage(date: LocalDate): String =
+    "${date.month.name.lowercase().replaceFirstChar { it.uppercase() }} is closed. Pick a date in an open month."

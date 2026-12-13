@@ -5,6 +5,8 @@ import com.homebudget.app.data.db.AppDatabase
 import com.homebudget.app.data.db.BillEntity
 import com.homebudget.app.data.db.ItemRuleEntity
 import com.homebudget.app.data.db.TransactionEntity
+import com.homebudget.app.data.db.TransactionMemberEntity
+import com.homebudget.app.domain.family.equalShares
 import com.homebudget.app.data.db.FloatingTime
 import com.homebudget.app.data.db.toDomain
 import com.homebudget.app.data.db.toEntity
@@ -12,9 +14,11 @@ import com.homebudget.app.data.repository.IntegrityException
 import com.homebudget.app.domain.finance.LineQuantity
 import com.homebudget.app.domain.model.AccountType
 import com.homebudget.app.data.repository.BulkWriteResult
+import com.homebudget.app.data.repository.DataMaintenanceRepository
 import com.homebudget.app.data.repository.TransactionShares
 import com.homebudget.app.data.repository.VersionedChange
 import com.homebudget.app.data.repository.VersionedWriter
+import com.homebudget.app.data.repository.WriteResult
 import com.homebudget.app.data.repository.requireAccepted
 import com.homebudget.app.data.settings.AppMode
 import com.homebudget.app.data.settings.SharedSpaceProvider
@@ -61,6 +65,8 @@ data class PastCategoryChangeResult(
     val writeResult: BulkWriteResult,
     /** Entries on bills paid from an investment account, left unchanged until their Paid from is changed. */
     val skippedInvestmentEntries: Int = 0,
+    /** The author is the Admin (or the app is in Individual mode): only they can reopen a closed month. */
+    val authorCanReopenMonths: Boolean = true,
 )
 
 @Singleton
@@ -127,7 +133,7 @@ class BillRepository @Inject constructor(
             writer.change("bill", entity.uid, entity.isPrivate, "ADD", entity) { insertedId = dao.insert(entity) },
         )
         result.requireAccepted()
-        return if (result == com.homebudget.app.data.repository.WriteResult.PENDING_APPROVAL) 0L else insertedId
+        return if (result == WriteResult.PENDING_APPROVAL) 0L else insertedId
     }
 
     /**
@@ -168,10 +174,32 @@ class BillRepository @Inject constructor(
         val postedBills = db.billDao().getAll()
             .filter { it.isPrivate == currentSpace && it.status == BillStatus.POSTED }
             .mapTo(HashSet()) { it.id }
+        // The app's own Missed item lines are never matched (the same in the two functions below).
         return db.billDao().getAllItems().count { item ->
-            item.billId in postedBills && item.billId != excludeBillId && item.included && item.categoryId != categoryId &&
-                CategorySuggester.key(item.description) == key
+            item.billId in postedBills && item.billId != excludeBillId && item.included && !item.systemAdded &&
+                item.categoryId != categoryId && CategorySuggester.key(item.description) == key
         }
+    }
+
+    /**
+     * True when a posted bill that Change past entries would regroup is still blocked by a closed month
+     * (its own month or one of its entries' months). Read-only; the same test changePastCategories makes.
+     */
+    suspend fun hasClosedMonthMatches(description: String, categoryId: Long, excludeBillId: Long? = null): Boolean {
+        val key = CategorySuggester.key(description)
+        if (key.length < 2) return false
+        val currentSpace = privateSpace
+        val allItems = db.billDao().getAllItems().groupBy { it.billId }
+        return db.billDao().getAll()
+            .filter { it.id != excludeBillId && it.isPrivate == currentSpace && it.status == BillStatus.POSTED }
+            .any { bill ->
+                val matches = allItems[bill.id].orEmpty().any {
+                    it.included && !it.systemAdded && it.categoryId != categoryId &&
+                        CategorySuggester.key(it.description) == key
+                }
+                matches && (db.transactionDao().getForBillInSpace(bill.id, bill.isPrivate).map { transactionMonth(it) } +
+                    billMonth(bill)).distinct().any { db.monthLockDao().getByMonth(it) != null }
+            }
     }
 
     // REVIEW: this rebuilds posted transaction splits and preserves one versioned bulk operation.
@@ -181,6 +209,8 @@ class BillRepository @Inject constructor(
         previousCategoryId: Long? = null,
         requireSharedSpace: Boolean = false,
         excludeBillId: Long? = null,
+        /** Refuse (before writing anything) when a closed month would make this skip entries; used by Apply on a notice. */
+        refuseClosedMonths: Boolean = false,
     ): PastCategoryChangeResult = db.withTransaction {
         val key = CategorySuggester.key(description)
         if (key.length < 2) throw IntegrityException("Item name is too short to change past entries")
@@ -201,8 +231,12 @@ class BillRepository @Inject constructor(
         if (requireSharedSpace && (identity.appMode != AppMode.SHARED || identity.role != FamilyRole.ADMIN)) {
             throw IntegrityException("Only the Family Admin can apply skipped family entries.")
         }
+        if (refuseClosedMonths && hasClosedMonthMatches(description, categoryId, excludeBillId)) {
+            throw IntegrityException("Reopen the closed months and try again")
+        }
         val changes = mutableListOf<VersionedChange>()
         val undoChanges = mutableListOf<VersionedChange>()
+        val undoByBill = mutableListOf<BillUndo>()
         var foundEntries = 0
         var skippedEntries = 0
         var skippedInvestment = 0
@@ -210,7 +244,8 @@ class BillRepository @Inject constructor(
         postedBills.forEach { bill ->
             val billItems = allItems[bill.id].orEmpty()
             val matching = billItems.filter {
-                it.included && it.categoryId != categoryId && CategorySuggester.key(it.description) == key
+                it.included && !it.systemAdded && it.categoryId != categoryId &&
+                    CategorySuggester.key(it.description) == key
             }
             if (matching.isEmpty()) return@forEach
             foundEntries += matching.size
@@ -237,6 +272,7 @@ class BillRepository @Inject constructor(
             val updatedItems = billItems.map { item ->
                 if (item in matching) item.copy(categoryId = categoryId) else item
             }
+            val undoStart = undoChanges.size
             matching.forEach { old ->
                 val updated = old.copy(categoryId = categoryId)
                 changes += writer.change(
@@ -362,12 +398,33 @@ class BillRepository @Inject constructor(
                         db.transactionDao().delete(it.id)
                     }
                 }
+                // Undo removes these For rows before the expense.
+                val fromCategories = matching.mapNotNullTo(HashSet()) { it.categoryId }
+                carriedShares(added, fromCategories, oldTransactions).forEach { share ->
+                    changes += writer.change(
+                        "transaction_member", share.uid, share.isPrivate, "ADD", share, month = month,
+                    ) { db.familyAllocationDao().insertTransactionMember(share) }
+                    undoChanges.add(
+                        undoChanges.size - 1,
+                        writer.change(
+                            "transaction_member", share.uid, share.isPrivate, "UNDO", share,
+                            deleted = true, month = month,
+                        ) {
+                            db.familyAllocationDao().getTransactionMember(share.uid)?.let {
+                                db.familyAllocationDao().deleteTransactionMember(it.id)
+                            }
+                        },
+                    )
+                }
             }
+            undoByBill += BillUndo(bill.id, bill.isPrivate, undoChanges.subList(undoStart, undoChanges.size).toList())
         }
 
         val result = writer.applyBulk(changes)
         resyncShares(changes.filter { it.event.entityType == "transaction" }.map { it.event.entityUid })
-        if (skippedEntries > 0) {
+        // Only a member's skipped entries need the Admin's notice; the Admin is locked out of closed months too.
+        val authorIsAdmin = identity.appMode != AppMode.SHARED || identity.role == FamilyRole.ADMIN
+        if (skippedEntries > 0 && !authorIsAdmin) {
             val previousCategory = previousCategoryId?.let { db.categoryDao().getById(it) }
             writer.recordSkippedBulkNotice(
                 SkippedBulkChangeNotice(
@@ -384,32 +441,80 @@ class BillRepository @Inject constructor(
             )
         }
         if (changes.isNotEmpty() && (result.applied > 0 || result.pendingApproval > 0)) {
-            bulkUndos[result.bulkId] = PendingBulkUndo(undoChanges)
+            bulkUndos[result.bulkId] = PendingBulkUndo(undoByBill, DataMaintenanceRepository.replacements(db).value)
         }
         PastCategoryChangeResult(
             foundEntries = foundEntries,
             changedEntries = foundEntries - skippedEntries - skippedInvestment,
             skippedClosedMonths = skippedEntries,
             skippedInvestmentEntries = skippedInvestment,
+            authorCanReopenMonths = authorIsAdmin,
             writeResult = result.copy(skippedClosedMonths = result.skippedClosedMonths + skippedEntries),
         )
     }
 
+    /**
+     * The For rows of a new group's expense [added]: the people of the old expense(s) its lines came from
+     * ([fromCategories]), their union, split for the new amount. Used by Change past entries and by
+     * re-approve; an expense that already exists keeps its own people and gets none from here.
+     */
+    private suspend fun carriedShares(
+        added: TransactionEntity,
+        fromCategories: Set<Long>,
+        oldTransactions: List<TransactionEntity>,
+    ): List<TransactionMemberEntity> {
+        val personUids = oldTransactions.filter { it.categoryId in fromCategories }
+            .flatMapTo(HashSet()) { old ->
+                db.familyAllocationDao().getTransactionMembers(old.uid).map { it.personUid }
+            }
+        if (personUids.isEmpty()) return emptyList()
+        val people = db.familyAllocationDao().getPeople().filter { it.uid in personUids }
+        val amounts = equalShares(added.amount, people.size)
+        return people.mapIndexed { index, person ->
+            TransactionMemberEntity(
+                transactionUid = added.uid,
+                personUid = person.uid,
+                shareAmount = amounts[index],
+                isPrivate = added.isPrivate,
+            )
+        }
+    }
+
+    /**
+     * Undo of Change past entries. A bill whose month (or an entry's month) was closed since is left as it
+     * is, whole, as the change itself would leave it; [BulkWriteResult.skippedClosedMonths] counts its
+     * entries so the caller can say that nothing, or only part, was undone.
+     */
     // REVIEW: undo creates inverse versions and cancels only requests that are still pending.
     suspend fun undoPastCategoryChange(bulkId: String): BulkWriteResult = db.withTransaction {
         val undo = bulkUndos[bulkId] ?: throw IntegrityException("Undo is no longer available")
+        // Restore or Clear all data since the change: its rows are from the old data.
+        if (undo.replacements != DataMaintenanceRepository.replacements(db).value) {
+            bulkUndos.remove(bulkId)
+            throw IntegrityException("The data was restored or cleared, so undo is no longer possible.")
+        }
         val originalVersions = db.entityVersionDao().getForBulk(bulkId)
         db.entityVersionDao().deletePendingBulk(bulkId)
         val approvedEntities = originalVersions
             .filter { it.status == "APPROVED" }
             .mapTo(HashSet()) { it.entityType to it.entityUid }
-        val changes = undo.changes.filter {
-            (it.event.entityType to it.event.entityUid) in approvedEntities
+        val changes = mutableListOf<VersionedChange>()
+        var skippedEntries = 0
+        undo.bills.forEach { bill ->
+            val revert = bill.changes.filter { (it.event.entityType to it.event.entityUid) in approvedEntities }
+            if (revert.isEmpty()) return@forEach
+            val months = revert.flatMap { listOfNotNull(it.month, it.previousMonth) } +
+                db.transactionDao().getForBillInSpace(bill.billId, bill.isPrivate).map { transactionMonth(it) }
+            if (months.distinct().any { db.monthLockDao().getByMonth(it) != null }) {
+                skippedEntries += revert.count { it.event.entityType == "bill_item" }.coerceAtLeast(1)
+                return@forEach
+            }
+            changes += revert
         }
         val result = writer.applyBulk(changes)
         resyncShares(changes.filter { it.event.entityType == "transaction" }.map { it.event.entityUid })
         bulkUndos.remove(bulkId)
-        result
+        result.copy(skippedClosedMonths = result.skippedClosedMonths + skippedEntries)
     }
 
     /**
@@ -433,9 +538,9 @@ class BillRepository @Inject constructor(
         }
     }
 
-    private data class PendingBulkUndo(
-        val changes: List<VersionedChange>,
-    )
+    private data class PendingBulkUndo(val bills: List<BillUndo>, val replacements: Long)
+
+    private data class BillUndo(val billId: Long, val isPrivate: Boolean, val changes: List<VersionedChange>)
 
     suspend fun rememberCategory(description: String, categoryId: Long) = db.withTransaction {
         val key = CategorySuggester.key(description)
@@ -496,10 +601,11 @@ class BillRepository @Inject constructor(
         val txDao = db.transactionDao()
         // Read before the bill's lines are rewritten: the old automatic notes decide which notes were typed.
         val oldTransactions = txDao.getForBillInSpace(bill.id, existing.isPrivate)
-        val oldAutoNotes = if (existing.status == BillStatus.POSTED) {
-            BillSplit.postingLines(dao.getItemsInSpace(bill.id, existing.isPrivate).map { it.toDomain() })
-                .associate { it.categoryId to BillSplit.note(it) }
-        } else emptyMap()
+        val oldItems = if (existing.status == BillStatus.POSTED) {
+            dao.getItemsInSpace(bill.id, existing.isPrivate).map { it.toDomain() }
+        } else emptyList()
+        val oldAutoNotes = BillSplit.postingLines(oldItems).associate { it.categoryId to BillSplit.note(it) }
+        val oldItemsById = oldItems.associateBy { it.id }
         writeBill(
             bill.copy(status = BillStatus.POSTED, imageFile = existing.imageFile, ocrText = existing.ocrText, createdAt = existing.createdAt),
             items,
@@ -558,6 +664,19 @@ class BillRepository @Inject constructor(
                     month = transactionMonth(transaction),
                 ) { txDao.insert(transaction) },
             ).requireAccepted()
+            // Lines moved here from another group bring that expense's For people, as Change past entries does.
+            val movedFrom = items.filter { it.included && it.categoryId == line.categoryId }
+                .mapNotNullTo(HashSet()) { item ->
+                    oldItemsById[item.id]?.takeIf { it.included && it.categoryId != line.categoryId }?.categoryId
+                }
+            carriedShares(transaction, movedFrom, oldTransactions).forEach { share ->
+                writer.apply(
+                    writer.change(
+                        "transaction_member", share.uid, share.isPrivate, "ADD", share,
+                        month = transactionMonth(transaction),
+                    ) { db.familyAllocationDao().insertTransactionMember(share) },
+                ).requireAccepted()
+            }
         }
         pool.values.flatten().forEach { leftover ->
             writer.apply(
@@ -571,7 +690,8 @@ class BillRepository @Inject constructor(
         resyncShares(edited)
 
         val rules = db.itemRuleDao()
-        if (!existing.isPrivate) items.filter { it.included && it.categoryId != null }.forEach { item ->
+        // The app's Missed item line is not the user's item, so it teaches no rule.
+        if (!existing.isPrivate) items.filter { it.included && !it.systemAdded && it.categoryId != null }.forEach { item ->
             val key = CategorySuggester.key(item.description)
             if (key.length >= 2 && key !in preserveLearnedKeys) {
                 val previous = rules.get(key)
@@ -596,9 +716,10 @@ class BillRepository @Inject constructor(
     /**
      * Keep for warranty on its own: sets or clears (Stop keeping) the keep-until date of a saved bill
      * without touching its lines or expenses, so a posted bill can stop being kept and then be deleted.
-     * Recorded in History like any bill change; closed months apply.
+     * Recorded in History like any bill change; closed months apply. A Reviewer's change on a shared bill
+     * returns [WriteResult.PENDING_APPROVAL]: the stored bill is unchanged until the Admin approves.
      */
-    suspend fun setKeepUntil(billId: Long, keepUntil: java.time.LocalDateTime?) = db.withTransaction {
+    suspend fun setKeepUntil(billId: Long, keepUntil: java.time.LocalDateTime?): WriteResult = db.withTransaction {
         val existing = dao.getByIdInSpace(billId, privateSpace) ?: throw IntegrityException("Bill not found")
         val bill = existing.toDomain()
         if (keepUntil != null && keepUntil.toLocalDate() < bill.billDate.toLocalDate()) {
@@ -606,21 +727,26 @@ class BillRepository @Inject constructor(
         }
         val updated = bill.copy(keepUntil = keepUntil, updatedAt = clock.millis()).toEntity()
             .copy(uid = existing.uid, isPrivate = existing.isPrivate, scanned = existing.scanned)
-        if (updated == existing.copy(updatedAt = updated.updatedAt)) return@withTransaction
+        if (updated == existing.copy(updatedAt = updated.updatedAt)) return@withTransaction WriteResult.APPLIED
         writer.apply(
             writer.change("bill", updated.uid, updated.isPrivate, "EDIT", updated, month = billMonth(updated)) {
                 dao.update(updated)
             },
-        ).requireAccepted()
+        ).also { it.requireAccepted() }
     }
 
-    /** Deletes the bill, its line items, the transactions created from it and its photo. */
+    /** Removes a bill's photo file (after the database change that deleted the bill has committed). */
+    fun deleteStoredPhoto(name: String?) = images.delete(name)
+
+    /**
+     * Deletes the bill, its line items, the transactions created from it and its photo. A delete that waits
+     * for the Admin's approval keeps the photo: approving removes it, rejecting leaves the bill as it was.
+     */
     suspend fun delete(billId: Long): Int {
         var image: String? = null
         val removed = db.withTransaction {
             val bill = dao.getByIdInSpace(billId, privateSpace) ?: return@withTransaction 0
             if (bill.keepUntil != null) throw IntegrityException(KEPT_FOR_WARRANTY)
-            image = bill.imageFile
             val transactions = db.transactionDao().getForBillInSpace(billId, bill.isPrivate)
             transactions.forEach { transaction ->
                 writer.apply(
@@ -639,11 +765,13 @@ class BillRepository @Inject constructor(
                     },
                 ).requireAccepted()
             }
-            writer.apply(
+            val result = writer.apply(
                 writer.change("bill", bill.uid, bill.isPrivate, "DELETE", bill, deleted = true, month = billMonth(bill)) {
                     dao.delete(billId)
                 },
-            ).requireAccepted()
+            )
+            result.requireAccepted()
+            if (result == WriteResult.APPLIED) image = bill.imageFile
             transactions.size
         }
         images.delete(image)
@@ -656,7 +784,8 @@ class BillRepository @Inject constructor(
         if (receipt != null && receipt.length > MAX_RECEIPT_NUMBER) {
             throw IntegrityException("A receipt number has at most $MAX_RECEIPT_NUMBER characters")
         }
-        if (bill.keepUntil != null && bill.keepUntil.toLocalDate() < bill.billDate.toLocalDate()) {
+        val keptUntil = bill.keepUntil
+        if (keptUntil != null && keptUntil.toLocalDate() < bill.billDate.toLocalDate()) {
             throw IntegrityException("The keep-until date can't be before the bill date.")
         }
         val updatedBill = bill.copy(

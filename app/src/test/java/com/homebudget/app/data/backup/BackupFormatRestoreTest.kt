@@ -1163,4 +1163,74 @@ class BackupFormatRestoreTest {
         val result = load("badinv", JsonObject(json + ("investmentValues" to JsonArray(values))))
         assertTrue(result.toString(), result is BackupDecodeResult.Invalid)
     }
+
+    // ---------------------------------------------------------------------------------------------
+    // 0.4.0 review fixes F2: a bill on an investment account is named; restore trims lines and receipts
+    // ---------------------------------------------------------------------------------------------
+
+    private suspend fun fixtureFile8(): BackupFile = (load("v8", fixture(8)) as BackupDecodeResult.Valid).file
+
+    @Test
+    fun restoreOfABillOnAnInvestmentAccountNamesTheBill() = runTest {
+        val file = fixtureFile8()
+        val onFund = file.copy(
+            bills = file.bills.map { it.copy(accountId = 3) },
+            transactions = file.transactions.map { if (it.billId != null) it.copy(accountId = 3) else it },
+        )
+
+        val message = try {
+            backup.restore(onFund)
+            fail("expected IllegalArgumentException")
+            ""
+        } catch (e: IllegalArgumentException) {
+            e.message.orEmpty()
+        }
+
+        assertTrue(message, message.contains("Fake Mart"))
+        assertTrue(message, message.contains("2026-11-02"))
+        assertTrue(message, message.contains("Choose another Paid from account"))
+        assertFalse(message, message.contains("Income or expense"))
+    }
+
+    @Test
+    fun backupOfAFixedBillRestores() = runTest {
+        val file = fixtureFile8()
+        val onBank = file.copy(
+            bills = file.bills.map { it.copy(accountId = 2) },
+            transactions = file.transactions.map { if (it.billId != null) it.copy(accountId = 2) else it },
+        )
+
+        backup.restore(onBank)
+
+        assertEquals(2L, db.billDao().getAll().single().accountId)
+        assertEquals(2L, db.transactionDao().getAll().single { it.billId != null }.accountId)
+    }
+
+    @Test
+    fun restoreTrimsExpenseLineUnitAndReceiptNumber() = runTest {
+        val categories = repos.categories().observeCategories().first()
+        fun cat(name: String) = categories.first { it.name == name }.id
+        val cash = repos.accounts().observeAccounts().first().first().id
+        val txId = repos.transactions().save(
+            Transaction(
+                type = TransactionType.EXPENSE, amount = 10_075, accountId = cash, categoryId = null,
+                occurredAt = LocalDateTime.of(2026, 11, 2, 20, 0),
+                lines = listOf(
+                    ExpenseLine(item = "Fake Tomato", categoryId = cat("Vegetables"), amount = 4_050, quantityMilli = 1_500, unit = "KG"),
+                    ExpenseLine(item = "Fake Milk", categoryId = cat("Dairy & Eggs"), amount = 6_025),
+                ),
+            ),
+        )
+        BillRepository(db, clock, images, noOcr, repos.writer, repos.expenseFamily).createDraft(null, cash)
+        val file = backup.createSnapshot()
+        val padded = file.copy(
+            transactions = file.transactions.map { t -> t.copy(lines = t.lines.map { l -> l.copy(unit = l.unit?.let { " $it " }) }) },
+            bills = file.bills.map { it.copy(receiptNumber = "  R-100  ") },
+        )
+
+        backup.restore(padded)
+
+        assertEquals(listOf<String?>("KG", null), db.expenseLineDao().getForTransaction(txId).map { it.unit })
+        assertEquals("R-100", db.billDao().getAll().single().receiptNumber)
+    }
 }

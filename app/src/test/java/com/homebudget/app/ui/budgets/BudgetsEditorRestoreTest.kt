@@ -1,5 +1,6 @@
 package com.homebudget.app.ui.budgets
 
+import kotlinx.coroutines.flow.first
 import android.content.Context
 import androidx.lifecycle.SavedStateHandle
 import androidx.room.Room
@@ -139,6 +140,43 @@ class BudgetsEditorRestoreTest {
             waitFor { !second.state.value.loading && second.state.value.month == expected }
         } finally {
             collector.cancel()
+        }
+    }
+
+    @Test
+    fun savingARestoredEditorBeforeTheFirstLoadUsesTheRestoredMonth() {
+        val earlier = YearMonth.now().minusMonths(2)
+        val handle = SavedStateHandle()
+        handle["budgets_month"] = earlier.toString()
+        handle["budgets_editor"] = """{"editingId":0,"categoryId":null,"amountText":"450","privateSpace":false}"""
+
+        // Nothing collects the state, so it still says the current month.
+        val restored = vm(handle)
+        restored.saveEditor(2)
+        waitFor { restored.editor.value == null }
+
+        runBlocking {
+            assertEquals(listOf(45_000L), budgets.observeForMonth(earlier).first().map { it.limit })
+            assertTrue(budgets.observeForMonth(YearMonth.now()).first().isEmpty())
+        }
+    }
+
+    @Test
+    fun whenTheSpaceChangesWhileOpenNothingIsSavedAndTheEditorAndDraftAreCleared() {
+        listOf(Space.PRIVATE to Space.SHARED, Space.SHARED to Space.PRIVATE).forEach { (from, to) ->
+            val handle = SavedStateHandle()
+            val space = FakeSpaceProvider(from)
+            val open = vm(handle, space)
+            open.startAdd()
+            open.setEditorAmount("450")
+
+            space.switchTo(to)
+            open.setEditorAmount("4500")
+            open.saveEditor(2)
+
+            assertNull(open.editor.value)
+            assertNull(handle.get<String>("budgets_editor"))
+            assertTrue(runBlocking { budgets.observeForMonth(YearMonth.now()).first() }.isEmpty())
         }
     }
 }

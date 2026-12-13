@@ -160,7 +160,8 @@ class VersionedWriter @Inject constructor(
                     WriteResult.STALE_BASE -> throw IntegrityException("This bulk change is no longer valid. Review the current entries and try again.")
                 }
             }
-            if (skippedClosed > 0) {
+            // Only a member's skipped entries are counted for the Admin; the Admin's own are not.
+            if (skippedClosed > 0 && !admin) {
                 val existing = db.syncStateDao().get(ADMIN_SKIPPED_BULK_NOTICE_KEY)
                     ?.value?.toIntOrNull() ?: 0
                 db.syncStateDao().upsert(

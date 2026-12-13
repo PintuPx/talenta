@@ -143,10 +143,44 @@ class ReportsFiltersRestoreTest {
     }
 
     @Test
+    fun anItemPickedInThePrivateSpaceIsNotRestoredIntoTheSharedSpace() {
+        val handle = SavedStateHandle()
+        open(handle, FakeSpaceProvider(Space.PRIVATE)).selectItem("milk")
+
+        val shared = open(handle, FakeSpaceProvider(Space.SHARED))
+        assertNull(shared.state.value.selection.selectedItemKey)
+    }
+
+    @Test
     fun anUnreadableSavedSelectionIsIgnored() {
         val handle = SavedStateHandle(mapOf("reports_filters" to "not json"))
         val vm = open(handle)
         assertEquals(ReportPeriod.MONTH, vm.state.value.selection.period)
         assertNull(handle.get<String>("reports_item_selected"))
+    }
+
+    @Test
+    fun whenTheSpaceChangesWhileOpenFiltersSearchTextPickedItemAndDraftsAreCleared() {
+        listOf(Space.PRIVATE to Space.SHARED, Space.SHARED to Space.PRIVATE).forEach { (from, to) ->
+            val handle = SavedStateHandle()
+            val space = FakeSpaceProvider(from)
+            val screen = open(handle, space)
+            screen.setPeriod(ReportPeriod.YEAR)
+            screen.setFamilyFilter(FamilyReportFilter.Tag("t1"))
+            screen.setItemQuery("milk")
+            screen.selectItem("milk")
+
+            space.switchTo(to)
+
+            assertEquals("", screen.itemSearchText)
+            waitFor {
+                val s = screen.state.value.selection
+                s.period == ReportPeriod.MONTH && s.familyFilter == FamilyReportFilter.None &&
+                    s.selectedItemKey == null && s.itemQuery == ""
+            }
+            assertNull(handle.get<String>("reports_filters"))
+            assertNull(handle.get<String>("reports_item_selected"))
+            assertEquals("", handle.get<String>("reports_item_query"))
+        }
     }
 }

@@ -107,12 +107,28 @@ class BudgetsViewModel @Inject constructor(
 
     private fun inPrivateSpace() = spaceProvider.current.value == Space.PRIVATE
 
+    /** The space the open editor was opened in; a later change of space must not re-stamp its draft. */
+    private var editorInPrivateSpace = false
+
+    private fun openEditor(e: BudgetEditor) {
+        editorInPrivateSpace = inPrivateSpace()
+        setEditor(e)
+    }
+
+    /** Closes an editor opened in the other space and drops its draft; true when it did. */
+    private fun closeEditorFromOtherSpace(): Boolean {
+        if (_editor.value == null || editorInPrivateSpace == inPrivateSpace()) return false
+        setEditor(null)
+        return true
+    }
+
     private fun setEditor(e: BudgetEditor?) {
         _editor.value = e
         persistEditor()
     }
 
     private fun editEditor(transform: (BudgetEditor) -> BudgetEditor) {
+        if (closeEditorFromOtherSpace()) return
         _editor.update { it?.let(transform) }
         persistEditor()
     }
@@ -121,7 +137,7 @@ class BudgetsViewModel @Inject constructor(
         savedStateHandle.writeDraft(
             EDITOR_KEY,
             BudgetEditorDraft.serializer(),
-            _editor.value?.let { BudgetEditorDraft(it.editingId, it.categoryId, it.amountText, inPrivateSpace()) },
+            _editor.value?.let { BudgetEditorDraft(it.editingId, it.categoryId, it.amountText, editorInPrivateSpace) },
         )
     }
 
@@ -129,16 +145,18 @@ class BudgetsViewModel @Inject constructor(
         // After rotation or process death the editor comes back from the saved state. A draft from the other
         // space is dropped; a budget that no longer exists closes the editor quietly.
         val draft = savedStateHandle.readDraft(EDITOR_KEY, BudgetEditorDraft.serializer())
+        editorInPrivateSpace = draft?.privateSpace ?: false
         when {
             draft == null -> Unit
             draft.privateSpace != inPrivateSpace() -> savedStateHandle.writeDraft(EDITOR_KEY, BudgetEditorDraft.serializer(), null)
             draft.editingId == 0L -> _editor.value = BudgetEditor(0, draft.categoryId, draft.amountText)
             else -> viewModelScope.launch {
                 val exists = runCatching { budgets.observeForMonth(month.value).first().any { it.id == draft.editingId } }.getOrDefault(false)
-                if (exists && _editor.value == null) _editor.value = BudgetEditor(draft.editingId, draft.categoryId, draft.amountText)
+                if (exists && _editor.value == null && draft.privateSpace == inPrivateSpace()) _editor.value = BudgetEditor(draft.editingId, draft.categoryId, draft.amountText)
                 persistEditor()
             }
         }
+        viewModelScope.launch { spaceProvider.current.collect { closeEditorFromOtherSpace() } }
     }
 
     val state: StateFlow<BudgetsUiState> = month.flatMapLatest { ym ->
@@ -213,11 +231,11 @@ class BudgetsViewModel @Inject constructor(
 
     fun startAdd(categoryId: Long? = null) {
         val taken = state.value.overall != null
-        setEditor(BudgetEditor(categoryId = categoryId ?: if (taken) state.value.categories.firstOrNull()?.id else null))
+        openEditor(BudgetEditor(categoryId = categoryId ?: if (taken) state.value.categories.firstOrNull()?.id else null))
     }
 
     fun startEdit(row: BudgetRow) {
-        setEditor(
+        openEditor(
             BudgetEditor(
                 editingId = row.status.budget.id,
                 categoryId = row.status.budget.categoryId,
@@ -243,6 +261,7 @@ class BudgetsViewModel @Inject constructor(
     }
 
     fun saveEditor(fractionDigits: Int) {
+        if (closeEditorFromOtherSpace()) return
         val e = _editor.value ?: return
         val amount = when (val r = AmountExpression.evaluate(e.amountText, false, fractionDigits)) {
             is ExpressionResult.Valid -> r.minor
@@ -253,9 +272,11 @@ class BudgetsViewModel @Inject constructor(
             else -> return editEditor { it.copy(error = amountWarning(r, fractionDigits)) }
         }
         editEditor { it.copy(amountText = Money.toEditableText(amount)) }
+        // The month on screen, restored from saved state; [state] shows the current month until it first loads.
+        val editedMonth = month.value
         viewModelScope.launch {
             try {
-                budgets.save(BudgetLimit(id = e.editingId, month = state.value.month, categoryId = e.categoryId, limit = amount))
+                budgets.save(BudgetLimit(id = e.editingId, month = editedMonth, categoryId = e.categoryId, limit = amount))
                 setEditor(null)
                 messages.show(if (e.editingId == 0L) "Budget added" else "Budget updated")
             } catch (ex: IntegrityException) {
@@ -265,6 +286,7 @@ class BudgetsViewModel @Inject constructor(
     }
 
     fun deleteEditing() {
+        if (closeEditorFromOtherSpace()) return
         val id = _editor.value?.editingId?.takeIf { it != 0L } ?: return
         viewModelScope.launch {
             budgets.delete(id)

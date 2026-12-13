@@ -1,5 +1,7 @@
 package com.homebudget.app.ui.transactions
 
+import com.homebudget.app.domain.model.ExpenseLine
+import com.homebudget.app.data.repository.TransactionSort
 import android.content.Context
 import androidx.lifecycle.SavedStateHandle
 import androidx.room.Room
@@ -240,5 +242,64 @@ class TransactionListViewModelTest {
         val vm = open(SavedStateHandle(mapOf("accountId" to 7L)))
         assertEquals(7L, vm.state.value.filters.accountId)
         assertEquals(null, vm.state.value.filters.month)
+    }
+
+    /** A mixed expense (Vegetables 300, Cleaning 200) and a plain Vegetables expense of 400, same day. */
+    private fun seedMixedGroups(): Triple<Long, Long, Long> = runBlocking {
+        val cash = repos.accounts().observeAccounts().first().first().id
+        val categories = repos.categories().observeCategories().first()
+        val vegetables = categories.first { it.name == "Vegetables" }
+        val other = categories.first { it.kind == CategoryKind.EXPENSE && it.parentId == null && it.id != vegetables.parentId }.id
+        val mixed = repos.transactions().save(
+            Transaction(
+                type = TransactionType.EXPENSE, amount = 500_00, accountId = cash, categoryId = null, occurredAt = at(19),
+                lines = listOf(
+                    ExpenseLine(item = "Tomato", categoryId = vegetables.id, amount = 300_00),
+                    ExpenseLine(item = "Soap", categoryId = other, amount = 200_00),
+                ),
+            ),
+        )
+        val plain = repos.transactions().save(
+            Transaction(type = TransactionType.EXPENSE, amount = 400_00, accountId = cash, categoryId = vegetables.id, occurredAt = at(19, 11)),
+        )
+        Triple(vegetables.id, mixed, plain)
+    }
+
+    private fun shownIds(vm: TransactionListViewModel) =
+        vm.state.value.items.filterIsInstance<ListItem.Row>().map { it.model.transaction.id }
+
+    @Test
+    fun aGroupFilterAddsOnlyTheMatchingLinesToTheTotals() {
+        val (vegetables, mixed, _) = seedMixedGroups()
+        val vm = open()
+        vm.setAllTime(true)
+        vm.setCategory(vegetables)
+        waitFor { vm.state.value.filters.categoryId == vegetables && vm.state.value.count == 2 }
+
+        assertEquals(700_00L, vm.state.value.summary.netExpense)
+        assertEquals(700_00L, headers(vm).getValue(LocalDate.of(2026, 11, 19)).netExpense)
+        // The row still shows the whole expense.
+        val row = vm.state.value.items.filterIsInstance<ListItem.Row>().first { it.model.transaction.id == mixed }
+        assertEquals(500_00L, row.model.transaction.amount)
+
+        val main = runBlocking { repos.categories().observeCategories().first().first { it.id == vegetables }.parentId!! }
+        vm.setCategory(main)
+        waitFor { vm.state.value.filters.categoryId == main }
+        assertEquals(700_00L, vm.state.value.summary.netExpense)
+    }
+
+    @Test
+    fun amountSortingUnderAGroupFilterUsesTheMatchingAmount() {
+        val (vegetables, mixed, plain) = seedMixedGroups()
+        val vm = open()
+        vm.setAllTime(true)
+        vm.setCategory(vegetables)
+        vm.setSort(TransactionSort.LARGEST)
+        waitFor { vm.state.value.filters.sort == TransactionSort.LARGEST && vm.state.value.count == 2 }
+        assertEquals(listOf(plain, mixed), shownIds(vm))
+
+        vm.setSort(TransactionSort.SMALLEST)
+        waitFor { vm.state.value.filters.sort == TransactionSort.SMALLEST }
+        assertEquals(listOf(mixed, plain), shownIds(vm))
     }
 }
