@@ -85,7 +85,7 @@ recorded**, not that it was zero:
   without recorded income.
 - "Income recorded" is decided by the count of income entries in the period, space and filter shown, never
   by the sum. Partial income can't be detected; a period with any income shows its figures.
-- Planned in 0.8.0 (FEATURES "say No income recorded instead of showing a loss"). Until then, Home, Reports
+- Planned in 0.9.0 (FEATURES "say No income recorded instead of showing a loss"). Until then, Home, Reports
   and Month close show "Overspent" for a period with expenses and no income.
 
 Periods are half-open: `[start, endExclusive)`. A month runs from 00:00 on day 1 up to, but not
@@ -120,6 +120,20 @@ including, 00:00 on the first day of the next month.
   expenses (never duplicates), and deleting a bill deletes them. Nothing is posted until the user
   approves; OCR results and suggested groups are only pre-filled values. The bill total printed on the
   receipt is shown for comparison only: the amounts posted are always the sum of the lines.
+- **Expense lines** (0.4.0; owner, 2026-12-07): an expense entered with **Add items** is one `EXPENSE`
+  with lines (item, group, amount, optional quantity), not a bill. It has either one group or lines,
+  never both, and its lines always add up exactly to its amount (the repository and restore refuse
+  anything else). Balances use the expense amount. Budgets, reports, Item prices and month close count
+  each line under its own group through `FinanceRules`, and spending totals count the expense once:
+  a ₹500 expense with ₹300 Vegetables and ₹200 Cleaning adds ₹300 to Vegetables, ₹200 to Cleaning and
+  ₹500 to total spending, never ₹1,000. Refunds and repeating entries have no lines. "For" shares split
+  the whole amount. A quantity never changes a total: the amount is what was paid.
+- **Missed item lines** (0.4.0; owner, 2026-12-07): when an expense's or a bill's lines are short of
+  its total, Save or Approve can add a "Missed item" line for the difference in the group used by the most lines
+  (on a tie, the tied group whose first line comes first), named in the confirmation. It is
+  marked by a system-added flag (not by its name), counts in every total like any line, and is left
+  out of Item prices and stock. When the lines are more than the total, the amount can become the
+  lines' total instead.
 - **Budgets** are per month. *Spent* = net expense in that month (expenses minus refunds, never below
   zero). The overall budget counts all expenses; a main-group budget also counts its groups; a group
   budget counts only that group. Status: OK below 80% of the limit, *warning* from 80% (integer check
@@ -136,9 +150,11 @@ including, 00:00 on the first day of the next month.
 - **Reports** use the same `FinanceRules` functions as the dashboard: income, net expense (refunds
   subtract), savings = income − net expense, savings rate = savings × 100 ÷ income (whole percent,
   rounded toward zero; none when income is 0). Transfers are excluded everywhere.
-- **Item prices** come from the included lines of approved bills, matched by normalised name (case,
-  digits and units ignored: "Sugar 1kg" = "SUGAR"). They show the amount paid for the line, not a unit price.
-- **Closed months** (owner rule, 2026-12-01; target 0.8.0, today only non-Admins are blocked): a closed
+- **Item prices** come from the included lines of approved bills, and from 0.4.0 also from expense lines,
+  matched by normalised name (case, digits and units ignored: "Sugar 1kg" = "SUGAR"); Missed item lines
+  are left out. They show the amount paid for the line, not a unit price; from 0.4.0 a line with a
+  quantity also shows its price per unit (amount ÷ quantity, rounded half-up to whole paise).
+- **Closed months** (owner rule, 2026-12-01; target 0.9.0, today only non-Admins are blocked): a closed
   month is locked for everyone, the Admin included, in both Individual and family mode. Only the Admin
   closes and reopens a month. Nothing dated in a closed month is added, changed or deleted directly; the
   Admin reopens the month to change it. A member's change in a closed month (or one arriving by sync after
@@ -146,7 +162,7 @@ including, 00:00 on the first day of the next month.
   approved. Approving it is a change to the month, so it needs the month reopened first; rejecting it
   is allowed at any time. A bulk change that touches closed months is never applied silently: it lists the closed months
   and asks to skip them or cancel.
-- **Approval limit** (owner rule, 2026-12-02; target 0.8.0): the Admin sets **Approve automatically up to**,
+- **Approval limit** (owner rule, 2026-12-02; target 0.9.0): the Admin sets **Approve automatically up to**,
   default 0. At 0 every Reviewer change waits for the Admin. Above 0, a Reviewer's new or changed income,
   expense or transfer whose amount (old and new) is at or below the limit is approved automatically by the
   Admin's phone when it reads the change, and then counts like any approved entry. Deletes, bulk changes,
@@ -167,8 +183,18 @@ including, 00:00 on the first day of the next month.
   to the amount and differ by at most one. Example: ₹100.00 among 3 gives ₹33.34, ₹33.33, ₹33.33. Today
   the order is by name, the same in the preview and when saving; 0.4.1 changes it to the member order.
   A restore refuses a backup whose shares don't add up to their entry (`BackupValidator`).
-- **Bill lines** are never divided: each expense from a bill is the exact sum of its lines
-  (`BillSplit`).
+- **Bill lines and expense lines** are never divided: each expense from a bill is the exact sum of its lines
+  (`BillSplit`), adjusted only by its share of the bill's discount and extra charges (next point).
+- **Bill discount and extra charges** (0.6.0; owner, 2026-12-07): a discount or charge printed for the
+  whole bill is stored on the bill, never as a line and never as an expense of its own. On approval,
+  each group's share is proportional to its line subtotal, worked out in whole paise with integer
+  arithmetic in `FinanceRules`: first `floor(amount × group subtotal ÷ lines total)` for every group,
+  then the leftover paise one each to the groups in the bill's group order (the order their first line
+  appears). Each group's expense = its lines − its discount share + its charges share, so the expenses
+  always add up exactly to the bill total (lines − discount + charges). A discount larger than the lines
+  total is refused, and no group's expense may go below zero. Tax already included in item prices is
+  never added again. Example: ₹900 Groceries and ₹300 Stationery with a ₹50 discount and ₹10 charges
+  give ₹870 and ₹290, total ₹1,160.
 - No other money is divided. Percentages and fractions (budget bars, savings rate) are shown only and
   never stored.
 

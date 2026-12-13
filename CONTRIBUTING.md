@@ -15,21 +15,22 @@ The plan lives in [docs/FEATURES.md → Release plan](docs/FEATURES.md#release-p
 | **0.2.1** | Hardening (fixes only), no database change: Android 9-10 Private mode, pre-push hook, real-phone check, CI |
 | **0.3.0** | Faster entry: calculations in amount fields, category panel with icons and typing, rearrange categories, default account, repeat every 2 months, in-app bug report with share; no database change |
 | **0.3.1** | Fixes: category panel steps, Save under the required fields, search boxes keep every letter, day totals in Transactions, family members made active or inactive, month close asks first; no database change |
-| **0.4.0** | Add items to a new expense: one expense from a bill with many lines (a blocking item, released on its own); module step 1 |
+| **0.4.0** | Add items to a new expense: one expense with item lines (a blocking item); quantity and price per unit; Missed item check; expense screen layout with a bottom action bar; receipt number on bills; Keep for warranty (lock); expenses from a scanned bill changed only through the bill; Duplicate confirmation; one database change; module step 1 |
 | **0.4.1** | Fixes, with a database update for member order and people on repeating entries; module steps 2 and 3 |
 | **0.4.2** | Fixes only, no database change; module step 4 |
-| **0.5.0** | Everyday entry: drafts and planned entries, repeating "Ask me first", group by shop, month close review, quantity and price per unit, move between private and shared, link an expense to a tag, stock items with Track stock and price per base quantity; one database change |
-| **0.6.0** | Settings in History (one database change), fixed Add button; the rest is planned after 0.5.0 ships |
-| **0.7.0** | Money planning: prepaid card with reloads you confirm, expense and income forecast, mode badge, shop page, What's new, encrypted backup, choose Home cards, accessibility and code style checks in tests; no database change |
-| **0.8.0** | Family sharing: encrypted local Wi-Fi sync, roles, Admin approval with swipe and an approval limit; "No income recorded" instead of a loss |
-| **0.9.0** | Optional encrypted Google Drive sync, inventory requests, buying list, purchase suggestions, delete bill photo after approval, app lock |
-| **0.10.0** | Money tools: fuel mileage, money lent and borrowed, account types (built-in, fixed deposit, loan and your own), card statement and due day, calculations and calculator, balance correction, bill tax and totals check, reminders |
-| **0.11.0** | Payments and item names: share a payment, payee-to-shop mapping, duplicate check, pay a bill in parts, item names |
-| **0.12.0** | Organise and tidy (offline): archive old years, place, price checks, feature suggestions, number and date format, category list export |
-| **0.13.0** | People on entries: default All with recent chips, people on transfers, unequal split, @name in notes, default per category, who paid and settling up, people on bill lines; category icon with an emoji or your own picture; one database change |
-| **0.14.0** | Performance: test data and benchmarks, baseline profile, totals and lists read only what they show, smoother lists; no database change |
-| **0.15.0** | Fast search with a full-text index; bill pages, kept bills and photos on entries; one database change |
-| **0.16.0** | Budget periods, warning levels, carry forward and comparison; savings goals; one database change |
+| **0.5.0** | Empty (the release after the one in progress stays empty) |
+| **0.6.0** | Everyday entry and editing bills: drafts and planned entries with Review later, repeating "Ask me first", bill discount and extra charges, kept bills' photos in the backup, move between private and shared; one database change |
+| **0.7.0** | Settings in History, fixed Add button, group by shop, month close review, link an expense to a tag, stock items with Track stock, quantities read from bill photos and price per base quantity; one database change |
+| **0.8.0** | Money planning: prepaid card with reloads you confirm, expense and income forecast, mode badge, shop page, What's new, encrypted backup, choose Home cards, accessibility and code style checks in tests; no database change |
+| **0.9.0** | Family sharing: encrypted local Wi-Fi sync, roles, Admin approval with swipe and an approval limit; "No income recorded" instead of a loss |
+| **0.10.0** | Optional encrypted Google Drive sync, inventory requests, buying list, purchase suggestions, delete bill photo after approval, app lock |
+| **0.11.0** | Money tools: fuel mileage, money lent and borrowed, account types (built-in, fixed deposit, loan and your own), card statement and due day, calculations and calculator, balance correction, bill tax and totals check, reminders |
+| **0.12.0** | Payments and item names: share a payment, payee-to-shop mapping, duplicate check, pay a bill in parts, item names |
+| **0.13.0** | Organise and tidy (offline): archive old years, place, price checks, feature suggestions, number and date format, category list export |
+| **0.14.0** | People on entries: default All with recent chips, people on transfers, unequal split, @name in notes, default per category, who paid and settling up, people on bill and expense lines; category icon with an emoji or your own picture; one database change |
+| **0.15.0** | Performance: test data and benchmarks, baseline profile, totals and lists read only what they show, smoother lists; no database change |
+| **0.16.0** | Fast search with a full-text index; bill pages and photos on entries; one database change |
+| **0.17.0** | Budget periods, warning levels, carry forward and comparison; savings goals; one database change |
 
 How work is ordered:
 - **P0 first, then features (owner, 2026-12-06).** A feature release (0.x.0) carries features and improvements, plus the bugs in the code they change. Other bugs go in patches (0.x.y): P1 and P2 first, P3 and P4 when there is room. Security issues are handled privately, fixed in the earliest release, and never appear in the plan, issues, pull requests, commit messages or release notes. Bugs are marked `Bug:` in the plan, with whether the cause is confirmed, suspected or unknown.
@@ -45,7 +46,7 @@ How work is ordered:
 - **One commit per item.** Each bug fix is one commit, and each feature or improvement is one commit, with its code, tests and its own FEATURES row and CHANGELOG line. Planning docs from a discussion go in their own commit, with a subject starting `Feature discussion:` or `Bug discussion:`. Keep them apart: bug planning only in a bug discussion commit, feature planning only in a feature discussion commit. Process changes (scripts, CI, hooks, rules) can go together in one commit, with a subject starting `Process work:`. Don't bundle a whole release into one commit. The one exception to one commit per item is a bug fixed in code the change already touches (see "Fixing a bug while you're in the code").
 
 ## Ground rules
-- **Privacy first.** No analytics, ads or crash-reporting SDKs. Never log amounts, payees, notes or bill text. The app has no network access today. From 0.8.0, the only planned network use is the household's own encrypted family sync (local Wi-Fi, or Google Drive if the user turns it on) and Google sign-in; nothing else.
+- **Privacy first.** No analytics, ads or crash-reporting SDKs. Never log amounts, payees, notes or bill text. The app has no network access today. From 0.9.0, the only planned network use is the household's own encrypted family sync (local Wi-Fi, or Google Drive if the user turns it on) and Google sign-in; nothing else.
 - **Money is `Long` minor units.** No floating point in money math. All totals go through `FinanceRules` ([docs/ACCOUNTING_RULES.md](docs/ACCOUNTING_RULES.md)).
 - **Three transaction types (owner, 2026-12-06).** Income, Expense and Transfer are the only top-level transaction types. A new money feature is a kind of one of them (as a refund is a kind of expense), never a fourth type; changing how a type counts needs an ACCOUNTING_RULES update.
 - **Database changes** need a version bump, an exported schema (`app/schemas`), an explicit `Migration` and a `MigrationTest`. Destructive migrations are not accepted.
