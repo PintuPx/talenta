@@ -21,6 +21,7 @@ import com.homebudget.app.ui.accounts.AccountEditorHandoff
 import com.homebudget.app.ui.common.FakeSpaceProvider
 import com.homebudget.app.ui.common.UserMessages
 import com.homebudget.app.ui.TestViewModels
+import com.homebudget.app.ui.common.readDraft
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -89,6 +90,17 @@ class CardSetupViewModelTest {
     private fun CardSetupViewModel.opened(): CardSetupForm {
         waitFor { form.value != null }
         return form.value!!
+    }
+
+    /**
+     * Waits until a saved card has opened AND its form is in the restore draft. The account is read in the
+     * background; with Dispatchers.Main unconfined in tests the draft is written on that thread, so an edit typed
+     * before it lands could be overwritten by the older form.
+     */
+    private fun CardSetupViewModel.openedWithDraft(h: SavedStateHandle): CardSetupForm {
+        val f = opened()
+        waitFor { h.readDraft(CardSetupViewModel.DRAFT_KEY, CardSetupDraft.serializer())?.id == f.id }
+        return f
     }
 
     private fun accounts(): List<Account> = runBlocking { repos.accounts().observeAccounts().first() }
@@ -351,7 +363,7 @@ class CardSetupViewModelTest {
         val id = runBlocking { repos.accounts().save(Account(0, "Card", AccountType.CREDIT_CARD, 0, card = CardDetails())) }
         val h = handle(id)
         val first = vm(h)
-        first.opened()
+        first.openedWithDraft(h)
         first.setName("Card renamed")
 
         val f = vm(h).opened()
