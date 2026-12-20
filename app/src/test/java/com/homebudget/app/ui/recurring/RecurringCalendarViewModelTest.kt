@@ -18,6 +18,7 @@ import com.homebudget.app.domain.recurring.CalendarGroupKind
 import com.homebudget.app.domain.recurring.CalendarView
 import com.homebudget.app.domain.recurring.CycleStatus
 import com.homebudget.app.ui.common.UserMessages
+import com.homebudget.app.ui.TestViewModels
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -50,6 +51,7 @@ import java.time.ZoneOffset
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(AndroidJUnit4::class)
 class RecurringCalendarViewModelTest {
+    private val viewModels = TestViewModels()
     private val clock = Clock.fixed(Instant.parse("2026-12-13T10:00:00Z"), ZoneOffset.UTC)
     private val today = LocalDate.of(2026, 12, 13)
     private val scope = CoroutineScope(Dispatchers.Unconfined + SupervisorJob())
@@ -77,6 +79,7 @@ class RecurringCalendarViewModelTest {
 
     @After
     fun tearDown() {
+        viewModels.clear()
         jobs.forEach { it.cancel() }
         scope.cancel()
         db.close()
@@ -84,10 +87,10 @@ class RecurringCalendarViewModelTest {
     }
 
     private fun newVm(handle: SavedStateHandle = SavedStateHandle()): RecurringCalendarViewModel {
-        val vm = RecurringCalendarViewModel(
+        val vm = viewModels.track(RecurringCalendarViewModel(
             repos.recurring(), repos.accounts(), repos.categories(), repos.expenseFamily, provider,
             SharedSpaceProvider, UserMessages(), handle, navigation,
-        )
+        ))
         jobs += scope.launch { vm.state.collect { } }
         return vm
     }

@@ -52,6 +52,7 @@ import java.time.ZoneOffset
 /** Shared setup: an in-memory database with the repositories, on a tall screen so dialogs show fully. */
 @OptIn(ExperimentalCoroutinesApi::class)
 abstract class RestoreComposeBase {
+    protected val viewModels = TestViewModels()
     @get:Rule val compose = createComposeRule()
     @get:Rule val tmp = TemporaryFolder()
 
@@ -70,6 +71,7 @@ abstract class RestoreComposeBase {
 
     @After
     fun baseTearDown() {
+        viewModels.clear()
         db.close()
         dsScope.cancel()
         Dispatchers.resetMain()
@@ -119,7 +121,7 @@ class FamilyMembersRestoreComposeTest : RestoreComposeBase() {
     @Test
     fun theMakeInactiveQuestionForAMemberSurvivesRecreation() {
         runBlocking { repos.expenseFamily.addPerson("Fake Person A") }
-        val vm = ExpenseFamilyMembersViewModel(repos.expenseFamily, UserMessages(), repos.recurring())
+        val vm = viewModels.track(ExpenseFamilyMembersViewModel(repos.expenseFamily, UserMessages(), repos.recurring()))
         val restoration = StateRestorationTester(compose)
         restoration.setContent { AppTheme { ExpenseFamilyMembersScreen(onBack = {}, viewModel = vm) } }
 
@@ -135,7 +137,7 @@ class FamilyMembersRestoreComposeTest : RestoreComposeBase() {
     @Test
     fun theMakeInactiveQuestionForATagSurvivesRecreation() {
         runBlocking { repos.expenseFamily.addTag("Fake Tag") }
-        val vm = ExpenseFamilyMembersViewModel(repos.expenseFamily, UserMessages(), repos.recurring())
+        val vm = viewModels.track(ExpenseFamilyMembersViewModel(repos.expenseFamily, UserMessages(), repos.recurring()))
         val restoration = StateRestorationTester(compose)
         restoration.setContent { AppTheme { ExpenseFamilyMembersScreen(onBack = {}, viewModel = vm) } }
 
@@ -163,10 +165,10 @@ class ReportsRestoreComposeTest : RestoreComposeBase() {
             override suspend fun read(source: String): ByteArray = ByteArray(0)
             override suspend fun delete(target: String) {}
         }
-        val vm = ReportsViewModel(
+        val vm = viewModels.track(ReportsViewModel(
             repos.transactions(), repos.accounts(), repos.categories(), PurchaseRepository(db), settings,
             noStorage, UserMessages(), repos.expenseFamily, SharedSpaceProvider, androidx.lifecycle.SavedStateHandle(),
-        )
+        ))
         val restoration = StateRestorationTester(compose)
         restoration.setContent { AppTheme { ReportsScreen(onOpenBudgets = {}, vm = vm) } }
 

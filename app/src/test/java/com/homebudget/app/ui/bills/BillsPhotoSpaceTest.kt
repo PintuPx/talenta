@@ -27,6 +27,7 @@ import com.homebudget.app.domain.bill.OcrLine
 import com.homebudget.app.domain.family.FamilyRole
 import com.homebudget.app.ui.common.FakeSpaceProvider
 import com.homebudget.app.ui.common.UserMessages
+import com.homebudget.app.ui.TestViewModels
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -56,6 +57,7 @@ import java.util.Collections
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(AndroidJUnit4::class)
 class BillsPhotoSpaceTest {
+    private val viewModels = TestViewModels()
     private val clock = Clock.fixed(Instant.parse("2026-11-20T10:00:00Z"), ZoneOffset.UTC)
     private val recognizer = object : BillTextRecognizer {
         override suspend fun recognize(image: File): List<OcrLine> = emptyList()
@@ -95,6 +97,7 @@ class BillsPhotoSpaceTest {
 
     @After
     fun tearDown() {
+        viewModels.clear()
         collector.cancel()
         scope.cancel()
         dsScope.cancel()
@@ -103,7 +106,7 @@ class BillsPhotoSpaceTest {
     }
 
     private fun vm(handle: SavedStateHandle = SavedStateHandle()) =
-        BillsViewModel(handle, bills, repos.accounts(space), images, messages, settings)
+        viewModels.track(BillsViewModel(handle, bills, repos.accounts(space), images, messages, settings))
 
     private fun photo(): Uri {
         val f = File(context.cacheDir, "pick-${System.nanoTime()}.jpg")

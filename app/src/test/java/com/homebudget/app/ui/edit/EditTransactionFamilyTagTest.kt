@@ -18,6 +18,7 @@ import com.homebudget.app.domain.model.CategoryKind
 import com.homebudget.app.domain.model.Transaction
 import com.homebudget.app.domain.model.TransactionType
 import com.homebudget.app.ui.common.UserMessages
+import com.homebudget.app.ui.TestViewModels
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -49,6 +50,7 @@ import java.time.ZoneOffset
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(AndroidJUnit4::class)
 class EditTransactionFamilyTagTest {
+    private val viewModels = TestViewModels()
     @get:Rule val tmp = TemporaryFolder()
 
     private val clock = Clock.fixed(Instant.parse("2026-11-20T10:00:00Z"), ZoneOffset.UTC)
@@ -95,6 +97,7 @@ class EditTransactionFamilyTagTest {
 
     @After
     fun tearDown() {
+        viewModels.clear()
         db.close()
         dsScope.cancel()
         Dispatchers.resetMain()
@@ -114,10 +117,10 @@ class EditTransactionFamilyTagTest {
 
     /** Robin is inactive in every test that opens the form. */
     private fun open(h: SavedStateHandle = handle()): EditTransactionViewModel {
-        val vm = EditTransactionViewModel(
+        val vm = viewModels.track(EditTransactionViewModel(
             h, repos.transactions(), recurring, repos.accounts(), repos.categories(),
             settings, UserMessages(), repos.monthLocks, repos.expenseFamily, repos.bills(),
-        )
+        ))
         waitUntil {
             val s = vm.state.value
             !s.loading && s.familyPeople.size == 3 && s.inactiveFamilyPeople.size == 1 && s.familyTagLinks.size == 7
@@ -245,10 +248,10 @@ class EditTransactionFamilyTagTest {
         return vm
     }
 
-    private fun create(h: SavedStateHandle) = EditTransactionViewModel(
+    private fun create(h: SavedStateHandle) = viewModels.track(EditTransactionViewModel(
         h, repos.transactions(), recurring, repos.accounts(), repos.categories(),
         settings, UserMessages(), repos.monthLocks, repos.expenseFamily, repos.bills(), store,
-    )
+    ))
 
     private fun sharesOf(id: Long) = runBlocking { repos.transactions().memberShares(id).map { it.personUid }.toSet() }
 

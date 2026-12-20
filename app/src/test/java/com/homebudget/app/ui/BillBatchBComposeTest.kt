@@ -93,10 +93,10 @@ abstract class BillBatchBBase : RestoreComposeBase() {
         id
     }
 
-    protected fun reviewVm(id: Long) = BillReviewViewModel(
+    protected fun reviewVm(id: Long) = viewModels.track(BillReviewViewModel(
         SavedStateHandle(mapOf("id" to id)), bills, repos.accounts(), repos.categories(), settings,
         BillImageStore(ApplicationProvider.getApplicationContext<Context>()), UserMessages(),
-    )
+    ))
 }
 
 /** Bill review: Receipt no. field, Keep for warranty switch, lock label, Stop keeping, and state after recreation. */
@@ -183,7 +183,7 @@ class BillReviewKeepComposeTest : BillBatchBBase() {
 @Config(qualifiers = "w400dp-h2000dp")
 class BillsListKeptComposeTest : BillBatchBBase() {
 
-    private fun vm() = BillsViewModel(SavedStateHandle(), bills, repos.accounts(), BillImageStore(ApplicationProvider.getApplicationContext<Context>()), UserMessages(), settings)
+    private fun vm() = viewModels.track(BillsViewModel(SavedStateHandle(), bills, repos.accounts(), BillImageStore(ApplicationProvider.getApplicationContext<Context>()), UserMessages(), settings))
 
     @Test
     fun rowsShowTheBillNumberAndLockLabelAndTheKeptFilterListsOnlyKeptBills() {
@@ -324,12 +324,12 @@ class BillCardComposeTest : BillBatchBBase() {
         seed()
         val billId = postedBill(scanned = true)
         val tx = runBlocking { repos.transactions().observeAll().first() }.first { it.categoryId == groceries }
-        val vm = EditTransactionViewModel(
+        val vm = viewModels.track(EditTransactionViewModel(
             SavedStateHandle(mapOf("id" to tx.id, "type" to "EXPENSE", "duplicateOf" to 0L, "recurringId" to 0L, "repeat" to false, "restoreToken" to 0L)),
             repos.transactions(),
             RecurringRepository(db, repos.transactions(), clock, repos.writer, SharedSpaceProvider, repos.monthLocks),
             repos.accounts(), repos.categories(), settings, UserMessages(), repos.monthLocks, repos.expenseFamily, bills, DiscardedEntryStore(),
-        )
+        ))
         var opened = 0L
         compose.setContent {
             AppTheme { EditTransactionScreen(onDone = {}, onDuplicate = {}, onManageCategories = {}, onOpenBill = { opened = it }, vm = vm) }
@@ -363,12 +363,12 @@ class EditTransactionDuplicateScreenComposeTest : BillBatchBBase() {
                 ),
             )
         }
-        val vm = EditTransactionViewModel(
+        val vm = viewModels.track(EditTransactionViewModel(
             SavedStateHandle(mapOf("id" to id, "type" to "EXPENSE", "duplicateOf" to 0L, "recurringId" to 0L, "repeat" to false, "restoreToken" to 0L)),
             repos.transactions(),
             RecurringRepository(db, repos.transactions(), clock, repos.writer, SharedSpaceProvider, repos.monthLocks),
             repos.accounts(), repos.categories(), settings, UserMessages(), repos.monthLocks, repos.expenseFamily, bills, DiscardedEntryStore(),
-        )
+        ))
         var duplicatedOf = -1L
         compose.setContent {
             AppTheme {

@@ -11,6 +11,7 @@ import com.homebudget.app.data.db.SeedDefaultsCallback
 import com.homebudget.app.domain.model.Category
 import com.homebudget.app.domain.model.CategoryKind
 import com.homebudget.app.ui.common.UserMessages
+import com.homebudget.app.ui.TestViewModels
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
@@ -33,6 +34,7 @@ import java.time.ZoneOffset
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(AndroidJUnit4::class)
 class CategoriesRearrangeViewModelTest {
+    private val viewModels = TestViewModels()
     private val clock = Clock.fixed(Instant.parse("2026-11-20T10:00:00Z"), ZoneOffset.UTC)
     private lateinit var db: AppDatabase
     private lateinit var repos: TestRepositories
@@ -56,12 +58,13 @@ class CategoriesRearrangeViewModelTest {
 
     @After
     fun tearDown() {
+        viewModels.clear()
         db.close()
         Dispatchers.resetMain()
     }
 
     private fun vm(handle: SavedStateHandle = SavedStateHandle()) =
-        CategoriesViewModel(handle, repos.categories(), UserMessages()).also {
+        viewModels.track(CategoriesViewModel(handle, repos.categories(), UserMessages())).also {
             runBlocking { withTimeout(10_000) { it.categories.first { list -> list != null } } }
         }
 

@@ -13,6 +13,7 @@ import com.homebudget.app.data.settings.SettingsRepository
 import com.homebudget.app.data.settings.SharedSpaceProvider
 import com.homebudget.app.data.settings.SpaceProvider
 import com.homebudget.app.data.time.TodayProvider
+import com.homebudget.app.ui.TestViewModels
 import com.homebudget.app.domain.model.Account
 import com.homebudget.app.domain.model.AccountType
 import com.homebudget.app.domain.model.Category
@@ -51,6 +52,7 @@ internal class EditVmKit(root: File, startToday: LocalDate = LocalDate.of(2026, 
     val recurring: RecurringRepository = repos.recurring()
     val messages = UserMessages()
     val today = TestTodayProvider(startToday)
+    private val viewModels = TestViewModels()
 
     /** Texts shown as snackbar messages, in order. */
     val shown = CopyOnWriteArrayList<String>()
@@ -61,6 +63,7 @@ internal class EditVmKit(root: File, startToday: LocalDate = LocalDate.of(2026, 
     }
 
     fun close() {
+        viewModels.clear()
         db.close()
         dsScope.cancel()
         Dispatchers.resetMain()
@@ -87,10 +90,10 @@ internal class EditVmKit(root: File, startToday: LocalDate = LocalDate.of(2026, 
         todayProvider: TodayProvider = today,
         space: SpaceProvider = SharedSpaceProvider,
     ): EditTransactionViewModel {
-        val vm = EditTransactionViewModel(
+        val vm = viewModels.track(EditTransactionViewModel(
             h, repos.transactions(), recurring, repos.accounts(), repos.categories(), settings, messages,
             repos.monthLocks, repos.expenseFamily, repos.bills(), DiscardedEntryStore(), space, todayProvider,
-        )
+        ))
         waitUntil { vm.state.value.let { !it.loading && (it.notFound || (it.allAccounts.isNotEmpty() && it.allCategories.isNotEmpty())) } }
         return vm
     }

@@ -53,6 +53,7 @@ import com.homebudget.app.domain.recurring.CycleSchedule
 import com.homebudget.app.domain.recurring.CycleState
 import com.homebudget.app.domain.recurring.ExecutionMode
 import com.homebudget.app.domain.recurring.PauseRules
+import com.homebudget.app.ui.TestViewModels
 import org.junit.Assert.assertTrue
 import org.junit.Assert.assertFalse
 
@@ -60,6 +61,7 @@ import org.junit.Assert.assertFalse
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(AndroidJUnit4::class)
 class EditTransactionRepeatScheduleTest {
+    private val viewModels = TestViewModels()
     @get:Rule val tmp = TemporaryFolder()
 
     private val clock = Clock.fixed(Instant.parse("2026-11-20T10:00:00Z"), ZoneOffset.UTC)
@@ -93,6 +95,7 @@ class EditTransactionRepeatScheduleTest {
 
     @After
     fun tearDown() {
+        viewModels.clear()
         db.close()
         dsScope.cancel()
         Dispatchers.resetMain()
@@ -111,11 +114,11 @@ class EditTransactionRepeatScheduleTest {
         val handle = SavedStateHandle(
             mapOf("id" to 0L, "type" to "EXPENSE", "duplicateOf" to 0L, "recurringId" to ruleId, "repeat" to false),
         )
-        val vm = EditTransactionViewModel(
+        val vm = viewModels.track(EditTransactionViewModel(
             handle, repos.transactions(), recurring, repos.accounts(), repos.categories(),
             settings, UserMessages(), repos.monthLocks, repos.expenseFamily, repos.bills(),
             todayProvider = TestTodayProvider(today),
-        )
+        ))
         awaitLoaded(vm)
         return vm
     }

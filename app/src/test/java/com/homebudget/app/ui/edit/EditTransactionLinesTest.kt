@@ -23,6 +23,7 @@ import com.homebudget.app.domain.model.TransactionType
 import com.homebudget.app.domain.recurring.RepeatOption
 import com.homebudget.app.domain.validation.TxField
 import com.homebudget.app.ui.common.UserMessages
+import com.homebudget.app.ui.TestViewModels
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -56,6 +57,7 @@ import java.time.ZoneOffset
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(AndroidJUnit4::class)
 class EditTransactionLinesTest {
+    private val viewModels = TestViewModels()
     @get:Rule val tmp = TemporaryFolder()
 
     private val clock = Clock.fixed(Instant.parse("2026-11-20T10:00:00Z"), ZoneOffset.UTC)
@@ -95,6 +97,7 @@ class EditTransactionLinesTest {
 
     @After
     fun tearDown() {
+        viewModels.clear()
         db.close()
         dsScope.cancel()
         Dispatchers.resetMain()
@@ -113,10 +116,10 @@ class EditTransactionLinesTest {
     )
 
     private fun open(handle: SavedStateHandle = handle()): EditTransactionViewModel {
-        val vm = EditTransactionViewModel(
+        val vm = viewModels.track(EditTransactionViewModel(
             handle, repos.transactions(), recurring, repos.accounts(), repos.categories(),
             settings, messages, repos.monthLocks, repos.expenseFamily, repos.bills(), store,
-        )
+        ))
         val deadline = System.currentTimeMillis() + 10_000
         while (System.currentTimeMillis() < deadline) {
             val s = vm.state.value

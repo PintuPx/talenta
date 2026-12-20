@@ -27,6 +27,7 @@ import com.homebudget.app.domain.model.BillItem
 import com.homebudget.app.domain.model.CategoryKind
 import com.homebudget.app.ui.common.UserMessage
 import com.homebudget.app.ui.common.UserMessages
+import com.homebudget.app.ui.TestViewModels
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -55,6 +56,7 @@ import java.time.ZoneOffset
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(AndroidJUnit4::class)
 class BillReviewReviewerWordingTest {
+    private val viewModels = TestViewModels()
     @get:Rule val tmp = TemporaryFolder()
 
     private val clock = Clock.fixed(Instant.parse("2026-11-20T10:00:00Z"), ZoneOffset.UTC)
@@ -89,6 +91,7 @@ class BillReviewReviewerWordingTest {
 
     @After
     fun tearDown() {
+        viewModels.clear()
         listenerScope.cancel()
         db.close()
         dsScope.cancel()
@@ -125,10 +128,10 @@ class BillReviewReviewerWordingTest {
             current
         }
         identity = author
-        val vm = BillReviewViewModel(
+        val vm = viewModels.track(BillReviewViewModel(
             SavedStateHandle(mapOf("id" to currentId)), bills, repos.accounts(), repos.categories(), settings,
             BillImageStore(ApplicationProvider.getApplicationContext()), messages,
-        )
+        ))
         assertTrue(waitFor { vm.state.value.let { !it.loading && it.allAccounts.isNotEmpty() && it.allCategories.isNotEmpty() } })
         vm.addLine("Milk")
         val key = vm.state.value.lines.last().key

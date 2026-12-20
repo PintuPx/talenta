@@ -13,6 +13,7 @@ import com.homebudget.app.data.TestRepositories
 import com.homebudget.app.data.db.AppDatabase
 import com.homebudget.app.data.db.SeedDefaultsCallback
 import com.homebudget.app.ui.theme.AppTheme
+import com.homebudget.app.ui.TestViewModels
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.resetMain
@@ -31,6 +32,7 @@ import java.time.ZoneOffset
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(AndroidJUnit4::class)
 class TransactionListSearchComposeTest {
+    private val viewModels = TestViewModels()
     @get:Rule val compose = createComposeRule()
 
     private lateinit var db: AppDatabase
@@ -46,6 +48,7 @@ class TransactionListSearchComposeTest {
 
     @After
     fun tearDown() {
+        viewModels.clear()
         db.close()
         Dispatchers.resetMain()
     }
@@ -53,9 +56,9 @@ class TransactionListSearchComposeTest {
     @Test
     fun typingOneLetterAtATimeKeepsEveryLetter() {
         val repos = TestRepositories(db, Clock.fixed(Instant.parse("2026-11-20T10:00:00Z"), ZoneOffset.UTC))
-        val vm = TransactionListViewModel(
+        val vm = viewModels.track(TransactionListViewModel(
             SavedStateHandle(mapOf("accountId" to 0L)), repos.accounts(), repos.categories(), repos.transactions(),
-        )
+        ))
         compose.setContent {
             AppTheme { TransactionListScreen(onAddTransaction = {}, onOpenTransaction = {}, onBack = null, vm = vm) }
         }

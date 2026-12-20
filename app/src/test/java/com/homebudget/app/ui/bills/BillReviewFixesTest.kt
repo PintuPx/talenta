@@ -28,6 +28,7 @@ import com.homebudget.app.domain.model.BillItem
 import com.homebudget.app.domain.model.CategoryKind
 import com.homebudget.app.ui.common.UserMessage
 import com.homebudget.app.ui.common.UserMessages
+import com.homebudget.app.ui.TestViewModels
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -58,6 +59,7 @@ import java.time.ZoneOffset
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(AndroidJUnit4::class)
 class BillReviewFixesTest {
+    private val viewModels = TestViewModels()
     @get:Rule val tmp = TemporaryFolder()
 
     private val clock = Clock.fixed(Instant.parse("2026-11-20T10:00:00Z"), ZoneOffset.UTC)
@@ -93,6 +95,7 @@ class BillReviewFixesTest {
 
     @After
     fun tearDown() {
+        viewModels.clear()
         listenerScope.cancel()
         db.close()
         dsScope.cancel()
@@ -130,10 +133,10 @@ class BillReviewFixesTest {
     }
 
     private fun open(billId: Long): BillReviewViewModel {
-        val vm = BillReviewViewModel(
+        val vm = viewModels.track(BillReviewViewModel(
             SavedStateHandle(mapOf("id" to billId)), bills, repos.accounts(), repos.categories(), settings,
             BillImageStore(ApplicationProvider.getApplicationContext()), messages,
-        )
+        ))
         assertTrue(waitFor { vm.state.value.let { !it.loading && it.allAccounts.isNotEmpty() && it.allCategories.isNotEmpty() } })
         return vm
     }

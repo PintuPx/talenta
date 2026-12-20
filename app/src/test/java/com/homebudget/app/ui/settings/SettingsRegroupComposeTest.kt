@@ -25,6 +25,7 @@ import com.homebudget.app.data.settings.SettingsRepository
 import com.homebudget.app.domain.backup.BackupStorage
 import com.homebudget.app.ui.common.UserMessages
 import com.homebudget.app.ui.theme.AppTheme
+import com.homebudget.app.ui.TestViewModels
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -46,6 +47,7 @@ import java.time.ZoneOffset
 @OptIn(ExperimentalTestApi::class)
 @RunWith(AndroidJUnit4::class)
 class SettingsRegroupComposeTest {
+    private val viewModels = TestViewModels()
     @get:Rule val compose = createComposeRule()
     @get:Rule val tmp = TemporaryFolder()
 
@@ -71,7 +73,7 @@ class SettingsRegroupComposeTest {
         val images = BillImageStore(context)
         val repos = TestRepositories(db, clock)
         settings = SettingsRepository(PreferenceDataStoreFactory.create(scope = dsScope) { File(tmp.root, "s.preferences_pb") })
-        vm = SettingsViewModel(
+        vm = viewModels.track(SettingsViewModel(
             settings, repos.backup(NoStorage(), settings, images), repos.maintenance(images), UserMessages(),
             BugReportStore(File(tmp.root, "bug_reports"), clock),
             object : com.homebudget.app.ui.bugreport.CrashReportProvider {
@@ -79,11 +81,12 @@ class SettingsRegroupComposeTest {
                 override fun clear() {}
             },
             BackupJobState(), kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined + kotlinx.coroutines.SupervisorJob()),
-        )
+        ))
     }
 
     @After
     fun tearDown() {
+        viewModels.clear()
         db.close()
         dsScope.cancel()
     }

@@ -15,6 +15,7 @@ import com.homebudget.app.domain.model.CategoryKind
 import com.homebudget.app.ui.common.UserMessages
 import com.homebudget.app.ui.navigation.NavigationRequest
 import com.homebudget.app.ui.navigation.NavigationRequests
+import com.homebudget.app.ui.TestViewModels
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -47,6 +48,7 @@ import java.time.ZoneOffset
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(AndroidJUnit4::class)
 class DashboardViewModelTest {
+    private val viewModels = TestViewModels()
     @get:Rule val tmp = TemporaryFolder()
     private val clock: Clock = Clock.fixed(Instant.parse("2026-11-30T10:00:00Z"), ZoneOffset.UTC)
     private val dsScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
@@ -70,15 +72,16 @@ class DashboardViewModelTest {
 
     @After
     fun tearDown() {
+        viewModels.clear()
         db.close()
         dsScope.cancel()
         Dispatchers.resetMain()
     }
 
-    private fun viewModel() = DashboardViewModel(
+    private fun viewModel() = viewModels.track(DashboardViewModel(
         repos.accounts(), repos.categories(), repos.transactions(), repos.budgets(),
         UserMessages(), today, settings, repos.recurring(), navigation,
-    )
+    ))
 
     private suspend fun addRule(isPrivate: Boolean) {
         val account = repos.accounts().observeAccounts().first().first().id

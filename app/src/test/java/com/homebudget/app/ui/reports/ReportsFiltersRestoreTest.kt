@@ -18,6 +18,7 @@ import com.homebudget.app.domain.backup.BackupStorage
 import com.homebudget.app.domain.family.FamilyReportFilter
 import com.homebudget.app.ui.common.FakeSpaceProvider
 import com.homebudget.app.ui.common.UserMessages
+import com.homebudget.app.ui.TestViewModels
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -48,6 +49,7 @@ import java.time.ZoneOffset
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(AndroidJUnit4::class)
 class ReportsFiltersRestoreTest {
+    private val viewModels = TestViewModels()
     @get:Rule val tmp = TemporaryFolder()
 
     private val clock = Clock.fixed(Instant.parse("2026-11-20T10:00:00Z"), ZoneOffset.UTC)
@@ -76,6 +78,7 @@ class ReportsFiltersRestoreTest {
 
     @After
     fun tearDown() {
+        viewModels.clear()
         collectors.forEach { it.cancel() }
         db.close()
         dsScope.cancel()
@@ -86,10 +89,10 @@ class ReportsFiltersRestoreTest {
         val settings = SettingsRepository(
             PreferenceDataStoreFactory.create(scope = dsScope) { File(tmp.root, "r${System.nanoTime()}.preferences_pb") },
         )
-        val vm = ReportsViewModel(
+        val vm = viewModels.track(ReportsViewModel(
             repos.transactions(), repos.accounts(), repos.categories(), PurchaseRepository(db), settings,
             noStorage, UserMessages(), repos.expenseFamily, space, handle,
-        )
+        ))
         collectors += scope.launch { vm.state.collect { } }
         waitFor { !vm.state.value.loading }
         return vm

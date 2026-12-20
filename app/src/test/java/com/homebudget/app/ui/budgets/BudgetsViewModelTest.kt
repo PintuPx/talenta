@@ -16,6 +16,7 @@ import com.homebudget.app.domain.model.CategoryKind
 import com.homebudget.app.domain.model.Transaction
 import com.homebudget.app.domain.model.TransactionType
 import com.homebudget.app.ui.common.UserMessages
+import com.homebudget.app.ui.TestViewModels
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -47,6 +48,7 @@ import java.time.ZoneOffset
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(AndroidJUnit4::class)
 class BudgetsViewModelTest {
+    private val viewModels = TestViewModels()
     private val clock = Clock.fixed(Instant.parse("2026-11-20T10:00:00Z"), ZoneOffset.UTC)
     private val nov = YearMonth.of(2026, 11)
     private lateinit var db: AppDatabase
@@ -69,6 +71,7 @@ class BudgetsViewModelTest {
 
     @After
     fun tearDown() {
+        viewModels.clear()
         collectors.forEach { it.cancel() }
         scope.cancel()
         db.close()
@@ -76,7 +79,7 @@ class BudgetsViewModelTest {
     }
 
     private fun vm(today: TestTodayProvider, handle: SavedStateHandle = SavedStateHandle()): BudgetsViewModel {
-        val vm = BudgetsViewModel(budgets, repos.categories(), repos.transactions(), UserMessages(), handle, SharedSpaceProvider, today)
+        val vm = viewModels.track(BudgetsViewModel(budgets, repos.categories(), repos.transactions(), UserMessages(), handle, SharedSpaceProvider, today))
         collectors += scope.launch { vm.state.collect { } }
         waitFor { !vm.state.value.loading }
         return vm

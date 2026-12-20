@@ -34,6 +34,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import com.homebudget.app.data.bugreport.BugReportStore
+import com.homebudget.app.ui.TestViewModels
 import java.io.File
 import java.time.Clock
 import java.time.Instant
@@ -44,6 +45,7 @@ import java.util.Collections
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(AndroidJUnit4::class)
 class SettingsViewModelDeviceLockTest {
+    private val viewModels = TestViewModels()
     @get:Rule val tmp = TemporaryFolder()
 
     private class MemoryStorage : BackupStorage {
@@ -89,13 +91,14 @@ class SettingsViewModelDeviceLockTest {
         collectScope.launch(start = CoroutineStart.UNDISPATCHED) {
             messages.messages.collect { received.add(it.text) }
         }
-        viewModel = SettingsViewModel(settings, repos.backup(storage, settings, images), repos.maintenance(images), messages, bugReports, crashProvider,
+        viewModel = viewModels.track(SettingsViewModel(settings, repos.backup(storage, settings, images), repos.maintenance(images), messages, bugReports, crashProvider,
             BackupJobState(), CoroutineScope(Dispatchers.Unconfined + SupervisorJob()),
-        )
+        ))
     }
 
     @After
     fun tearDown() {
+        viewModels.clear()
         db.close()
         dsScope.cancel()
         collectScope.cancel()
@@ -141,13 +144,13 @@ class SettingsViewModelDeviceLockTest {
             db, clock, identity, com.homebudget.app.data.settings.SharedSpaceProvider,
             com.homebudget.app.data.repository.SnapshotJsonCodec(db),
         )
-        val vm = SettingsViewModel(
+        val vm = viewModels.track(SettingsViewModel(
             settings,
             TestRepositories(db, clock).backup(storage, settings, BillImageStore(ApplicationProvider.getApplicationContext())),
             com.homebudget.app.data.repository.DataMaintenanceRepository(db, clock, BillImageStore(ApplicationProvider.getApplicationContext()), writer),
             messages, bugReports, crashProvider,
             BackupJobState(), CoroutineScope(Dispatchers.Unconfined + SupervisorJob()),
-        )
+        ))
         runBlocking { bugReports.save(com.homebudget.app.domain.bugreport.BugReportDraft(whatHappened = "made up")) }
         val accountsBefore = runBlocking { db.accountDao().getAll().size }
 

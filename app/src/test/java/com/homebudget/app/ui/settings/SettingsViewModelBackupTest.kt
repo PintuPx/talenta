@@ -16,6 +16,7 @@ import com.homebudget.app.data.repository.DataMaintenanceRepository
 import com.homebudget.app.data.settings.SettingsRepository
 import com.homebudget.app.domain.backup.BackupStorage
 import com.homebudget.app.ui.common.UserMessages
+import com.homebudget.app.ui.TestViewModels
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -55,6 +56,7 @@ import java.util.concurrent.TimeUnit
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(AndroidJUnit4::class)
 class SettingsViewModelBackupTest {
+    private val viewModels = TestViewModels()
     @get:Rule val tmp = TemporaryFolder()
 
     /** A write that waits for [gate], so a job can be held "running" while a second one is tried. */
@@ -118,10 +120,10 @@ class SettingsViewModelBackupTest {
         state: BackupJobState = jobState,
         scope: CoroutineScope = appScope,
         backupRepo: BackupRepository = backup,
-    ) = SettingsViewModel(
+    ) = viewModels.track(SettingsViewModel(
         settings, backupRepo, maintenanceRepo, messages,
         BugReportStore(File(tmp.root, "bug_reports"), clock), crashProvider, state, scope,
-    )
+    ))
 
     /** Holds every block handed to it until [release], so a suspended repository call can be cancelled meanwhile. */
     private class HeldDispatcher : CoroutineDispatcher() {
@@ -139,6 +141,7 @@ class SettingsViewModelBackupTest {
 
     @After
     fun tearDown() {
+        viewModels.clear()
         appScope.cancel()
         db.close()
         dsScope.cancel()

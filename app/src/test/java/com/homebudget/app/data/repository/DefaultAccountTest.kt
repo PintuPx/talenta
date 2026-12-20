@@ -27,6 +27,7 @@ import com.homebudget.app.ui.accounts.AccountsViewModel
 import com.homebudget.app.ui.bills.BillReviewViewModel
 import com.homebudget.app.ui.common.UserMessages
 import com.homebudget.app.ui.edit.EditTransactionViewModel
+import com.homebudget.app.ui.TestViewModels
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -59,6 +60,7 @@ import java.time.ZoneOffset
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(AndroidJUnit4::class)
 class DefaultAccountTest {
+    private val viewModels = TestViewModels()
     @get:Rule val tmp = TemporaryFolder()
 
     private val clock = Clock.fixed(Instant.parse("2026-11-20T10:00:00Z"), ZoneOffset.UTC)
@@ -105,6 +107,7 @@ class DefaultAccountTest {
 
     @After
     fun tearDown() {
+        viewModels.clear()
         db.close()
         dsScope.cancel()
         Dispatchers.resetMain()
@@ -204,10 +207,10 @@ class DefaultAccountTest {
         val handle = SavedStateHandle(
             mapOf("id" to 0L, "type" to "EXPENSE", "duplicateOf" to 0L, "recurringId" to 0L, "repeat" to false),
         )
-        val vm = EditTransactionViewModel(
+        val vm = viewModels.track(EditTransactionViewModel(
             handle, repos.transactions(), recurring, accounts, repos.categories(),
             settings, UserMessages(), repos.monthLocks, repos.expenseFamily, repos.bills(),
-        )
+        ))
         val deadline = System.currentTimeMillis() + 10_000
         while (System.currentTimeMillis() < deadline && vm.state.value.loading) Thread.sleep(10)
         assertFalse(vm.state.value.loading)
@@ -228,10 +231,10 @@ class DefaultAccountTest {
     private fun openBill(accountId: Long?): BillReviewViewModel {
         val bills = BillRepository(db, clock, BillImageStore(ApplicationProvider.getApplicationContext()), noOcr, repos.writer, repos.expenseFamily)
         val billId = runBlocking { bills.createDraft(null, accountId) }
-        val vm = BillReviewViewModel(
+        val vm = viewModels.track(BillReviewViewModel(
             SavedStateHandle(mapOf("id" to billId)),
             bills, accounts, repos.categories(), settings, BillImageStore(ApplicationProvider.getApplicationContext()), UserMessages(),
-        )
+        ))
         val deadline = System.currentTimeMillis() + 10_000
         while (System.currentTimeMillis() < deadline && vm.state.value.loading) Thread.sleep(10)
         assertFalse(vm.state.value.loading)
@@ -250,11 +253,11 @@ class DefaultAccountTest {
         assertEquals(cash, openBill(cash).state.value.accountId)
     }
 
-    private fun accountsViewModel() = AccountsViewModel(
+    private fun accountsViewModel() = viewModels.track(AccountsViewModel(
         accounts,
         RoomInvestmentRepository(db, clock, repos.writer, space),
         UserMessages(),
-    ).also { vm -> CoroutineScope(Dispatchers.Unconfined + SupervisorJob()).launch { vm.state.collect {} } }
+    )).also { vm -> CoroutineScope(Dispatchers.Unconfined + SupervisorJob()).launch { vm.state.collect {} } }
 
     private fun waitFor(condition: () -> Boolean) {
         val deadline = System.currentTimeMillis() + 10_000

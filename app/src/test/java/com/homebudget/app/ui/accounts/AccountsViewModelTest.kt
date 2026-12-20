@@ -21,6 +21,7 @@ import com.homebudget.app.domain.model.CardDetails
 import com.homebudget.app.domain.model.CategoryKind
 import com.homebudget.app.domain.model.Transaction
 import com.homebudget.app.domain.model.TransactionType
+import com.homebudget.app.ui.TestViewModels
 import com.homebudget.app.ui.common.UserMessages
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -59,6 +60,7 @@ class AccountsViewModelTest {
     private lateinit var accounts: AccountRepository
     private val today = TestTodayProvider(LocalDate.of(2027, 1, 3))
     private val scope = CoroutineScope(Dispatchers.Unconfined + SupervisorJob())
+    private val viewModels = TestViewModels()
 
     private val yen = object : CurrencyProvider {
         override val currencyCode: Flow<String> = flowOf("JPY")
@@ -80,6 +82,7 @@ class AccountsViewModelTest {
 
     @After
     fun tearDown() {
+        viewModels.clear()
         scope.cancel()
         db.close()
         Dispatchers.resetMain()
@@ -96,6 +99,7 @@ class AccountsViewModelTest {
         } else {
             AccountsViewModel(repository, investments, UserMessages(), SavedStateHandle(), SharedSpaceProvider, today, currency)
         }
+        viewModels.track(vm)
         scope.launch { vm.state.collect {} }
         return vm
     }

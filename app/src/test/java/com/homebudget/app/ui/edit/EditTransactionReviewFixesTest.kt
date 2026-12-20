@@ -25,6 +25,7 @@ import com.homebudget.app.domain.money.Money
 import com.homebudget.app.domain.recurring.RepeatOption
 import com.homebudget.app.ui.common.ItemSheetResult
 import com.homebudget.app.ui.common.UserMessages
+import com.homebudget.app.ui.TestViewModels
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -58,6 +59,7 @@ import java.time.ZoneOffset
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(AndroidJUnit4::class)
 class EditTransactionReviewFixesTest {
+    private val viewModels = TestViewModels()
     @get:Rule val tmp = TemporaryFolder()
 
     private val clock = Clock.fixed(Instant.parse("2026-11-20T10:00:00Z"), ZoneOffset.UTC)
@@ -96,6 +98,7 @@ class EditTransactionReviewFixesTest {
 
     @After
     fun tearDown() {
+        viewModels.clear()
         db.close()
         dsScope.cancel()
         Dispatchers.resetMain()
@@ -109,10 +112,10 @@ class EditTransactionReviewFixesTest {
     )
 
     private fun create(h: SavedStateHandle, space: SpaceProvider = SharedSpaceProvider, store: DiscardedEntryStore = DiscardedEntryStore()) =
-        EditTransactionViewModel(
+        viewModels.track(EditTransactionViewModel(
             h, repos.transactions(), recurring, repos.accounts(), repos.categories(),
             settings, messages, repos.monthLocks, repos.expenseFamily, bills, store, space,
-        )
+        ))
 
     private fun waitUntil(condition: () -> Boolean): Boolean {
         val deadline = System.currentTimeMillis() + 10_000

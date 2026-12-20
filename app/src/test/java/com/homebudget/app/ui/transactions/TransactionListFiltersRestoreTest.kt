@@ -14,6 +14,7 @@ import com.homebudget.app.data.settings.Space
 import com.homebudget.app.data.settings.SpaceProvider
 import com.homebudget.app.domain.model.TransactionType
 import com.homebudget.app.ui.common.FakeSpaceProvider
+import com.homebudget.app.ui.TestViewModels
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -37,6 +38,7 @@ import java.time.ZoneOffset
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(AndroidJUnit4::class)
 class TransactionListFiltersRestoreTest {
+    private val viewModels = TestViewModels()
     private val clock = Clock.fixed(Instant.parse("2026-11-20T10:00:00Z"), ZoneOffset.UTC)
     private lateinit var db: AppDatabase
     private lateinit var repos: TestRepositories
@@ -56,6 +58,7 @@ class TransactionListFiltersRestoreTest {
 
     @After
     fun tearDown() {
+        viewModels.clear()
         collectors.forEach { it.cancel() }
         db.close()
         Dispatchers.resetMain()
@@ -65,7 +68,7 @@ class TransactionListFiltersRestoreTest {
         handle: SavedStateHandle = SavedStateHandle(mapOf("accountId" to 0L)),
         space: SpaceProvider = SharedSpaceProvider,
     ): TransactionListViewModel {
-        val vm = TransactionListViewModel(handle, repos.accounts(), repos.categories(), repos.transactions(), space)
+        val vm = viewModels.track(TransactionListViewModel(handle, repos.accounts(), repos.categories(), repos.transactions(), space))
         collectors += scope.launch { vm.state.collect { } }
         waitFor { !vm.state.value.loading }
         return vm
