@@ -51,10 +51,14 @@ get out of step. The repository enforces these rules before every write:
 - Add or withdraw investment money with a `TRANSFER`. Transfers between investment accounts do not
   count as new contributions; transfers to investments from other account types are shown as
   invested for the selected report period. No transfer is income or expense.
-- A saved current-value record is a valuation, not a transaction. The latest record replaces that
-  investment account's ledger balance in account and total-balance displays.
-- Gain or loss is latest current value minus the account's ledger balance (net recorded
-  contributions). Valuations never change income, expenses, refunds, budgets or category spending.
+- A saved current-value record is a valuation, not a transaction. The latest record sets that
+  investment account's balance in account and total-balance displays, as of the day it was recorded
+  (that day in the app's time zone): balance = latest value + the effect of every transaction on the
+  account dated **after** that day. Transfers dated on the record's day are already inside the value;
+  transfers dated later are not hidden by it.
+- Gain or loss is the balance above (value plus later transfers) minus the account's ledger balance
+  (opening balance plus recorded transfers in, minus out). Valuations never change income, expenses,
+  refunds, budgets or category spending.
 
 ## Formulas
 
@@ -85,7 +89,7 @@ recorded**, not that it was zero:
   without recorded income.
 - "Income recorded" is decided by the count of income entries in the period, space and filter shown, never
   by the sum. Partial income can't be detected; a period with any income shows its figures.
-- Planned in 0.9.0 (FEATURES "say No income recorded instead of showing a loss"). Until then, Home, Reports
+- Planned in 0.10.0 (FEATURES "say No income recorded instead of showing a loss"). Until then, Home, Reports
   and Month close show "Overspent" for a period with expenses and no income.
 
 Periods are half-open: `[start, endExclusive)`. A month runs from 00:00 on day 1 up to, but not
@@ -100,6 +104,14 @@ including, 00:00 on the first day of the next month.
   balance more negative (more owed). Paying the card bill from a bank account is a `TRANSFER`
   bank → card. The expense is counted **once**, on the purchase date, and the payment is never counted
   as an expense. The add-transaction screen says this explicitly when the destination is a credit card.
+- **Credit card due date** (0.5.0; owner, 2026-12-17): a card with a billing cycle (statement day 1-31, payment
+  due 0-60 days after the statement) shows the next payment due date: the **earliest** statement date plus the
+  due days that is on or after today, looking at the statements of the four previous months, this month and the
+  next month (`FinanceRules.nextDueDate`). A statement day beyond the month's length uses the month's last day
+  (31 in February is 28 or 29). A due date equal to today is not yet passed. An earlier statement's due date is
+  never skipped because a later statement exists. A card without a cycle has no date. No statements are stored (planned for 0.6.0: the statement amount, the amount left to pay and cycle spending will be derived from the ledger, never stored; see FEATURES),
+  so the date is a forecast from the cycle; a payment does not move it. "Owed" is the card's balance when it
+  is negative (`cardOwed` = max(0, −balance)); a card in credit owes 0.
 - **Refunds** use the original expense category with "This is a refund" on. They add to the account
   balance and reduce net spending, the category breakdown and budget usage. They're never counted as
   income.
@@ -156,7 +168,7 @@ including, 00:00 on the first day of the next month.
   matched by normalised name (case, digits and units ignored: "Sugar 1kg" = "SUGAR"); Missed item lines
   are left out. They show the amount paid for the line, not a unit price; from 0.4.0 a line with a
   quantity also shows its price per unit (amount ÷ quantity, rounded half-up to whole paise).
-- **Closed months** (owner rule, 2026-12-01; the lock for everyone ships in 0.4.0; member approval and the Skip/Cancel dialog stay in 0.9.0): a closed
+- **Closed months** (owner rule, 2026-12-01; the lock for everyone ships in 0.4.0; member approval and the Skip/Cancel dialog stay in 0.10.0): a closed
   month is locked for everyone, the Admin included, in both Individual and family mode. Only the Admin
   closes and reopens a month. Nothing dated in a closed month is added, changed or deleted directly; the
   Admin reopens the month to change it. A member's change in a closed month (or one arriving by sync after
@@ -164,17 +176,20 @@ including, 00:00 on the first day of the next month.
   approved. Approving it is a change to the month, so it needs the month reopened first; rejecting it
   is allowed at any time. A bulk change that touches closed months is never applied silently: it lists the closed months
   and asks to skip them or cancel. The Admin's Apply of a skipped bulk change is refused ("Reopen the closed months and try again") while a month it touches is closed.
-- **Approval limit** (owner rule, 2026-12-02; target 0.9.0): the Admin sets **Approve automatically up to**,
+- **Approval limit** (owner rule, 2026-12-02; target 0.10.0): the Admin sets **Approve automatically up to**,
   default 0. At 0 every Reviewer change waits for the Admin. Above 0, a Reviewer's new or changed income,
   expense or transfer whose amount (old and new) is at or below the limit is approved automatically by the
   Admin's phone when it reads the change, and then counts like any approved entry. Deletes, bulk changes,
   changes to accounts, categories, budgets or members, purchase requests and anything in a closed month
   always wait for the Admin. Automatic approvals are recorded in History.
+- **Moving an entry between private and shared** (owner rule, 2026-12-14; built in 0.5.0, the approval path is used
+  from 0.10.0): a Reviewer's move, in either direction, waits for the Admin and changes nothing (space,
+  visibility, totals) until approved. An entry that paid a repeating cycle can't move away from its rule's space.
 - **Historical transactions** (before the current month) affect balances but not the current month's
   totals.
 - **"For" shares** split an entry's amount equally among its people in whole minor units, and the shares
   always add up to the amount. When it doesn't divide evenly, the extra minor units go one each to the
-  first people in member order (Settings → Expense members and tags → Rearrange; from 0.4.1, owner
+  first people in member order (Settings → Expense members and tags → Rearrange; from 0.5.1, owner
   2026-12-02; before that, name order). Saved shares never change when the order changes; only new saves
   and edits use the new order. Entries added by a repeating rule are split the same way among the rule's
   active people.
@@ -183,11 +198,11 @@ including, 00:00 on the first day of the next month.
 - **Equal shares among people** (`domain/family/EqualSplit.kt`): integer division in minor units; the
   remainder goes one minor unit each to the first people in order, so the shares always add up exactly
   to the amount and differ by at most one. Example: ₹100.00 among 3 gives ₹33.34, ₹33.33, ₹33.33. Today
-  the order is by name, the same in the preview and when saving; 0.4.1 changes it to the member order.
+  the order is by name, the same in the preview and when saving; 0.5.1 changes it to the member order.
   A restore refuses a backup whose shares don't add up to their entry (`BackupValidator`).
 - **Bill lines and expense lines** are never divided: each expense from a bill is the exact sum of its lines
   (`BillSplit`), adjusted only by its share of the bill's discount and extra charges (next point).
-- **Bill discount and extra charges** (0.6.0; owner, 2026-12-07): a discount or charge printed for the
+- **Bill discount and extra charges** (0.7.0; owner, 2026-12-07): a discount or charge printed for the
   whole bill is stored on the bill, never as a line and never as an expense of its own. On approval,
   each group's share is proportional to its line subtotal, worked out in whole paise with integer
   arithmetic in `FinanceRules`: first `floor(amount × group subtotal ÷ lines total)` for every group,

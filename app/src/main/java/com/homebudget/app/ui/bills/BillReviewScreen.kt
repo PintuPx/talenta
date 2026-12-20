@@ -102,6 +102,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import java.time.LocalDate
 import com.homebudget.app.ui.common.AmountInputController
 import com.homebudget.app.ui.common.AmountOperatorRow
+import com.homebudget.app.ui.common.AmountOperatorRowUnderField
 import com.homebudget.app.ui.common.rememberAmountInputController
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -603,6 +604,7 @@ private fun ReviewContent(state: BillReviewState, vm: BillReviewViewModel, onDia
                         testTag = "billTotal",
                     )
                 }
+                AmountOperatorRowUnderField(amountInput, "billTotal")
                 if (state.accountIsInvestment) {
                     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {
                         Text(
@@ -836,11 +838,13 @@ private fun LineCard(
                     testTag = "billLineAmount",
                     imeAction = ImeAction.Next,
                     onFocus = onAmountFocus,
+                    operatorRowKey = "billLine:${line.key}",
                 )
                 IconButton(onClick = onRemove, modifier = Modifier.padding(top = 4.dp)) {
                     Icon(Icons.Filled.Close, contentDescription = "Remove ${line.description.ifBlank { "line" }}")
                 }
             }
+            AmountOperatorRowUnderField(amountInput, "billLine:${line.key}")
             Row(Modifier.padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     quantitySuffix(line.quantityMilli, line.unit).orEmpty(),
@@ -860,12 +864,14 @@ private fun LineCard(
                     error = if (categoryMissing) "Choose a group" else null,
                     showArrow = false,
                     modifier = Modifier.weight(1f),
+                    wrap = true,
                 )
                 SelectField(
                     label = "Main group",
                     value = main?.name ?: "",
                     onClick = onPickCategory,
                     showArrow = false,
+                    wrap = true,
                     modifier = Modifier.weight(1f),
                 )
             }

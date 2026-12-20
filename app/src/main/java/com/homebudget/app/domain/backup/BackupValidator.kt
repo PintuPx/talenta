@@ -15,9 +15,16 @@ import com.homebudget.app.domain.model.Frequency
 import com.homebudget.app.domain.model.TransactionType
 import com.homebudget.app.domain.money.Money
 import com.homebudget.app.domain.money.MoneyFormatter
+import com.homebudget.app.domain.recurring.AmountMode
+import com.homebudget.app.domain.recurring.CycleSchedule
+import com.homebudget.app.domain.recurring.CycleState
+import com.homebudget.app.domain.recurring.ExecutionMode
+import com.homebudget.app.domain.recurring.RuleFacts
+import com.homebudget.app.domain.recurring.VersionFacts
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.format.DateTimeParseException
 
@@ -72,6 +79,7 @@ object BackupValidator {
             accountTypesById[a.id] = a.type
         }
         val privateAccountIds = f.accounts.filter { it.isPrivate }.map { it.id }.toSet()
+        checkCards(f)?.let { return it }
 
         val categoryKinds = HashMap<Long, CategoryKind>()
         for (c in f.categories) {
@@ -124,31 +132,39 @@ object BackupValidator {
         }
 
         val ruleIds = HashSet<Long>()
-        for (r in f.recurringRules) {
+        if (f.formatVersion >= 10) {
+            checkRules(f, accountIds, accountTypesById, privateAccountIds, categoryKinds, ruleIds)?.let { return it }
+        } else for (r in f.recurringRules) {
             if (r.id <= 0 || !ruleIds.add(r.id)) return "Duplicate or invalid repeating transaction id ${r.id}"
             val type = TransactionType.entries.firstOrNull { it.name == r.type } ?: return "Repeating transaction ${r.id} has an unknown type"
             if (r.amountChanges && (type != TransactionType.EXPENSE || r.isRefund)) {
                 return "Repeating transaction ${r.id} can change amounts only for non-refund expenses"
             }
             if (Frequency.entries.none { it.name == r.frequency }) return "Repeating transaction ${r.id} has an unknown frequency"
-            if (r.interval !in 1..366 || r.postedCount < 0) return "Repeating transaction ${r.id} has an invalid schedule"
-            if (r.amount <= 0 || r.amount > Money.MAX_AMOUNT) return "Repeating transaction ${r.id} has an invalid amount"
-            if (r.accountId !in accountIds) return "Repeating transaction ${r.id} refers to a missing account"
-            if (!r.isPrivate && (r.accountId in privateAccountIds || r.toAccountId in privateAccountIds)) {
+            val interval = r.interval
+            val postedCount = r.postedCount
+            if (interval == null || interval !in 1..366 || postedCount == null || postedCount < 0 || r.active == null) {
+                return "Repeating transaction ${r.id} has an invalid schedule"
+            }
+            val amount = r.amount
+            if (amount == null || amount <= 0 || amount > Money.MAX_AMOUNT) return "Repeating transaction ${r.id} has an invalid amount"
+            val accountId = r.accountId
+            if (accountId == null || accountId !in accountIds) return "Repeating transaction ${r.id} refers to a missing account"
+            if (!r.isPrivate && (accountId in privateAccountIds || r.toAccountId in privateAccountIds)) {
                 return "Shared repeating transaction ${r.id} uses a private account"
             }
             try {
-                LocalDateTime.parse(r.startAt)
+                LocalDateTime.parse(r.startAt ?: return "Repeating transaction ${r.id} has an invalid start date")
             } catch (e: DateTimeParseException) {
                 return "Repeating transaction ${r.id} has an invalid start date"
             }
             when (type) {
                 TransactionType.TRANSFER -> {
                     val to = r.toAccountId ?: return "Repeating transfer ${r.id} has no destination account"
-                    if (to !in accountIds || to == r.accountId) return "Repeating transfer ${r.id} has an invalid destination account"
+                    if (to !in accountIds || to == accountId) return "Repeating transfer ${r.id} has an invalid destination account"
                 }
                 TransactionType.INCOME, TransactionType.EXPENSE -> {
-                    if (accountTypesById[r.accountId] == AccountType.INVESTMENT.name) {
+                    if (accountTypesById[accountId] == AccountType.INVESTMENT.name) {
                         return "Repeating income or expense ${r.id} cannot use an investment account"
                     }
                     val kind = r.categoryId?.let { categoryKinds[it] } ?: return "Repeating transaction ${r.id} refers to a missing category"
@@ -160,6 +176,8 @@ object BackupValidator {
 
         val privateBillIds = f.bills.filter { it.isPrivate }.map { it.id }.toSet()
         val privateRuleIds = f.recurringRules.filter { it.isPrivate }.map { it.id }.toSet()
+        val ruleById = f.recurringRules.associateBy { it.id }
+        val seenCycles = HashSet<Pair<Long, Int>>()
         val txIds = HashSet<Long>()
         val lineIds = HashSet<Long>()
         val lineUids = HashSet<String>()
@@ -172,6 +190,9 @@ object BackupValidator {
             if (t.recurringId != null && t.recurringId !in ruleIds) return "Transaction ${t.id} refers to a missing repeating transaction"
             if (!t.isPrivate && (t.accountId in privateAccountIds || t.toAccountId in privateAccountIds)) {
                 return "Shared transaction ${t.id} uses a private account"
+            }
+            if (t.recurringCycle != null) {
+                checkTransactionCycle(f, t, t.recurringCycle, ruleById, seenCycles)?.let { return it }
             }
             if (!t.isPrivate && (t.billId in privateBillIds || t.recurringId in privateRuleIds)) {
                 return "Shared transaction ${t.id} refers to a private bill or repeating transaction"
@@ -385,6 +406,223 @@ object BackupValidator {
                 }
             }
         }
+        if (f.formatVersion >= 10) checkRuleMembers(f)?.let { return it }
+        return null
+    }
+
+    private fun checkCards(f: BackupFile): String? {
+        val accountsByUid = f.accounts.associateBy { it.uid }
+        for (a in f.accounts) {
+            val hasCardFields = a.creditLimit != null || a.balanceDate != null || a.statementDay != null ||
+                a.paymentDueDays != null || a.defaultPaymentAccountUid != null
+            if (!hasCardFields) continue
+            if (a.type != AccountType.CREDIT_CARD.name) return "Account '${a.name}' has card details but is not a credit card"
+            if (a.creditLimit != null && a.creditLimit !in 1..Money.MAX_AMOUNT) return "Card '${a.name}' has an invalid credit limit"
+            if (a.balanceDate != null) {
+                try {
+                    LocalDate.parse(a.balanceDate)
+                } catch (e: DateTimeParseException) {
+                    return "Card '${a.name}' has an invalid balance date"
+                }
+            }
+            if ((a.statementDay == null) != (a.paymentDueDays == null)) {
+                return "Card '${a.name}' must have both a statement day and payment due days, or neither"
+            }
+            if (a.statementDay != null && a.statementDay !in 1..31) return "Card '${a.name}' has an invalid statement day"
+            if (a.paymentDueDays != null && a.paymentDueDays !in 0..60) return "Card '${a.name}' has invalid payment due days"
+            val paymentUid = a.defaultPaymentAccountUid ?: continue
+            val payment = accountsByUid[paymentUid] ?: return "Card '${a.name}' has a default payment account that does not exist"
+            if (payment.archived || payment.type == AccountType.INVESTMENT.name || payment.type == AccountType.CREDIT_CARD.name ||
+                payment.isPrivate != a.isPrivate
+            ) {
+                return "Card '${a.name}' has a default payment account that cannot be used"
+            }
+        }
+        return null
+    }
+
+    /** v10 repeating rules: header, versions (G1, V1, V2, V7, D3.10), cycles and pauses. [ruleIds] is filled for the caller. */
+    private fun checkRules(
+        f: BackupFile,
+        accountIds: Set<Long>,
+        accountTypesById: Map<Long, String>,
+        privateAccountIds: Set<Long>,
+        categoryKinds: Map<Long, CategoryKind>,
+        ruleIds: MutableSet<Long>,
+    ): String? {
+        val versionIds = HashSet<Long>()
+        val versionUids = HashSet<String>()
+        val cycleIds = HashSet<Long>()
+        val cycleUids = HashSet<String>()
+        val pauseIds = HashSet<Long>()
+        val pauseUids = HashSet<String>()
+        for (r in f.recurringRules) {
+            val label = "Repeating transaction ${r.id}"
+            if (r.id <= 0 || !ruleIds.add(r.id)) return "Duplicate or invalid repeating transaction id ${r.id}"
+            if (ExecutionMode.entries.none { it.name == r.executionMode }) return "$label has an unknown mode"
+            if (r.trackedFromCycle < 0) return "$label has an invalid start position"
+            if ((r.deletedAt == null) != (r.endCycle == null)) return "$label has an incomplete delete record"
+            if (r.endCycle != null && r.endCycle < r.trackedFromCycle) return "$label ends before it starts"
+            if (r.versions.isEmpty()) return "$label has no versions"
+
+            val facts = ArrayList<VersionFacts>()
+            var previous: BackupRuleVersion? = null
+            var previousStart: LocalDateTime? = null
+            for (v in r.versions) {
+                if (v.id <= 0 || !versionIds.add(v.id) || v.uid.isBlank() || !versionUids.add(v.uid)) {
+                    return "$label has a version with a missing or duplicate identity"
+                }
+                val before = previous
+                if (before == null) {
+                    if (v.effectiveFromCycle != 0) return "$label does not start with its first version"
+                } else if (v.effectiveFromCycle <= before.effectiveFromCycle) {
+                    return "$label has versions that are not in order"
+                }
+                val type = TransactionType.entries.firstOrNull { it.name == v.type } ?: return "$label has an unknown type"
+                val amountMode = AmountMode.entries.firstOrNull { it.name == v.amountMode } ?: return "$label has an unknown amount mode"
+                when (amountMode) {
+                    AmountMode.FIXED -> if (v.amount == null || v.amount <= 0 || v.amount > Money.MAX_AMOUNT) {
+                        return "$label has an invalid amount"
+                    }
+                    AmountMode.VARIABLE -> {
+                        if (v.amount != null && (v.amount <= 0 || v.amount > Money.MAX_AMOUNT)) return "$label has an invalid estimate"
+                        if (v.isRefund) return "$label is a refund and cannot change amounts"
+                    }
+                }
+                val frequency = Frequency.entries.firstOrNull { it.name == v.frequency } ?: return "$label has an unknown frequency"
+                if (v.interval !in 1..366) return "$label has an invalid schedule"
+                val startAt = try {
+                    LocalDateTime.parse(v.startAt)
+                } catch (e: DateTimeParseException) {
+                    return "$label has an invalid start date"
+                }
+                if (v.billOffsetDays != null) {
+                    if (type == TransactionType.INCOME) return "$label is income and cannot have a bill date"
+                    if (v.billOffsetDays !in 0..CycleSchedule.maxBillOffsetDays(frequency, v.interval)) {
+                        return "$label has a bill date that is not within one period"
+                    }
+                }
+                // G1: anchor in 0..effectiveFrom; below effectiveFrom only while the schedule is the previous version's.
+                if (v.anchorCycle < 0 || v.anchorCycle > v.effectiveFromCycle) return "$label has an invalid anchor cycle"
+                if (v.anchorCycle < v.effectiveFromCycle) {
+                    if (before == null || before.frequency != v.frequency || before.interval != v.interval ||
+                        previousStart != startAt || before.anchorCycle != v.anchorCycle
+                    ) {
+                        return "$label has a changed schedule that keeps an earlier anchor cycle"
+                    }
+                }
+                if (v.accountId !in accountIds) return "$label refers to a missing account"
+                if (!r.isPrivate && (v.accountId in privateAccountIds || v.toAccountId in privateAccountIds)) {
+                    return "Shared repeating transaction ${r.id} uses a private account"
+                }
+                when (type) {
+                    TransactionType.TRANSFER -> {
+                        val to = v.toAccountId ?: return "Repeating transfer ${r.id} has no destination account"
+                        if (to !in accountIds || to == v.accountId) return "Repeating transfer ${r.id} has an invalid destination account"
+                        if (v.categoryId != null || v.isRefund) return "Repeating transfer ${r.id} must not have a category or refund flag"
+                    }
+                    TransactionType.INCOME, TransactionType.EXPENSE -> {
+                        if (v.toAccountId != null) return "$label must not have a destination account"
+                        if (accountTypesById[v.accountId] == AccountType.INVESTMENT.name) {
+                            return "Repeating income or expense ${r.id} cannot use an investment account"
+                        }
+                        val kind = v.categoryId?.let { categoryKinds[it] } ?: return "$label refers to a missing category"
+                        val expected = if (type == TransactionType.INCOME) CategoryKind.INCOME else CategoryKind.EXPENSE
+                        if (kind != expected) return "$label has a category of the wrong kind"
+                    }
+                }
+                facts += VersionFacts(
+                    effectiveFrom = v.effectiveFromCycle, anchorCycle = v.anchorCycle, startAt = startAt,
+                    frequency = frequency, interval = v.interval, billOffsetDays = v.billOffsetDays, type = type,
+                    amountMode = amountMode, amount = v.amount, accountId = v.accountId, toAccountId = v.toAccountId,
+                    categoryId = v.categoryId, isRefund = v.isRefund,
+                )
+                previous = v
+                previousStart = startAt
+            }
+
+            // V7: the first due date of a version is after the last due date of the version before it.
+            val schedule = RuleFacts(ruleId = r.id, versions = facts)
+            for (k in 1 until facts.size) {
+                val boundary = facts[k].effectiveFrom
+                try {
+                    if (!CycleSchedule.dueAt(schedule, boundary).isAfter(CycleSchedule.dueAt(schedule, boundary - 1))) {
+                        return "$label has versions whose due dates overlap"
+                    }
+                } catch (e: RuntimeException) {
+                    return "$label has an invalid schedule"
+                }
+            }
+
+            val cycleNumbers = HashSet<Int>()
+            for (c in r.cycles) {
+                if (c.id <= 0 || !cycleIds.add(c.id) || c.uid.isBlank() || !cycleUids.add(c.uid)) {
+                    return "$label has a cycle record with a missing or duplicate identity"
+                }
+                if (!cycleNumbers.add(c.cycle)) return "$label has two records for the same cycle"
+                if (c.cycle < r.trackedFromCycle || (r.endCycle != null && c.cycle >= r.endCycle)) {
+                    return "$label has a cycle record outside its cycles"
+                }
+                val state = CycleState.entries.firstOrNull { it.name == c.state } ?: return "$label has an unknown cycle state"
+                if (state == CycleState.KEPT && r.endCycle == null) return "$label keeps a cycle but was not deleted"
+            }
+
+            val pauses = r.pauses.sortedBy { it.fromCycle }
+            for ((i, p) in pauses.withIndex()) {
+                if (p.id <= 0 || !pauseIds.add(p.id) || p.uid.isBlank() || !pauseUids.add(p.uid)) {
+                    return "$label has a pause with a missing or duplicate identity"
+                }
+                if (p.fromCycle < 0) return "$label has an invalid pause"
+                if (p.toCycle != null && p.toCycle <= p.fromCycle) return "$label has a pause that ends before it starts"
+                if (p.toCycle == null) {
+                    if (i != pauses.lastIndex) return "$label has an open pause that is not the last"
+                    if (r.endCycle != null) return "$label is deleted but still paused"
+                } else if (i < pauses.lastIndex && p.toCycle > pauses[i + 1].fromCycle) {
+                    return "$label has pauses that overlap"
+                }
+            }
+        }
+        return null
+    }
+
+    /** v10: the cycle of a transaction: rule exists, same space, RECORDED (V3, V4), unique. */
+    private fun checkTransactionCycle(
+        f: BackupFile,
+        t: BackupTransaction,
+        cycle: Int,
+        ruleById: Map<Long, BackupRecurringRule>,
+        seenCycles: MutableSet<Pair<Long, Int>>,
+    ): String? {
+        if (f.formatVersion < 10) return "Transaction ${t.id} has a repeating cycle but this backup format has none"
+        val ruleId = t.recurringId ?: return "Transaction ${t.id} has a repeating cycle but no repeating transaction"
+        if (cycle < 0) return "Transaction ${t.id} has an invalid repeating cycle"
+        val rule = ruleById[ruleId] ?: return "Transaction ${t.id} refers to a missing repeating transaction"
+        if (!seenCycles.add(ruleId to cycle)) return "Two transactions belong to the same repeating cycle"
+        if (rule.isPrivate != t.isPrivate) return "Transaction ${t.id} is in another space than its repeating transaction"
+        if (cycle < rule.trackedFromCycle || (rule.endCycle != null && cycle >= rule.endCycle)) {
+            return "Transaction ${t.id} belongs to a cycle its repeating transaction does not have"
+        }
+        val state = rule.cycles.firstOrNull { it.cycle == cycle }?.state
+        if (state != CycleState.RECORDED.name) return "Transaction ${t.id} belongs to a cycle that is not recorded"
+        return null
+    }
+
+    /** v10: people of repeating expenses. */
+    private fun checkRuleMembers(f: BackupFile): String? {
+        val rulesByUid = f.recurringRules.associateBy { it.uid }
+        val personUids = f.familyPeople.map { it.uid }.toSet()
+        val ids = HashSet<Long>()
+        val uids = HashSet<String>()
+        val links = HashSet<Pair<String, String>>()
+        for (m in f.recurringRuleMembers) {
+            if (m.id <= 0 || !ids.add(m.id) || m.uid.isBlank() || !uids.add(m.uid)) {
+                return "Repeating transaction people have missing or duplicate identities"
+            }
+            val rule = rulesByUid[m.ruleUid] ?: return "A repeating transaction person refers to a missing repeating transaction"
+            if (m.personUid !in personUids) return "A repeating transaction person refers to a missing member"
+            if (m.isPrivate != rule.isPrivate) return "A repeating transaction person is in another space than its repeating transaction"
+            if (!links.add(m.ruleUid to m.personUid)) return "A repeating transaction lists the same person twice"
+        }
         return null
     }
 
@@ -439,9 +677,14 @@ object BackupValidator {
             f.accounts, f.categories, f.transactions, f.budgets, f.bills, f.billItems, f.itemRules, f.recurringRules,
             f.inventoryItems, f.purchaseRequests, f.proposals, f.entityVersions, f.monthLocks, f.members,
             f.familyPeople, f.familyTags, f.familyTagMembers, f.transactionMembers, f.investmentValues,
+            f.recurringRuleMembers,
         )
         if (lists.any { it.size > BackupLimits.MAX_ROWS }) return "The backup has too many rows"
         if (f.transactions.sumOf { it.lines.size.toLong() } > BackupLimits.MAX_ROWS) return "The backup has too many rows"
+        // Nested rows count like top-level rows (versions, cycles, pauses).
+        if (f.recurringRules.sumOf { (it.versions.size + it.cycles.size + it.pauses.size).toLong() } > BackupLimits.MAX_ROWS) {
+            return "The backup has too many rows"
+        }
 
         val ids = sequenceOf(
             f.accounts.map { it.id }, f.categories.map { it.id }, f.transactions.map { it.id },
@@ -449,7 +692,10 @@ object BackupValidator {
             f.recurringRules.map { it.id }, f.inventoryItems.map { it.id }, f.purchaseRequests.map { it.id },
             f.proposals.map { it.id }, f.entityVersions.map { it.id }, f.familyPeople.map { it.id },
             f.familyTags.map { it.id }, f.familyTagMembers.map { it.id }, f.transactionMembers.map { it.id },
-            f.investmentValues.map { it.id },
+            f.investmentValues.map { it.id }, f.recurringRuleMembers.map { it.id },
+            f.recurringRules.flatMap { r -> r.versions.map { it.id } },
+            f.recurringRules.flatMap { r -> r.cycles.map { it.id } },
+            f.recurringRules.flatMap { r -> r.pauses.map { it.id } },
         ).flatten()
         if (ids.any { it > BackupLimits.MAX_ID }) return "The backup has an invalid row id"
 
@@ -465,8 +711,17 @@ object BackupValidator {
         if (f.transactions.any { tooLong(it.note, note) || tooLong(it.payee, payee) || tooLong(it.uid, short) }) {
             return "A transaction has a note or payee that is too long"
         }
-        if (f.recurringRules.any { tooLong(it.note, note) || tooLong(it.payee, payee) || tooLong(it.uid, short) }) {
+        if (f.recurringRules.any {
+                tooLong(it.note, note) || tooLong(it.payee, payee) || tooLong(it.uid, short) ||
+                    it.versions.any { v -> tooLong(v.note, note) || tooLong(v.payee, payee) || tooLong(v.uid, short) } ||
+                    it.cycles.any { c -> tooLong(c.uid, short) } || it.pauses.any { p -> tooLong(p.uid, short) }
+            }
+        ) {
             return "A repeating transaction has a note or payee that is too long"
+        }
+        if (f.accounts.any { tooLong(it.defaultPaymentAccountUid, short) }) return "An account has an invalid identity"
+        if (f.recurringRuleMembers.any { tooLong(it.uid, short) || tooLong(it.ruleUid, short) || tooLong(it.personUid, short) }) {
+            return "The backup has an invalid identity"
         }
         if (f.bills.any {
                 tooLong(it.merchant, payee) || tooLong(it.ocrText, BackupLimits.MAX_OCR_TEXT) ||

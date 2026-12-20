@@ -1,9 +1,6 @@
 package com.homebudget.app.domain.recurring
 
 import com.homebudget.app.domain.model.Frequency
-import com.homebudget.app.domain.model.RecurringRule
-import com.homebudget.app.domain.model.Transaction
-import com.homebudget.app.domain.model.TransactionType
 import java.time.LocalDateTime
 
 /** The repeat choices offered in the app. Each maps to a frequency and interval. */
@@ -35,9 +32,6 @@ enum class RepeatOption(val label: String, val frequency: Frequency, val interva
 }
 
 object Recurrence {
-    /** Safety cap on how many occurrences one rule may add in a single catch-up run. */
-    const val MAX_CATCH_UP = 400
-
     /** Date-time of occurrence [n] (0-based). Always counted from the start, so month ends never drift. */
     fun occurrence(startAt: LocalDateTime, frequency: Frequency, interval: Int, n: Int): LocalDateTime {
         require(interval >= 1) { "interval must be at least 1" }
@@ -50,38 +44,4 @@ object Recurrence {
             Frequency.YEARLY -> startAt.plusYears(steps)
         }
     }
-
-    /** When the rule will next add a transaction. */
-    fun nextDue(rule: RecurringRule): LocalDateTime = occurrence(rule.startAt, rule.frequency, rule.interval, rule.postedCount)
-
-    /**
-     * Occurrences of [rule] that are due at [now] and not yet added, oldest first (at most [max]).
-     * A paused rule has none.
-     */
-    fun dueOccurrences(rule: RecurringRule, now: LocalDateTime, max: Int = MAX_CATCH_UP): List<LocalDateTime> {
-        if (!rule.active) return emptyList()
-        val result = ArrayList<LocalDateTime>()
-        var n = rule.postedCount
-        while (result.size < max) {
-            val at = occurrence(rule.startAt, rule.frequency, rule.interval, n)
-            if (at > now) break
-            result += at
-            n++
-        }
-        return result
-    }
-
-    /** The transaction a rule adds for the occurrence at [at]. */
-    fun toTransaction(rule: RecurringRule, at: LocalDateTime, amount: Long = rule.amount): Transaction = Transaction(
-        type = rule.type,
-        amount = amount,
-        accountId = rule.accountId,
-        toAccountId = if (rule.type == TransactionType.TRANSFER) rule.toAccountId else null,
-        categoryId = if (rule.type == TransactionType.TRANSFER) null else rule.categoryId,
-        isRefund = rule.type == TransactionType.EXPENSE && rule.isRefund,
-        occurredAt = at,
-        note = rule.note,
-        payee = rule.payee,
-        recurringId = rule.id,
-    )
 }

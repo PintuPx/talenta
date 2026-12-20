@@ -54,6 +54,7 @@ class SettingsViewModelDeviceLockTest {
             files[target] = bytes
         }
         override suspend fun read(source: String): ByteArray = files[source] ?: throw java.io.IOException("missing")
+        override suspend fun delete(target: String) { files.remove(target) }
     }
 
     private val clock = Clock.fixed(Instant.parse("2026-11-20T10:00:00Z"), ZoneOffset.UTC)
@@ -88,7 +89,9 @@ class SettingsViewModelDeviceLockTest {
         collectScope.launch(start = CoroutineStart.UNDISPATCHED) {
             messages.messages.collect { received.add(it.text) }
         }
-        viewModel = SettingsViewModel(settings, repos.backup(storage, settings, images), repos.maintenance(images), messages, bugReports, crashProvider)
+        viewModel = SettingsViewModel(settings, repos.backup(storage, settings, images), repos.maintenance(images), messages, bugReports, crashProvider,
+            BackupJobState(), CoroutineScope(Dispatchers.Unconfined + SupervisorJob()),
+        )
     }
 
     @After
@@ -143,6 +146,7 @@ class SettingsViewModelDeviceLockTest {
             TestRepositories(db, clock).backup(storage, settings, BillImageStore(ApplicationProvider.getApplicationContext())),
             com.homebudget.app.data.repository.DataMaintenanceRepository(db, clock, BillImageStore(ApplicationProvider.getApplicationContext()), writer),
             messages, bugReports, crashProvider,
+            BackupJobState(), CoroutineScope(Dispatchers.Unconfined + SupervisorJob()),
         )
         runBlocking { bugReports.save(com.homebudget.app.domain.bugreport.BugReportDraft(whatHappened = "made up")) }
         val accountsBefore = runBlocking { db.accountDao().getAll().size }

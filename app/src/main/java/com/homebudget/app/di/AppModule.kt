@@ -32,14 +32,37 @@ import com.homebudget.app.domain.monthclose.MonthLockRepository
 import com.homebudget.app.domain.investment.InvestmentRepository
 import com.homebudget.app.domain.backup.BackupStorage
 import com.homebudget.app.data.settings.SpaceProvider
+import com.homebudget.app.data.time.ClockTodayProvider
+import com.homebudget.app.data.time.TodayProvider
 import dagger.Binds
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import java.time.Clock
+import javax.inject.Qualifier
 import javax.inject.Singleton
+
+/**
+ * A [CoroutineScope] that lives as long as the app process: work that must finish after the screen or view model
+ * that started it is gone (e.g. the widget and launcher icon update when the app goes to the background, row 247).
+ */
+@Qualifier
+@Retention(AnnotationRetention.BINARY)
+annotation class ApplicationScope
+
+/**
+ * The dispatcher for blocking work (file and JSON work of backups, Clear all data; rows 234, 240). Repositories take
+ * it as a constructor parameter defaulting to `Dispatchers.IO`, so tests pass their test dispatcher.
+ */
+@Qualifier
+@Retention(AnnotationRetention.BINARY)
+annotation class IoDispatcher
 
 @Module
 @InstallIn(SingletonComponent::class)
@@ -60,7 +83,23 @@ object AppModule {
 
     @Provides
     @Singleton
-    fun provideClock(): Clock = Clock.systemDefaultZone()
+    fun provideClock(): Clock = DeviceZoneClock
+
+    /** Reads the device zone on every call, so a time-zone change moves "today" (row 233). */
+    private object DeviceZoneClock : Clock() {
+        override fun getZone(): java.time.ZoneId = java.time.ZoneId.systemDefault()
+        override fun withZone(zone: java.time.ZoneId): Clock = system(zone)
+        override fun instant(): java.time.Instant = java.time.Instant.now()
+    }
+
+    @Provides
+    @Singleton
+    @ApplicationScope
+    fun provideApplicationScope(): CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    @Provides
+    @IoDispatcher
+    fun provideIoDispatcher(): CoroutineDispatcher = Dispatchers.IO
 }
 
 @Module
@@ -98,6 +137,10 @@ abstract class BindingsModule {
 
     @Binds
     abstract fun bindCurrencyProvider(impl: SettingsCurrencyProvider): CurrencyProvider
+
+    /** Today's date as a flow that moves at midnight (row 233). */
+    @Binds
+    abstract fun bindTodayProvider(impl: ClockTodayProvider): TodayProvider
 
     /** Swap this binding to plug in a different backup destination (e.g. a cloud provider). */
     @Binds

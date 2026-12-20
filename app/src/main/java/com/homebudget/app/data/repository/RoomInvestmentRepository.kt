@@ -31,7 +31,7 @@ class RoomInvestmentRepository @Inject constructor(
     override fun observeLatestValues(): Flow<List<InvestmentValue>> =
         spaceProvider.current.flatMapLatest { space ->
             dao.observeLatestInSpace(space == Space.PRIVATE)
-                .map { rows -> rows.map { it.toDomain() } }
+                .map { rows -> rows.map { it.toDomain(clock.zone) } }
         }
 
     override suspend fun recordValue(accountId: Long, valueMinor: Long) = db.withTransaction {

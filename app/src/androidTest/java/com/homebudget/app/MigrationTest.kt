@@ -3,13 +3,22 @@ package com.homebudget.app
 import androidx.room.Room
 import androidx.room.testing.MigrationTestHelper
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.test.platform.app.InstrumentationRegistry
 import com.homebudget.app.data.db.AppDatabase
+import com.homebudget.app.domain.model.Frequency
+import com.homebudget.app.domain.model.TransactionType
+import com.homebudget.app.domain.recurring.AmountMode
+import com.homebudget.app.domain.recurring.ExecutionMode
+import com.homebudget.app.domain.recurring.LegacyRule
+import com.homebudget.app.domain.recurring.LegacyRuleMapping
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.time.LocalDateTime
+import java.time.ZoneOffset
 
 /**
  * Validates every exported schema version migrates to the current one with the registered migrations.
@@ -317,6 +326,226 @@ class MigrationTest {
         // The new foreign key works: a rule can be inserted and linked.
         db.execSQL("INSERT INTO recurring_rules (id, type, amount, account_id, to_account_id, category_id, is_refund, note, payee, frequency, repeat_interval, start_at, posted_count, active, created_at, updated_at) VALUES (1,'EXPENSE',500,1,NULL,1,0,'','Rent','MONTHLY',1,1763000000,0,1,0,0)")
         db.execSQL("UPDATE transactions SET recurring_id = 1 WHERE id = 1")
+        db.close()
+    }
+
+    // ---------------------------------------------------------------- v6 -> v7 (0.5.0)
+
+    private fun floating(t: LocalDateTime): Long = t.toEpochSecond(ZoneOffset.UTC)
+
+    // Made-up v6 data: a fixed monthly rule on the 31st (5 posted), a changing-amount private weekly rule (0 posted),
+    // a paused rule (3 posted), and one rule with no linked entry; two entries linked to rules, one not linked.
+    private val m67Rule1Start = LocalDateTime.of(2026, 1, 31, 9, 0)
+    private val m67Rule2Start = LocalDateTime.of(2026, 3, 2, 8, 30)
+    private val m67Rule3Start = LocalDateTime.of(2026, 2, 10, 18, 0)
+
+    private fun createV6Fixture(name: String): SupportSQLiteDatabase = helper.createDatabase(name, 6).apply {
+        execSQL("INSERT INTO accounts (id, name, type, opening_balance, include_in_total, archived, sort_order, created_at, updated_at, uid, is_private) VALUES (1,'Cash','CASH',1000,1,0,0,0,0,'cash-uid',0)")
+        execSQL("INSERT INTO accounts (id, name, type, opening_balance, include_in_total, archived, sort_order, created_at, updated_at, uid, is_private) VALUES (2,'Card','CREDIT_CARD',-300,1,0,1,0,0,'card-uid',0)")
+        execSQL("INSERT INTO categories (id, name, kind, icon_key, color_argb, sort_order, active, created_at, updated_at, parent_id, uid) VALUES (1,'Rent','EXPENSE','home',4281236786,0,1,0,0,NULL,'rent-cat-uid')")
+        val cols = "id, type, amount, account_id, to_account_id, category_id, is_refund, note, payee, frequency, repeat_interval, " +
+            "start_at, posted_count, active, created_at, updated_at, uid, is_private, amount_changes"
+        execSQL("INSERT INTO recurring_rules ($cols) VALUES (1,'EXPENSE',50000,1,NULL,1,0,'flat','Landlord','MONTHLY',1,${floating(m67Rule1Start)},5,1,10,20,'rule-1-uid',0,0)")
+        execSQL("INSERT INTO recurring_rules ($cols) VALUES (2,'EXPENSE',1200,2,NULL,1,0,'','Gym','WEEKLY',2,${floating(m67Rule2Start)},0,1,11,21,'rule-2-uid',1,1)")
+        execSQL("INSERT INTO recurring_rules ($cols) VALUES (3,'TRANSFER',700,1,2,NULL,0,'','','YEARLY',1,${floating(m67Rule3Start)},3,0,12,1234567,'rule-3-uid',0,0)")
+        val tcols = "id, type, amount, account_id, to_account_id, category_id, is_refund, occurred_at, note, payee, created_at, updated_at, bill_id, recurring_id, uid, is_private"
+        execSQL("INSERT INTO transactions ($tcols) VALUES (1,'EXPENSE',50000,1,NULL,1,0,1763000000,'','Landlord',0,0,NULL,1,'tx-1-uid',0)")
+        execSQL("INSERT INTO transactions ($tcols) VALUES (2,'TRANSFER',700,1,2,NULL,0,1763000100,'','',0,0,NULL,3,'tx-2-uid',0)")
+        execSQL("INSERT INTO transactions ($tcols) VALUES (3,'EXPENSE',250,1,NULL,1,0,1763000200,'lunch','Shop',0,0,NULL,NULL,'tx-3-uid',0)")
+    }
+
+    private fun SupportSQLiteDatabase.longs(sql: String): List<Long> =
+        query(sql).use { c -> buildList { while (c.moveToNext()) add(c.getLong(0)) } }
+
+    private fun SupportSQLiteDatabase.strings(sql: String): List<String> =
+        query(sql).use { c -> buildList { while (c.moveToNext()) add(c.getString(0)) } }
+
+    /** Everything the v6 -> v7 migration must give, whichever way foreign keys were set. */
+    private fun verifyV7Fixture(db: SupportSQLiteDatabase) {
+        // Headers: ids, uids, space and audit kept; Ask me first; tracked from the posted count; not deleted.
+        db.query(
+            "SELECT id, uid, is_private, created_at, updated_at, execution_mode, tracked_from_cycle, deleted_at, end_cycle " +
+                "FROM recurring_rules ORDER BY id",
+        ).use { c ->
+            val expected = listOf(
+                listOf(1L, "rule-1-uid", 0L, 10L, 20L, "ASK", 5L),
+                listOf(2L, "rule-2-uid", 1L, 11L, 21L, "ASK", 0L),
+                listOf(3L, "rule-3-uid", 0L, 12L, 1234567L, "ASK", 3L),
+            )
+            assertEquals(3, c.count)
+            expected.forEach { row ->
+                assertTrue(c.moveToNext())
+                assertEquals(row[0], c.getLong(0))
+                assertEquals(row[1], c.getString(1))
+                assertEquals(row[2], c.getLong(2))
+                assertEquals(row[3], c.getLong(3))
+                assertEquals(row[4], c.getLong(4))
+                assertEquals(row[5], c.getString(5))
+                assertEquals(row[6], c.getLong(6))
+                assertTrue(c.isNull(7))
+                assertTrue(c.isNull(8))
+            }
+        }
+
+        // The same result as the pure LegacyRuleMapping (one fixture compared: rule 2, changing amounts, and rule 3, paused).
+        fun legacy(rule: LegacyRule) = LegacyRuleMapping.map(rule)
+        val mapped1 = legacy(
+            LegacyRule(
+                TransactionType.EXPENSE, 50000, 1, null, 1, false, "flat", "Landlord", Frequency.MONTHLY, 1,
+                m67Rule1Start, 5, true, false, 20,
+            ),
+        )
+        val mapped2 = legacy(
+            LegacyRule(
+                TransactionType.EXPENSE, 1200, 2, null, 1, false, "", "Gym", Frequency.WEEKLY, 2,
+                m67Rule2Start, 0, true, true, 21,
+            ),
+        )
+        val mapped3 = legacy(
+            LegacyRule(
+                TransactionType.TRANSFER, 700, 1, 2, null, false, "", "", Frequency.YEARLY, 1,
+                m67Rule3Start, 3, false, false, 1234567,
+            ),
+        )
+        listOf(1L to mapped1, 2L to mapped2, 3L to mapped3).forEach { (ruleId, mapped) ->
+            db.query(
+                "SELECT effective_from_cycle, anchor_cycle, type, amount_mode, amount, account_id, to_account_id, category_id, " +
+                    "is_refund, note, payee, frequency, repeat_interval, start_at, bill_offset_days FROM recurring_rule_versions " +
+                    "WHERE rule_id = ?",
+                arrayOf<Any>(ruleId),
+            ).use { c ->
+                assertEquals("one version per rule", 1, c.count)
+                assertTrue(c.moveToFirst())
+                val v = mapped.version
+                assertEquals(0, c.getInt(0)); assertEquals(v.effectiveFrom, c.getInt(0))
+                assertEquals("anchor_cycle is 0 (G1)", 0, c.getInt(1)); assertEquals(v.anchorCycle, c.getInt(1))
+                assertEquals(v.type.name, c.getString(2))
+                assertEquals(v.amountMode.name, c.getString(3))
+                assertEquals(v.amount, c.getLong(4))
+                assertEquals(v.accountId, c.getLong(5))
+                assertEquals(v.toAccountId, if (c.isNull(6)) null else c.getLong(6))
+                assertEquals(v.categoryId, if (c.isNull(7)) null else c.getLong(7))
+                assertEquals(v.isRefund, c.getInt(8) != 0)
+                assertEquals(v.note, c.getString(9))
+                assertEquals(v.payee, c.getString(10))
+                assertEquals(v.frequency.name, c.getString(11))
+                assertEquals(v.interval, c.getInt(12))
+                assertEquals(floating(v.startAt), c.getLong(13))
+                assertTrue("no bill date", c.isNull(14)); assertEquals(null, v.billOffsetDays)
+            }
+        }
+        assertEquals(ExecutionMode.ASK, mapped1.mode)
+        assertEquals(AmountMode.VARIABLE, mapped2.version.amountMode)
+        assertEquals(1200L, mapped2.version.amount)
+
+        // Pauses: only the paused rule, open, from its next cycle, paused at its last update.
+        db.query("SELECT rule_id, from_cycle, to_cycle, paused_at, resumed_at FROM recurring_pauses").use { c ->
+            assertEquals(1, c.count)
+            assertTrue(c.moveToFirst())
+            val pause = mapped3.pause!!
+            assertEquals(3L, c.getLong(0))
+            assertEquals(3, c.getInt(1)); assertEquals(pause.fromCycle, c.getInt(1))
+            assertTrue(c.isNull(2)); assertEquals(null, pause.toCycle)
+            assertEquals(1234567L, c.getLong(3)); assertEquals(pause.pausedAt, c.getLong(3))
+            assertTrue(c.isNull(4))
+        }
+        assertEquals(null, mapped1.pause)
+        assertEquals(null, mapped2.pause)
+
+        // Links are kept; no cycle on old entries; the unlinked entry stays unlinked.
+        db.query("SELECT id, recurring_id, recurring_cycle FROM transactions ORDER BY id").use { c ->
+            assertEquals(3, c.count)
+            assertTrue(c.moveToNext()); assertEquals(1L, c.getLong(1)); assertTrue(c.isNull(2))
+            assertTrue(c.moveToNext()); assertEquals(3L, c.getLong(1)); assertTrue(c.isNull(2))
+            assertTrue(c.moveToNext()); assertTrue(c.isNull(1)); assertTrue(c.isNull(2))
+        }
+
+        // New tables start empty; card columns are null on existing accounts.
+        listOf("recurring_cycles", "recurring_rule_members").forEach { table ->
+            assertEquals(table, listOf(0L), db.longs("SELECT COUNT(*) FROM $table"))
+        }
+        db.query("SELECT credit_limit, balance_date, statement_day, payment_due_days, default_payment_account_uid FROM accounts").use { c ->
+            while (c.moveToNext()) (0..4).forEach { assertTrue(c.isNull(it)) }
+        }
+
+        // Indices of schema 7.
+        val indices = db.strings("SELECT name FROM sqlite_master WHERE type = 'index'").toSet()
+        listOf(
+            "index_transactions_recurring_id_recurring_cycle",
+            "index_recurring_rules_uid",
+            "index_recurring_rule_versions_rule_id_effective_from_cycle",
+            "index_recurring_rule_versions_account_id",
+            "index_recurring_rule_versions_to_account_id",
+            "index_recurring_rule_versions_category_id",
+            "index_recurring_rule_versions_uid",
+            "index_recurring_cycles_rule_id_cycle",
+            "index_recurring_cycles_uid",
+            "index_recurring_pauses_rule_id",
+            "index_recurring_pauses_uid",
+            "index_recurring_rule_members_uid",
+            "index_recurring_rule_members_rule_uid_person_uid",
+            "index_recurring_rule_members_person_uid",
+            "index_recurring_rule_members_is_private",
+        ).forEach { assertTrue("missing index $it", it in indices) }
+
+        // No leftovers and no broken links.
+        assertEquals(emptyList<String>(), db.strings("SELECT name FROM sqlite_temp_master WHERE name LIKE 'm67_%'"))
+        assertEquals(emptyList<String>(), db.strings("SELECT name FROM sqlite_master WHERE name = 'recurring_rules_new'"))
+        db.query("PRAGMA foreign_key_check").use { assertEquals("foreign_key_check must be empty", 0, it.count) }
+
+        // The unique (recurring_id, recurring_cycle) index works: a second entry for the same cycle is refused.
+        db.execSQL("UPDATE transactions SET recurring_cycle = 5 WHERE id = 1")
+        val duplicate = runCatching {
+            db.execSQL("UPDATE transactions SET recurring_id = 1, recurring_cycle = 5 WHERE id = 3")
+        }
+        assertTrue("one transaction per cycle", duplicate.isFailure)
+    }
+
+    /** v6 -> v7 as Room runs it on a device: foreign keys off during the migration; the result matches schema 7. */
+    @Test
+    fun migrate6To7BuildsVersionsPausesAndKeepsLinksWithForeignKeysOff() {
+        val name = "migration-6-7-fk-off"
+        createV6Fixture(name).close()
+        val db = helper.runMigrationsAndValidate(name, 7, true, AppDatabase.MIGRATION_6_7)
+        verifyV7Fixture(db)
+        db.close()
+    }
+
+    /**
+     * The same migration with `PRAGMA foreign_keys=ON` set before it runs: dropping the old rules table must not
+     * remove the links or cascade into the new rows. The schema itself is validated by the foreign-keys-off test.
+     */
+    @Test
+    fun migrate6To7GivesTheSameResultWithForeignKeysOn() {
+        val name = "migration-6-7-fk-on"
+        val db = createV6Fixture(name)
+        db.execSQL("PRAGMA foreign_keys=ON")
+        assertEquals(listOf(1L), db.longs("PRAGMA foreign_keys"))
+        db.beginTransaction()
+        try {
+            AppDatabase.MIGRATION_6_7.migrate(db)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        verifyV7Fixture(db)
+        db.close()
+    }
+
+    /** A v6 database with no repeating rules migrates to empty v7 tables and keeps its entries. */
+    @Test
+    fun migrate6To7WithoutRulesKeepsEntries() {
+        val name = "migration-6-7-no-rules"
+        helper.createDatabase(name, 6).apply {
+            execSQL("INSERT INTO accounts (id, name, type, opening_balance, include_in_total, archived, sort_order, created_at, updated_at, uid, is_private) VALUES (1,'Cash','CASH',1000,1,0,0,0,0,'cash-uid',0)")
+            execSQL("INSERT INTO categories (id, name, kind, icon_key, color_argb, sort_order, active, created_at, updated_at, parent_id, uid) VALUES (1,'Food','EXPENSE','groceries',4281236786,0,1,0,0,NULL,'food-uid')")
+            execSQL("INSERT INTO transactions (id, type, amount, account_id, to_account_id, category_id, is_refund, occurred_at, note, payee, created_at, updated_at, bill_id, recurring_id, uid, is_private) VALUES (1,'EXPENSE',250,1,NULL,1,0,1763000000,'','Shop',0,0,NULL,NULL,'tx-uid',0)")
+            close()
+        }
+        val db = helper.runMigrationsAndValidate(name, 7, true, AppDatabase.MIGRATION_6_7)
+        assertEquals(listOf(0L), db.longs("SELECT COUNT(*) FROM recurring_rules"))
+        assertEquals(listOf(0L), db.longs("SELECT COUNT(*) FROM recurring_rule_versions"))
+        assertEquals(listOf(250L), db.longs("SELECT amount FROM transactions WHERE id = 1"))
         db.close()
     }
 }

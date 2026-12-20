@@ -24,7 +24,10 @@ import androidx.compose.material.icons.filled.Receipt
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Savings
 import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
+import androidx.compose.runtime.LaunchedEffect
+import com.homebudget.app.BuildConfig
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -69,6 +72,23 @@ import com.homebudget.app.ui.common.TransactionRow
 import com.homebudget.app.ui.monthclose.MonthCloseReminderBanner
 import com.homebudget.app.ui.theme.LocalFinanceColors
 
+/** One-time notice on the first start after the upgrade when repeating transactions exist (M050-22, D3.7). */
+@Composable
+private fun UpgradeNoticeDialog(onOk: () -> Unit, onOpen: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onOk,
+        title = { Text("Repeating transactions now ask first") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("They are no longer added on their own. Due ones wait in Repeating transactions, where you can raise or skip them.")
+                Text("To add one automatically again, edit it and choose Automatically add.")
+            }
+        },
+        confirmButton = { TextButton(onClick = onOpen) { Text("Open repeating transactions") } },
+        dismissButton = { TextButton(onClick = onOk) { Text("OK") } },
+    )
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DashboardScreen(
@@ -83,6 +103,9 @@ fun DashboardScreen(
     vm: DashboardViewModel = hiltViewModel(),
 ) {
     val state by vm.state.collectAsStateWithLifecycle()
+    val upgradeNotice by vm.upgradeNotice.collectAsStateWithLifecycle()
+    LaunchedEffect(Unit) { vm.checkUpgradeNotice(BuildConfig.VERSION_CODE) }
+    if (upgradeNotice) UpgradeNoticeDialog(onOk = vm::dismissUpgradeNotice, onOpen = vm::openRepeatingFromNotice)
     Scaffold(
         topBar = { TopAppBar(title = { Text(stringResource(R.string.app_name)) }) },
     ) { padding ->
@@ -322,7 +345,7 @@ private fun BudgetCard(state: DashboardUiState, onClick: () -> Unit, onUseSugges
             val effective = state.effectiveBudget
             val usage = state.effectiveUsage
             if (effective == null && state.categoryBudgetCount == 0) {
-                if (state.month == YearMonth.now()) {
+                if (state.isCurrentMonth) {
                     SetBudgetPrompt(suggestion = null, months = 0, onUse = null, onEnter = onClick)
                 } else {
                     Text("No budget for this month. Tap to set monthly limits.", color = MaterialTheme.colorScheme.onSurfaceVariant)

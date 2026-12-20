@@ -32,9 +32,9 @@ import com.homebudget.app.domain.model.AccountType
 import com.homebudget.app.domain.model.CategoryKind
 import com.homebudget.app.domain.model.ExpenseLine
 import com.homebudget.app.domain.model.Frequency
-import com.homebudget.app.domain.model.RecurringRule
 import com.homebudget.app.domain.model.Transaction
 import com.homebudget.app.domain.model.TransactionType
+import com.homebudget.app.domain.recurring.RuleDraft
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.After
@@ -328,10 +328,10 @@ class ExpenseLinesRepositoryTest {
     fun `lines on a repeating expense are refused`() = runTest {
         val veg = cat("Vegetables")
         val recurring = RecurringRepository(db, transactions, clock, repos.writer, monthLocks = repos.monthLocks)
-        val ruleId = recurring.save(
-            RecurringRule(
+        val ruleId = recurring.saveRule(
+            RuleDraft(
                 type = TransactionType.EXPENSE, amount = 5_000, accountId = cashId(), categoryId = veg,
-                frequency = Frequency.MONTHLY, startAt = LocalDateTime.of(2027, 1, 1, 9, 0),
+                frequency = Frequency.MONTHLY, firstDue = LocalDateTime.of(2027, 1, 1, 9, 0),
             ),
         )
         expectRefused("A repeating entry can't have items") {
@@ -628,8 +628,6 @@ class ExpenseLinesRepositoryTest {
 
         val found = transactions.observeFiltered(TransactionFilter(query = "drumst")).first()
         assertEquals(listOf(id), found.map { it.id })
-        val anySpace = db.transactionDao().observeFiltered(null, null, null, null, null, "drumst", 0).first()
-        assertEquals(listOf(id), anySpace.map { it.id })
         assertTrue(transactions.observeFiltered(TransactionFilter(query = "no such item")).first().isEmpty())
     }
 }

@@ -36,9 +36,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.homebudget.app.domain.money.MoneyFormatter
 import java.time.LocalDate
@@ -165,7 +167,15 @@ fun SelectField(
     showArrow: Boolean = true,
     /** Set when the field cannot be changed (for example a closed month): the tap does nothing and this is read out. */
     readOnlyReason: String? = null,
+    /** A one-line caption under the value; [error] replaces it. */
+    supporting: String? = null,
+    /** A long value wraps instead of being cut. */
+    wrap: Boolean = false,
+    /** What TalkBack reads for the value instead of the text shown; the label and any [error] are read with it. */
+    spokenValue: String? = null,
 ) {
+    // A content description replaces everything else TalkBack would read, so it carries the label and error too.
+    val spoken = spokenValue?.let { listOfNotNull(label, it, error).joinToString(", ") }
     Box(if (readOnlyReason != null) modifier.semantics(mergeDescendants = true) { stateDescription = readOnlyReason } else modifier) {
         OutlinedTextField(
             value = value,
@@ -175,15 +185,20 @@ fun SelectField(
             leadingIcon = leading,
             trailingIcon = if (showArrow) ({ Icon(Icons.Filled.ArrowDropDown, contentDescription = null) }) else null,
             isError = error != null,
-            supportingText = error?.let { { Text(it) } },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
+            supportingText = when {
+                error != null -> ({ Text(error) })
+                supporting != null -> ({ Text(supporting, maxLines = 1, overflow = TextOverflow.Ellipsis) })
+                else -> null
+            },
+            singleLine = !wrap,
+            modifier = Modifier.fillMaxWidth()
+                .then(if (spoken != null) Modifier.semantics { contentDescription = spoken } else Modifier),
         )
         // Transparent overlay captures taps for the whole field (TextField would swallow them otherwise).
         Box(
             Modifier
                 .matchParentSize()
-                .padding(top = 8.dp, bottom = if (error != null) 24.dp else 0.dp)
+                .padding(top = 8.dp, bottom = if (error != null || supporting != null) 24.dp else 0.dp)
                 .clickable(enabled = readOnlyReason == null, role = Role.DropdownList, onClickLabel = "Choose $label", onClick = onClick),
         )
     }

@@ -6,7 +6,6 @@ import com.homebudget.app.domain.model.ExpenseLine
 import com.homebudget.app.domain.model.Transaction
 import com.homebudget.app.domain.model.TransactionType
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Test
 import java.time.LocalDateTime
 import java.time.YearMonth
@@ -106,25 +105,5 @@ class ReportsTest {
         assertEquals(listOf(CategorySpend(11, 8_000)), result)
         val other = Reports.spendingWithin(listOf(split, plainInGroup), DateRange.month(nov), 20L, rollUpTwo)
         assertEquals(listOf(CategorySpend(21, 3_000)), other)
-    }
-
-    @Test
-    fun `savingsRatePercent is null without income`() {
-        assertNull(Reports.savingsRatePercent(0, 5_000))
-        assertNull(Reports.savingsRatePercent(-1, 0))
-    }
-
-    @Test
-    fun `savingsRatePercent can be negative`() {
-        assertEquals(-50, Reports.savingsRatePercent(10_000, 15_000))
-    }
-
-    @Test
-    fun `savingsRatePercent truncates toward zero`() {
-        assertEquals(33, Reports.savingsRatePercent(300, 200)) // 33.33
-        assertEquals(66, Reports.savingsRatePercent(300, 101)) // 66.33
-        assertEquals(-33, Reports.savingsRatePercent(300, 400)) // -33.33 -> -33
-        assertEquals(100, Reports.savingsRatePercent(1_000, 0))
-        assertEquals(0, Reports.savingsRatePercent(1_000, 1_000))
     }
 }

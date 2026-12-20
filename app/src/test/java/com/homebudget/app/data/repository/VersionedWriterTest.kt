@@ -7,6 +7,13 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.homebudget.app.data.db.AppDatabase
 import com.homebudget.app.data.db.AccountEntity
 import com.homebudget.app.data.db.EntityVersionEntity
+import com.homebudget.app.data.db.FamilyPersonEntity
+import com.homebudget.app.data.db.FloatingTime
+import com.homebudget.app.data.db.RecurringCycleEntity
+import com.homebudget.app.data.db.RecurringPauseEntity
+import com.homebudget.app.data.db.RecurringRuleEntity
+import com.homebudget.app.data.db.RecurringRuleMemberEntity
+import com.homebudget.app.data.db.RecurringRuleVersionEntity
 import com.homebudget.app.data.db.MonthLockEntity
 import com.homebudget.app.data.db.SeedDefaultsCallback
 import com.homebudget.app.data.db.TransactionEntity
@@ -17,6 +24,9 @@ import com.homebudget.app.data.settings.SpaceProvider
 import com.homebudget.app.domain.family.FamilyRole
 import com.homebudget.app.domain.model.AccountType
 import com.homebudget.app.domain.model.CategoryKind
+import com.homebudget.app.domain.model.Frequency
+import com.homebudget.app.domain.recurring.AmountMode
+import com.homebudget.app.domain.recurring.CycleState
 import com.homebudget.app.domain.model.TransactionType
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -33,6 +43,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.time.Clock
 import java.time.Instant
+import java.time.LocalDateTime
 import java.time.YearMonth
 import java.time.ZoneOffset
 
@@ -328,6 +339,134 @@ class VersionedWriterTest {
         assertTrue(sharedTombstone?.snapshot?.contains("tombstone") == true)
         assertEquals(1, privateSnapshot?.version)
         assertFalse(privateSnapshot?.deleted ?: true)
+    }
+
+    @Test
+    fun aReviewersMoveToSharedWaitsForTheAdminAndAMoveToPrivateIsTheirOwn() = runTest {
+        identity.value = WriteIdentity("reviewer", "Reviewer", FamilyRole.REVIEWER, AppMode.SHARED)
+
+        // Shared to private: the Reviewer's own private data, applied at once.
+        assertEquals(
+            WriteResult.APPLIED,
+            writer.apply(change("to-private", isPrivate = true, kind = "MAKE_PRIVATE", sourceIsPrivate = false)),
+        )
+        assertEquals(1, db.entityVersionDao().latestApprovedForSpace("transaction", "to-private", true)?.version)
+
+        // Private to shared: waits for the Admin (D3.13); nothing is written to either space yet.
+        space.value.value = Space.PRIVATE
+        assertEquals(
+            WriteResult.PENDING_APPROVAL,
+            writer.apply(change("to-shared", isPrivate = false, kind = "MAKE_SHARED", sourceIsPrivate = true)),
+        )
+        val pending = db.entityVersionDao().getPendingForEntity("transaction", "to-shared")
+        assertEquals(listOf("MAKE_SHARED"), pending.map { it.kind })
+        assertNull(db.entityVersionDao().latestApprovedForSpace("transaction", "to-shared", false))
+        assertNull(db.entityVersionDao().latestApprovedForSpace("transaction", "to-shared", true))
+
+        // The Admin's own move to shared is applied: a shared version and a tombstone in the private space.
+        identity.value = WriteIdentity("admin", "Admin", FamilyRole.ADMIN, AppMode.SHARED)
+        assertEquals(
+            WriteResult.APPLIED,
+            writer.apply(change("admin-to-shared", isPrivate = false, kind = "MAKE_SHARED", sourceIsPrivate = true)),
+        )
+        assertEquals(1, db.entityVersionDao().latestApprovedForSpace("transaction", "admin-to-shared", false)?.version)
+        assertTrue(db.entityVersionDao().latestApprovedForSpace("transaction", "admin-to-shared", true)?.deleted == true)
+    }
+
+    @Test
+    fun anEditThatChangesNothingWritesNoVersionButARealChangeDoes() = runTest {
+        val account = AccountEntity(
+            name = "Fake Wallet", type = AccountType.CASH, openingBalance = 1_000, includeInTotal = true,
+            archived = false, sortOrder = 60, createdAt = clock.millis(), updatedAt = clock.millis(), uid = "acc-nochange",
+        )
+        val stored = account.copy(id = db.accountDao().insert(account))
+        assertEquals(WriteResult.APPLIED, writer.apply(writer.change("account", stored.uid, false, "ADD", stored) {}))
+        val dao = db.entityVersionDao()
+        assertEquals(1, dao.latestApprovedForSpace("account", stored.uid, false)?.version)
+
+        // Saved again as it is, only the update time differs: no version.
+        val touched = stored.copy(updatedAt = clock.millis() + 5_000)
+        assertEquals(
+            WriteResult.APPLIED,
+            writer.apply(writer.change("account", stored.uid, false, "EDIT", touched) { db.accountDao().update(touched) }),
+        )
+        assertEquals(1, dao.latestApprovedForSpace("account", stored.uid, false)?.version)
+        assertEquals(1, dao.getAll().count { it.entityUid == stored.uid })
+
+        // A bulk change that leaves it as it is writes nothing either.
+        writer.applyBulk(listOf(writer.change("account", stored.uid, false, "EDIT", touched) { db.accountDao().update(touched) }))
+        assertEquals(1, dao.getAll().count { it.entityUid == stored.uid })
+
+        // A real change is a version.
+        val renamed = touched.copy(name = "Fake Purse")
+        writer.apply(writer.change("account", stored.uid, false, "EDIT", renamed) { db.accountDao().update(renamed) })
+        assertEquals(2, dao.latestApprovedForSpace("account", stored.uid, false)?.version)
+
+        // A Reviewer's edit that changes nothing is not sent for approval.
+        identity.value = WriteIdentity("reviewer", "Reviewer", FamilyRole.REVIEWER, AppMode.SHARED)
+        val same = renamed.copy(updatedAt = clock.millis() + 9_000)
+        assertEquals(
+            WriteResult.APPLIED,
+            writer.apply(writer.change("account", stored.uid, false, "EDIT", same) { db.accountDao().update(same) }),
+        )
+        assertTrue(dao.getPendingForEntity("account", stored.uid).isEmpty())
+    }
+
+    @Test
+    fun repeatingRuleEntitiesAreVersionedAndOnlyTheRuleHeaderIsSnapshotFormat2() = runTest {
+        val now = clock.millis()
+        val ruleId = db.recurringDao().insert(RecurringRuleEntity(uid = "rule-h", createdAt = now, updatedAt = now))
+        val rule = db.recurringDao().getById(ruleId)!!
+        val version = RecurringRuleVersionEntity(
+            uid = "rule-h-v0", ruleId = ruleId, effectiveFromCycle = 0, anchorCycle = 0,
+            type = TransactionType.EXPENSE, amountMode = AmountMode.FIXED, amount = 5_000,
+            accountId = db.accountDao().getAll().first().id, toAccountId = null,
+            categoryId = db.categoryDao().getAll().first { it.kind == CategoryKind.EXPENSE }.id,
+            isRefund = false, note = "", payee = "Fake Rent", frequency = Frequency.MONTHLY, interval = 1,
+            startAt = FloatingTime.toStored(LocalDateTime.of(2027, 1, 5, 9, 0)), billOffsetDays = null, createdAt = now,
+        )
+        val cycle = RecurringCycleEntity(uid = "rule-h-c1", ruleId = ruleId, cycle = 1, state = CycleState.SKIPPED, createdAt = now, updatedAt = now)
+        val pause = RecurringPauseEntity(uid = "rule-h-p1", ruleId = ruleId, fromCycle = 2, toCycle = null, pausedAt = now, resumedAt = null)
+        db.recurringDao().insertVersion(version)
+        db.recurringDao().insertCycle(cycle)
+        db.recurringDao().insertPause(pause)
+        val personId = db.familyAllocationDao().insertPerson(
+            FamilyPersonEntity(name = "Fake Person", active = true, createdAt = now, updatedAt = now, uid = "person-h"),
+        )
+        check(personId > 0)
+        val member = RecurringRuleMemberEntity(uid = "rule-h-m1", ruleUid = rule.uid, personUid = "person-h")
+        db.recurringDao().insertMember(member)
+
+        listOf(
+            Triple("recurring_rule", rule.uid, rule as Any),
+            Triple("recurring_rule_version", version.uid, version as Any),
+            Triple("recurring_cycle", cycle.uid, cycle as Any),
+            Triple("recurring_pause", pause.uid, pause as Any),
+            Triple("recurring_rule_member", member.uid, member as Any),
+        ).forEach { (type, uid, entity) ->
+            assertEquals(type, WriteResult.APPLIED, writer.apply(writer.change(type, uid, false, "ADD", entity) {}))
+        }
+
+        val all = db.entityVersionDao().getAll()
+        assertEquals(2, all.single { it.entityType == "recurring_rule" }.snapshotFormat)
+        listOf("recurring_rule_version", "recurring_cycle", "recurring_pause", "recurring_rule_member").forEach { type ->
+            assertEquals(type, 1, all.single { it.entityType == type }.snapshotFormat)
+        }
+        assertTrue(all.single { it.entityType == "recurring_rule" }.snapshot.contains("executionMode"))
+        assertTrue(all.single { it.entityType == "recurring_rule_version" }.snapshot.contains("\"ruleUid\":\"rule-h\""))
+
+        // The rule saved again as it is writes no version.
+        writer.apply(writer.change("recurring_rule", rule.uid, false, "EDIT", rule) { db.recurringDao().update(rule) })
+        assertEquals(1, db.entityVersionDao().getAll().count { it.entityType == "recurring_rule" })
+
+        // A shared rule's person cannot be written from the private space, and the other way round.
+        val privateMember = member.copy(uid = "rule-h-m2", isPrivate = true)
+        try {
+            writer.apply(writer.change("recurring_rule_member", privateMember.uid, true, "ADD", privateMember) {})
+            fail("a private person row must not be written in the shared space")
+        } catch (expected: IntegrityException) {
+            assertEquals("This entry is not in the currently selected space.", expected.message)
+        }
     }
 
     private suspend fun change(

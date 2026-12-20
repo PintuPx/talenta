@@ -178,6 +178,7 @@ class CategoryReorderTest {
             val files = HashMap<String, ByteArray>()
             override suspend fun write(target: String, bytes: ByteArray) { files[target] = bytes }
             override suspend fun read(source: String): ByteArray = files.getValue(source)
+            override suspend fun delete(target: String) { files.remove(target) }
         }
         val settings = SettingsRepository(PreferenceDataStoreFactory.create(scope = dsScope) { File(tmp.root, "s.preferences_pb") })
         val backup = repos.backup(storage, settings, BillImageStore(ApplicationProvider.getApplicationContext()))

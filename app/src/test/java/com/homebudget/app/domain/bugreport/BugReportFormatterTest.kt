@@ -25,7 +25,7 @@ class BugReportFormatterTest {
             Expected
             It saves
 
-            App: 0.3.0 (30)
+            Version: 0.3.0 · build 30
             Android: 14 (SDK 34)
             Phone: Google Pixel 8
         """.trimIndent()
@@ -34,7 +34,7 @@ class BugReportFormatterTest {
 
     @Test
     fun crashTextOnlyWhenTickedAndPresent() {
-        val crash = "Talenta crash report\nApp: 0.3.0 (30)"
+        val crash = "Talenta crash report\nVersion: 0.3.0 · build 30"
         val ticked = draft.copy(includeCrashReport = true)
         assertTrue(BugReportFormatter.format(ticked, info, crash).endsWith("\n\nCrash report\n$crash"))
         assertFalse(BugReportFormatter.format(draft, info, crash).contains("Crash report"))

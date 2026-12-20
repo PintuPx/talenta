@@ -1,5 +1,6 @@
 package com.homebudget.app.ui.edit
 
+import android.content.res.Configuration
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -10,13 +11,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
@@ -60,7 +61,6 @@ import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -76,10 +76,8 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.layout.positionInParent
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -93,6 +91,20 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.homebudget.app.FeatureFlags
+import com.homebudget.app.domain.recurring.AmountMode
+import com.homebudget.app.domain.recurring.ExecutionMode
+import com.homebudget.app.ui.common.help.HelpIcon
+import com.homebudget.app.ui.common.help.HelpIds
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Payments
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.RadioButton
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
+import java.time.LocalDate
 import com.homebudget.app.domain.model.AccountType
 import com.homebudget.app.data.repository.TransactionRepository
 import com.homebudget.app.domain.finance.FinanceRules
@@ -111,6 +123,8 @@ import com.homebudget.app.ui.common.itemSheetTitle
 import com.homebudget.app.ui.common.quantitySuffix
 import androidx.compose.material.icons.filled.Inventory2
 import com.homebudget.app.ui.common.AmountOperatorRow
+import com.homebudget.app.ui.common.AmountOperatorRowUnderField
+import com.homebudget.app.ui.common.isKeyboardDocked
 import com.homebudget.app.ui.common.CategoryBadge
 import com.homebudget.app.ui.common.CategoryIcons
 import com.homebudget.app.ui.common.CategoryPanel
@@ -121,10 +135,12 @@ import com.homebudget.app.ui.common.EmptyState
 import com.homebudget.app.ui.common.LoadingState
 import com.homebudget.app.ui.common.LocalMoneyFormatter
 import com.homebudget.app.ui.common.SelectField
+import com.homebudget.app.domain.category.categoryNames
 import com.homebudget.app.ui.common.amountPreview
 import com.homebudget.app.ui.common.icon
 import com.homebudget.app.ui.common.rememberAmountInputController
 import com.homebudget.app.ui.monthclose.LockedMonthNotice
+import com.homebudget.app.ui.common.RepeatingName
 import com.homebudget.app.ui.theme.LocalFinanceColors
 import com.homebudget.app.ui.transactions.typeLabel
 import kotlinx.coroutines.launch
@@ -153,6 +169,7 @@ fun EditTransactionScreen(
     val state by vm.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     var confirmDelete by rememberSaveable { mutableStateOf(false) }
+    var moveMenuOpen by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(vm) { vm.done.collect { onDone() } }
     LaunchedEffect(billChanged) {
         if (billChanged) { vm.reloadAfterBillChange(); onBillChangedHandled() }
@@ -171,6 +188,8 @@ fun EditTransactionScreen(
                     title = {
                         Text(
                             when {
+                                state.isCardPayment -> "Record payment"
+                                state.isRaise -> "Raise transaction"
                                 state.isRule -> "Repeating transaction"
                                 state.isEdit -> "Edit transaction"
                                 else -> "New transaction"
@@ -187,6 +206,18 @@ fun EditTransactionScreen(
                             }) { Text("History") }
                             IconButton(onClick = requestDuplicate) {
                                 Icon(Icons.Filled.ContentCopy, contentDescription = "Duplicate transaction")
+                            }
+                            Box {
+                                IconButton(onClick = { moveMenuOpen = true }, modifier = Modifier.testTag("moreMenu")) {
+                                    Icon(Icons.Filled.MoreVert, contentDescription = "More actions")
+                                }
+                                DropdownMenu(expanded = moveMenuOpen, onDismissRequest = { moveMenuOpen = false }) {
+                                    DropdownMenuItem(
+                                        text = { Text(if (state.inPrivateSpace) "Move to shared" else "Make private") },
+                                        onClick = { moveMenuOpen = false; vm.requestMove() },
+                                        modifier = Modifier.testTag("moveEntry"),
+                                    )
+                                }
                             }
                         }
                     },
@@ -209,7 +240,7 @@ fun EditTransactionScreen(
                         onDate = vm::setDate, onTime = vm::setTime, onNote = vm::setNote, onPayee = vm::setPayee,
                         onToggleFamilyMember = vm::toggleFamilyMember, onToggleFamilyTag = vm::toggleFamilyTag,
                         onSave = vm::save, onManageCategories = onManageCategories, onOpenBill = onOpenBill,
-                        onRepeat = vm::setRepeat, onAmountChanges = vm::setAmountChanges, onOpenRecurring = onOpenRecurring,
+                        onRepeat = vm::setRepeat, onOpenRecurring = onOpenRecurring,
                         onManageMembers = onManageMembers,
                         onDelete = { confirmDelete = true },
                         onOptionalExpanded = vm::setOptionalExpanded,
@@ -220,6 +251,9 @@ fun EditTransactionScreen(
                         onMissedAddAndSave = vm::addMissedItemAndSave, onMissedAdd = vm::addMissedItem,
                         onUseLinesTotal = vm::useLinesTotal, onConfirmDuplicate = vm::confirmDuplicate,
                         onDismissDialog = vm::dismissDialog,
+                        onAmountMode = vm::setAmountMode, onExecutionMode = vm::setExecutionMode, onBillOffset = vm::setBillOffsetDays,
+                        onFullOutstanding = vm::fillFullOutstanding, onPause = vm::pauseRule, onResume = vm::resumeRule,
+                        onConfirmRuleChanges = vm::confirmRuleChanges,
                     ),
                     modifier = Modifier.padding(padding),
                 )
@@ -242,6 +276,20 @@ fun EditTransactionScreen(
             },
             dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
         )
+    } else if (confirmDelete && state.isRule && state.ruleOutstanding.isNotEmpty()) {
+        // M050-21: outstanding items are kept (can still be raised) or skipped.
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text(if (state.ruleName.isBlank() || state.ruleName == RepeatingName.FALLBACK) "Delete repeating transaction?" else "Delete ${state.ruleName}?") },
+            text = { Text(outstandingText(state.ruleOutstanding)) },
+            confirmButton = {
+                Column(horizontalAlignment = Alignment.End) {
+                    TextButton(onClick = { confirmDelete = false; vm.delete(keepOutstanding = true) }, modifier = Modifier.testTag("deleteKeep")) { Text("Keep them") }
+                    TextButton(onClick = { confirmDelete = false; vm.delete(keepOutstanding = false) }, modifier = Modifier.testTag("deleteSkip")) { Text("Skip them") }
+                    TextButton(onClick = { confirmDelete = false }, modifier = Modifier.testTag("deleteCancel")) { Text("Cancel") }
+                }
+            },
+        )
     } else if (confirmDelete) {
         ConfirmDialog(
             title = if (state.isRule) "Delete repeating transaction?" else "Delete transaction?",
@@ -252,6 +300,36 @@ fun EditTransactionScreen(
             onDismiss = { confirmDelete = false },
         )
     }
+
+    state.moveDialog?.let { d ->
+        AlertDialog(
+            onDismissRequest = vm::dismissMoveDialog,
+            title = { Text(d.title) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(d.message)
+                    d.others.forEach { Text(it) }
+                    d.footer?.let { Text(it) }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = if (d.refusal) vm::dismissMoveDialog else vm::confirmMove, modifier = Modifier.testTag("moveConfirm")) {
+                    Text(if (d.refusal) "OK" else if (d.toPrivate) "Make private" else "Move to shared")
+                }
+            },
+            dismissButton = if (d.refusal) null else ({
+                TextButton(onClick = vm::dismissMoveDialog, modifier = Modifier.testTag("moveCancel")) { Text("Cancel") }
+            }),
+        )
+    }
+}
+
+/** "2 outstanding items: Thu, 5 Nov 2026 and Sat, 5 Dec 2026. Transactions already added are kept." */
+internal fun outstandingText(dates: List<LocalDate>): String {
+    val days = dates.map { it.format(DateFormats.dayHeader) }
+    val joined = if (days.size == 1) days[0] else days.dropLast(1).joinToString(", ") + " and " + days.last()
+    val head = if (days.size == 1) "1 outstanding item" else "${days.size} outstanding items"
+    return "$head: $joined. Transactions already added are kept."
 }
 
 /**
@@ -337,7 +415,15 @@ data class EditFormActions(
     val onManageCategories: () -> Unit = {},
     val onOpenBill: (Long) -> Unit = {},
     val onRepeat: (RepeatOption?) -> Unit = {},
-    val onAmountChanges: (Boolean) -> Unit = {},
+    val onAmountMode: (AmountMode) -> Unit = {},
+    val onExecutionMode: (ExecutionMode) -> Unit = {},
+    /** Bill date chosen: days before the due date, or null for none. */
+    val onBillOffset: (Int?) -> Unit = {},
+    val onFullOutstanding: () -> Unit = {},
+    val onPause: () -> Unit = {},
+    val onResume: () -> Unit = {},
+    /** "Save" on the "Save changes?" confirmation of a rule edit. */
+    val onConfirmRuleChanges: () -> Unit = {},
     val onOpenRecurring: (Long) -> Unit = {},
     val onManageMembers: () -> Unit = {},
     /** Delete in the action bar (only shown when editing). The screen asks for confirmation. */
@@ -362,7 +448,7 @@ data class EditFormActions(
     val onDismissDialog: () -> Unit = {},
 )
 
-private enum class FormDialog { ACCOUNT, TO_ACCOUNT, CATEGORY, DATE, TIME, REPEAT, LINE_CATEGORY }
+private enum class FormDialog { ACCOUNT, TO_ACCOUNT, CATEGORY, DATE, TIME, REPEAT, LINE_CATEGORY, BILL_DATE }
 
 internal const val READ_ONLY_MONTH_CLOSED = "Read-only: month closed"
 internal const val REMOVE_ITEM_LINES_FIRST = "Remove the item lines first."
@@ -382,8 +468,9 @@ internal fun saveLabel(state: EditFormState): String = when {
 /**
  * Stateless form, so it can be UI-tested without Hilt or a database.
  *
- * One scrolling list: required fields first, then the action bar's slot, then the collapsible Optional
- * information. The action bar is drawn pinned above the keyboard as soon as its slot scrolls into view.
+ * One scrolling list: required fields first, then the collapsible Optional information. The action bar is
+ * pinned below the list, above the keyboard; a closed month has no bar, and in landscape the bar is hidden
+ * while the keyboard is docked at the bottom, so the field being typed stays visible.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -392,7 +479,6 @@ fun EditTransactionForm(state: EditFormState, actions: EditFormActions, modifier
     // The line group picker is "LINE_CATEGORY:<line uid>".
     val dialog = dialogName?.let { name -> runCatching { FormDialog.valueOf(name.substringBefore(':')) }.getOrNull() }
     val dialogLineUid = dialogName?.substringAfter(':', "")?.ifEmpty { null }
-    var showRefundInfo by rememberSaveable { mutableStateOf(false) }
     val amountInput = rememberAmountInputController()
     val focusManager = LocalFocusManager.current
     val locked = state.monthLocked
@@ -410,65 +496,46 @@ fun EditTransactionForm(state: EditFormState, actions: EditFormActions, modifier
         dialogName = "${FormDialog.LINE_CATEGORY.name}:$uid"
     }
 
-    val density = LocalDensity.current
     val scroll = rememberScrollState()
-    // Height of the whole form area (list and bar together), so it does not change when the bar appears.
-    var areaPx by remember { mutableIntStateOf(0) }
-    var slotTopPx by remember { mutableIntStateOf(Int.MAX_VALUE / 2) }
-    var barPx by remember { mutableIntStateOf(0) }
-    val paddingPx = with(density) { FormPadding.roundToPx() }
-    val pinned by remember(locked) { derivedStateOf { !locked && slotTopPx + paddingPx - scroll.value <= areaPx } }
     LaunchedEffect(state.errors) {
         if (state.errors.isNotEmpty()) scroll.animateScrollTo(0)
     }
 
-    // The operator row sits under the form (and under the bar), so it ends up directly above the keyboard.
+    val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val keyboardDocked = isKeyboardDocked()
+
+    // With a docked keyboard the operator row sits under the form (and under the bar), so it ends up directly
+    // above the keyboard. Otherwise each amount field shows its own row under itself.
     Column(modifier.fillMaxSize().imePadding()) {
         // The bar takes its own space below the list, so a field scrolled into view (or focused while the
         // keyboard is up) always ends above the bar, never under it.
-        Column(Modifier.weight(1f).fillMaxWidth().onSizeChanged { areaPx = it.height }) {
+        Column(
+            Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).testTag("form"),
+        ) {
             Column(
-                Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).testTag("form"),
+                Modifier.fillMaxWidth().padding(FormPadding),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Column(
-                    Modifier.fillMaxWidth().padding(FormPadding),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    if (locked || state.dateMonthClosed) {
-                        LockedMonthNotice(
-                            monthLabel = state.date.month.name.lowercase().replaceFirstChar { it.uppercase() },
-                            // Only the picked date is closed: the entry itself can still be changed.
-                            advice = if (locked) null else "Pick a date in an open month.",
-                        )
-                    }
-                    if (state.billLoading) BillCardPlaceholder()
-                    state.billCard?.let { BillCard(state, it, actions.onOpenBill) }
-                    RequiredFields(state, actions, amountInput, readOnlyReason ?: billReason, ::open, ::openLineGroup)
-
-                    // The action bar's slot: holds its space in the list; the bar itself is drawn pinned.
-                    if (!locked) {
-                        Spacer(
-                            Modifier
-                                .fillMaxWidth()
-                                .height(with(density) { barPx.toDp() })
-                                .onGloballyPositioned { slotTopPx = it.positionInParent().y.toInt() }
-                                .testTag("actionBarSlot"),
-                        )
-                    }
-
-                    OptionalSection(state, actions, readOnlyReason, billReason, showRefundInfo, { showRefundInfo = !showRefundInfo }, ::open)
+                if (locked || state.dateMonthClosed) {
+                    LockedMonthNotice(
+                        monthLabel = state.date.month.name.lowercase().replaceFirstChar { it.uppercase() },
+                        // Only the picked date is closed: the entry itself can still be changed.
+                        advice = if (locked) null else "Pick a date in an open month.",
+                    )
                 }
-            }
-            if (pinned) {
-                ActionBar(state, actions, Modifier.onSizeChanged { barPx = it.height })
+                if (state.billLoading) BillCardPlaceholder()
+                state.billCard?.let { BillCard(state, it, actions.onOpenBill) }
+                RequiredFields(state, actions, amountInput, readOnlyReason ?: billReason, ::open, ::openLineGroup)
+                OptionalSection(state, actions, readOnlyReason, billReason, ::open)
             }
         }
+        if (!locked && !(landscape && keyboardDocked)) ActionBar(state, actions)
         AmountOperatorRow(amountInput)
     }
 
     when (dialog) {
         FormDialog.ACCOUNT -> ChoiceDialog(
-            title = if (state.type == TransactionType.TRANSFER) "From account" else "Account",
+            title = if (state.isCardPayment) "Paid from" else if (state.type == TransactionType.TRANSFER) "From account" else "Account",
             options = state.selectableAccounts,
             selected = state.account,
             label = { it.name },
@@ -554,13 +621,121 @@ fun EditTransactionForm(state: EditFormState, actions: EditFormActions, modifier
             onSelect = { actions.onRepeat(it); close() },
             onDismiss = { close() },
         )
+        FormDialog.BILL_DATE -> {
+            var none by rememberSaveable { mutableStateOf(state.billOffsetDays == null) }
+            var days by rememberSaveable { mutableStateOf(state.billOffsetDays?.toString().orEmpty()) }
+            AlertDialog(
+                onDismissRequest = { close() },
+                title = { Text("Bill date") },
+                text = {
+                    BillDateDialogContent(
+                        none = none,
+                        onNoneChange = { none = it },
+                        days = days,
+                        onDaysChange = { days = it },
+                        maxDays = state.billOffsetMax,
+                    )
+                },
+                confirmButton = {
+                    BillDateOkButton(onClick = { actions.onBillOffset(billOffsetOf(none, days)); close() })
+                },
+                dismissButton = { TextButton(onClick = { close() }) { Text("Cancel") } },
+            )
+        }
         null -> Unit
     }
 
     when (state.pendingDialog) {
         SaveDialog.MISSED_ITEM -> MissedItemDialog(state, actions)
         SaveDialog.DUPLICATE -> DuplicateDialog(state, actions)
+        SaveDialog.RULE_CHANGES -> RuleChangesDialog(state, actions)
         null -> Unit
+    }
+}
+
+/**
+ * Body of the Bill date dialog. Kept separate from the AlertDialog only because Robolectric's Compose tests never go
+ * idle with a text field inside an AlertDialog window (a test-environment limit), so tests render this directly.
+ */
+@Composable
+internal fun BillDateDialogContent(
+    none: Boolean,
+    onNoneChange: (Boolean) -> Unit,
+    days: String,
+    onDaysChange: (String) -> Unit,
+    maxDays: Int,
+) {
+    Column {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.RadioButton) { onNoneChange(true) },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            RadioButton(selected = none, onClick = null)
+            Spacer(Modifier.width(8.dp))
+            Text("No bill date")
+        }
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.RadioButton) { onNoneChange(false) },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            RadioButton(selected = !none, onClick = null)
+            Spacer(Modifier.width(8.dp))
+            Text("Days before the due date")
+        }
+        OutlinedTextField(
+            value = days,
+            onValueChange = { v -> onDaysChange(v.filter(Char::isDigit).take(3)) },
+            enabled = !none,
+            label = { Text("Days (0 to $maxDays)") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            modifier = Modifier.fillMaxWidth().testTag("billDays"),
+        )
+    }
+}
+
+/** The Bill date dialog's OK button (separate from the dialog window for the same test reason as [BillDateDialogContent]). */
+@Composable
+internal fun BillDateOkButton(onClick: () -> Unit) {
+    TextButton(onClick = onClick, modifier = Modifier.testTag("billDateOk")) { Text("OK") }
+}
+
+/** The days the Bill date dialog reports: none when "No bill date" is chosen, else the typed days (null if empty). */
+internal fun billOffsetOf(none: Boolean, days: String): Int? = if (none) null else days.toIntOrNull()
+
+/** "Save changes?" before an edit that leaves earlier cycles on the old values (Q10). */
+@Composable
+private fun RuleChangesDialog(state: EditFormState, actions: EditFormActions) {
+    val text = state.ruleConfirmText
+    if (text == null) {
+        // After process death the text is gone: close the stale dialog.
+        LaunchedEffect(Unit) { actions.onDismissDialog() }
+        return
+    }
+    AlertDialog(
+        onDismissRequest = actions.onDismissDialog,
+        title = { Text("Save changes?") },
+        text = { Text(text) },
+        confirmButton = {
+            TextButton(onClick = actions.onConfirmRuleChanges, modifier = Modifier.testTag("ruleChangesSave")) { Text("Save") }
+        },
+        dismissButton = {
+            TextButton(onClick = actions.onDismissDialog, modifier = Modifier.testTag("ruleChangesCancel")) { Text("Cancel") }
+        },
+    )
+}
+
+/** Label with its icon and Help icon in a row above the control, and one grey helper line (M050-23, M050-26). */
+@Composable
+private fun LabeledControlHeader(icon: ImageVector, label: String, helpId: String, helper: String) {
+    Column {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
+            Spacer(Modifier.width(8.dp))
+            Text(label, style = MaterialTheme.typography.titleSmall)
+            HelpIcon(helpId)
+        }
+        Text(helper, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -654,24 +829,63 @@ private fun RequiredFields(
     openLineGroup: (String) -> Unit,
 ) {
     val locked = readOnlyReason != null
-    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-        TransactionType.entries.forEachIndexed { i, t ->
-            SegmentedButton(
-                selected = state.type == t,
-                onClick = { actions.onType(t) },
-                enabled = !locked,
-                shape = SegmentedButtonDefaults.itemShape(i, TransactionType.entries.size),
-                label = { Text(typeLabel(t)) },
-            )
+    val moneyFormatter = LocalMoneyFormatter.current
+    state.raiseCaption?.let {
+        Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.testTag("raiseCaption"))
+    }
+    if (!state.typeLocked) {
+        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+            TransactionType.entries.forEachIndexed { i, t ->
+                SegmentedButton(
+                    selected = state.type == t,
+                    onClick = { actions.onType(t) },
+                    enabled = !locked,
+                    shape = SegmentedButtonDefaults.itemShape(i, TransactionType.entries.size),
+                    label = { Text(typeLabel(t)) },
+                )
+            }
+        }
+    }
+    if (state.isRule && state.paused) PausedBanner(state, actions)
+    if (state.showRuleFields) {
+        LabeledControlHeader(
+            Icons.Filled.Payments, "Fixed / Variable", HelpIds.REPEATING_AMOUNT_MODE,
+            "Choose Fixed for a known amount, or Variable when the amount changes.",
+        )
+        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+            AmountMode.entries.forEachIndexed { i, mode ->
+                SegmentedButton(
+                    selected = state.amountMode == mode,
+                    onClick = { actions.onAmountMode(mode) },
+                    // A refund can't have a variable amount.
+                    enabled = !locked && !(mode == AmountMode.VARIABLE && state.isRefund),
+                    shape = SegmentedButtonDefaults.itemShape(i, AmountMode.entries.size),
+                    label = { Text(if (mode == AmountMode.FIXED) "Fixed" else "Variable") },
+                    modifier = Modifier.testTag(if (mode == AmountMode.FIXED) "amountFixed" else "amountVariable"),
+                )
+            }
+        }
+        if (state.estimateMode) {
+            Surface(
+                tonalElevation = 2.dp, shape = MaterialTheme.shapes.medium,
+                modifier = Modifier.fillMaxWidth().testTag("variableInfo"),
+            ) {
+                Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Filled.Info, contentDescription = null, modifier = Modifier.size(20.dp))
+                    Text(
+                        "This transaction will repeat with a variable amount. The estimate only fills the amount when you raise it.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
         }
     }
 
-    val moneyFormatter = LocalMoneyFormatter.current
     AmountField(
         value = state.amountText,
         onValueChange = actions.onAmount,
         onCommit = actions.onCommitAmount,
-        label = if (state.showLines) "Total" else "Amount",
+        label = if (state.estimateMode) "Estimate (optional)" else if (state.showLines) "Total" else "Amount",
         prefix = state.currencySymbol,
         error = state.errors[TxField.AMOUNT] ?: state.amountTypingWarning,
         preview = amountPreview(state.amountResult) { moneyFormatter.format(it) },
@@ -681,12 +895,26 @@ private fun RequiredFields(
         testTag = "amount",
         readOnly = locked,
     )
+    AmountOperatorRowUnderField(amountInput, "amount")
+    if (state.isCardPayment && state.cardOwed > 0L && !locked) {
+        // The help icon is a separate target beside the button: the button keeps its own action.
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            OutlinedButton(onClick = actions.onFullOutstanding, modifier = Modifier.heightIn(min = 48.dp).testTag("fullOutstanding")) {
+                Text("Full outstanding")
+            }
+            HelpIcon(HelpIds.PAYMENT_FULL_OUTSTANDING)
+        }
+    }
 
     if (state.type != TransactionType.TRANSFER && !state.showLines) {
         val cat = state.category
+        val names = cat?.let { c -> categoryNames(c, state.allCategories) }
         SelectField(
             label = "Category",
-            value = state.categoryLabel,
+            value = names?.name.orEmpty(),
+            supporting = names?.main,
+            spokenValue = names?.takeIf { it.main != null }?.spoken,
+            wrap = true,
             onClick = { actions.onCategoryQuery(""); open(FormDialog.CATEGORY) },
             error = state.errors[TxField.CATEGORY],
             leading = cat?.let { { CategoryBadge(CategoryIcons.of(it.iconKey), Color(it.colorArgb), null, size = 28) } },
@@ -696,12 +924,18 @@ private fun RequiredFields(
     }
     ItemLinesSection(state, actions, amountInput, locked, openLineGroup)
 
+    val noSource = state.isCardPayment && state.paymentSources.isEmpty()
     SelectField(
-        label = if (state.type == TransactionType.TRANSFER) "From account" else "Account",
+        label = if (state.isCardPayment) "Paid from" else if (state.type == TransactionType.TRANSFER) "From account" else "Account",
         value = state.account?.name ?: "",
         onClick = { open(FormDialog.ACCOUNT) },
-        error = state.errors[TxField.ACCOUNT],
+        error = if (noSource) "No account can pay this card. Add a Cash, Savings, Current or Other account first."
+        else state.errors[TxField.ACCOUNT],
+        supporting = if (state.isCardPayment && !noSource) {
+            state.account?.let { a -> "Balance ${moneyFormatter.format(state.balances[a.id] ?: 0L)}" } ?: "Choose the account you pay from"
+        } else null,
         leading = state.account?.let { { Icon(it.type.icon(), contentDescription = null) } },
+        modifier = Modifier.testTag("account"),
         readOnlyReason = readOnlyReason,
     )
 
@@ -711,8 +945,12 @@ private fun RequiredFields(
             value = state.toAccount?.name ?: "",
             onClick = { open(FormDialog.TO_ACCOUNT) },
             error = state.errors[TxField.TO_ACCOUNT],
+            supporting = if (state.isCardPayment) {
+                "Owed ${moneyFormatter.format(state.cardOwed)}" + (state.cardDue?.let { " · Due ${it.format(DateFormats.dayHeader)}" } ?: "")
+            } else null,
             leading = state.toAccount?.let { { Icon(it.type.icon(), contentDescription = null) } },
-            readOnlyReason = readOnlyReason,
+            modifier = Modifier.testTag("toAccount"),
+            readOnlyReason = if (state.isCardPayment) "The card you are paying" else readOnlyReason,
         )
         val hint = when {
             state.toAccount?.type == AccountType.CREDIT_CARD ->
@@ -729,6 +967,7 @@ private fun RequiredFields(
             label = if (state.repeat != null) (if (state.isRule) "Next date" else "First date") else "Date",
             value = state.date.format(DateFormats.date),
             onClick = { open(FormDialog.DATE) },
+            error = state.scheduleError,
             leading = { Icon(Icons.Filled.CalendarToday, contentDescription = null) },
             showArrow = false,
             modifier = Modifier.weight(1.2f).testTag("date"),
@@ -744,6 +983,44 @@ private fun RequiredFields(
             readOnlyReason = dateReadOnlyReason,
         )
     }
+    if (state.raiseDueMonthClosed) {
+        Text(
+            "The due month is closed, so this is added to the current month.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.testTag("raiseClosedNote"),
+        )
+    }
+    if (state.balanceDateWarning) {
+        Text(
+            "This is before the card's balance date. The opening debt may already include it.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.testTag("balanceDateWarning"),
+        )
+    }
+}
+
+/** Paused rule: "Paused since Tue, 10 Nov 2026. Nothing is due while paused." with Resume (48 dp). */
+@Composable
+private fun PausedBanner(state: EditFormState, actions: EditFormActions) {
+    Surface(
+        color = MaterialTheme.colorScheme.tertiaryContainer, contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+        shape = MaterialTheme.shapes.medium, modifier = Modifier.fillMaxWidth().testTag("pausedBanner"),
+    ) {
+        Row(Modifier.padding(start = 12.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Filled.Pause, contentDescription = null, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(8.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    state.pausedSince?.let { "Paused since ${it.format(DateFormats.dayHeader)}" } ?: "Paused",
+                    style = MaterialTheme.typography.titleSmall,
+                )
+                Text("Nothing is due while paused.", style = MaterialTheme.typography.bodySmall)
+            }
+            TextButton(onClick = actions.onResume, modifier = Modifier.heightIn(min = 48.dp).testTag("resume")) { Text("Resume") }
+        }
+    }
 }
 
 /** Add items button, the reason line, or the item lines with their footer, in the place of the Group field. */
@@ -757,18 +1034,16 @@ private fun ItemLinesSection(
 ) {
     when {
         state.showLines -> ItemLines(state, actions, amountInput, locked, openLineGroup)
-        state.linesAllowed && !locked -> Row(
-            Modifier
-                .fillMaxWidth()
-                .heightIn(min = 48.dp)
-                .clickable(role = Role.Button, onClick = actions.onAddItems)
-                .testTag("addItems"),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        state.linesAllowed && !locked -> OutlinedButton(
+            onClick = actions.onAddItems,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("addItems"),
         ) {
-            Icon(Icons.Filled.Add, contentDescription = null)
-            Column {
-                Text("Add items", style = MaterialTheme.typography.bodyLarge)
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(ButtonDefaults.IconSize))
+                    Spacer(Modifier.width(ButtonDefaults.IconSpacing))
+                    Text("Add items")
+                }
                 Text(
                     "split into item lines",
                     style = MaterialTheme.typography.bodySmall,
@@ -876,6 +1151,7 @@ private fun ItemLines(
                             testTag = "line${n}Amount",
                             readOnly = locked,
                             onFocus = { actions.onLineAmountFocus(line.uid) },
+                            operatorRowKey = "line:${line.uid}",
                         )
                         if (suffix != null) {
                             Text(
@@ -885,10 +1161,15 @@ private fun ItemLines(
                             )
                         }
                     }
+                    AmountOperatorRowUnderField(amountInput, "line:${line.uid}")
                     val cat = groups.category(line.categoryId)
+                    val names = groups.names(line.categoryId)
                     SelectField(
                         label = "Group",
-                        value = groups.label(line.categoryId),
+                        value = names?.name.orEmpty(),
+                        supporting = names?.main,
+                        spokenValue = names?.takeIf { it.main != null }?.spoken,
+                        wrap = true,
                         onClick = { actions.onCategoryQuery(""); openLineGroup(line.uid) },
                         leading = cat?.let { { CategoryBadge(CategoryIcons.of(it.iconKey), Color(it.colorArgb), null, size = 28) } },
                         modifier = Modifier.semantics { contentDescription = "Line $n group" }.testTag("line${n}Group"),
@@ -901,11 +1182,15 @@ private fun ItemLines(
             }
         }
         if (!locked) {
-            TextButton(
+            OutlinedButton(
                 onClick = actions.onAddLine,
                 enabled = count < TransactionRepository.MAX_LINES,
-                modifier = Modifier.testTag("addLine"),
-            ) { Text("+ Add line") }
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("addLine"),
+            ) {
+                Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(ButtonDefaults.IconSize))
+                Spacer(Modifier.width(ButtonDefaults.IconSpacing))
+                Text("Add line")
+            }
         }
         val total = (state.amountResult as? ExpressionResult.Valid)?.minor
         Column(Modifier.testTag("linesFooter")) {
@@ -942,7 +1227,7 @@ private fun ActionBar(state: EditFormState, actions: EditFormActions, modifier: 
     val save: @Composable (Modifier) -> Unit = { m ->
         Button(
             onClick = actions.onSave,
-            enabled = !state.saving,
+            enabled = !state.saving && !state.saveBlocked,
             colors = saveColors,
             modifier = m.heightIn(min = 52.dp).testTag("save"),
         ) { Text(saveLabel(state)) }
@@ -962,7 +1247,19 @@ private fun ActionBar(state: EditFormState, actions: EditFormActions, modifier: 
             state.generalError?.let {
                 Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
             }
-            if (state.isEdit) {
+            if (state.isRule) {
+                // Pause and Delete sit above the pinned Save; a paused rule is resumed from its banner.
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (!state.paused) {
+                        OutlinedButton(
+                            onClick = actions.onPause,
+                            modifier = Modifier.weight(1f).heightIn(min = 52.dp).testTag("pause"),
+                        ) { Text("Pause") }
+                    }
+                    delete(Modifier.weight(1f))
+                }
+                save(Modifier.fillMaxWidth())
+            } else if (state.isEdit) {
                 RowOrStack(first = { delete(Modifier) }, second = { save(Modifier) })
             } else {
                 save(Modifier.fillMaxWidth())
@@ -1011,8 +1308,6 @@ private fun OptionalSection(
     actions: EditFormActions,
     readOnlyReason: String?,
     billReason: String?,
-    showRefundInfo: Boolean,
-    onToggleRefundInfo: () -> Unit,
     open: (FormDialog) -> Unit,
 ) {
     val locked = readOnlyReason != null
@@ -1072,30 +1367,16 @@ private fun OptionalSection(
                 modifier = Modifier.testTag("repeatBlockedNote").clearAndSetSemantics { },
             )
         }
-        if (state.repeat != null) {
-            Text(
-                "Each time it is due, the transaction is added automatically when you open the app. " +
-                    "Manage repeating transactions in Settings.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            if (FeatureFlags.CHANGING_BILL_AMOUNTS && state.type == TransactionType.EXPENSE) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Amount changes")
-                        Text(
-                            "Ask for the amount each time this bill is due.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Switch(checked = state.amountChanges, onCheckedChange = actions.onAmountChanges, enabled = !locked)
-                }
-            }
-        }
+        if (state.showRuleFields) RuleFields(state, actions, readOnlyReason, open)
     }
 
-    if (state.type != TransactionType.TRANSFER && !state.isRule && FeatureFlags.FAMILY_EXPENSES && state.familyPeople.isEmpty()) {
+    // People: an entry's shares, or a rule's For people (expense rules only; income and transfer rules have none).
+    val forApplies = when {
+        state.type == TransactionType.TRANSFER -> false
+        state.repeat != null -> state.type == TransactionType.EXPENSE
+        else -> true
+    }
+    if (forApplies && FeatureFlags.FAMILY_EXPENSES && state.familyPeople.isEmpty()) {
         // Without members the people choices were hidden entirely, so tags alone gave no way to mark an entry.
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text("For (optional)", style = MaterialTheme.typography.titleSmall)
@@ -1105,33 +1386,34 @@ private fun OptionalSection(
                 style = MaterialTheme.typography.bodySmall,
             )
             TextButton(onClick = actions.onManageMembers, enabled = !locked, modifier = Modifier.testTag("manageMembers")) { Text("Add members") }
+            LeftOutNote(state)
         }
     }
-    if (state.type != TransactionType.TRANSFER && !state.isRule && state.familyPeople.isNotEmpty()) {
+    if (forApplies && state.familyPeople.isNotEmpty()) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("For (optional)", style = MaterialTheme.typography.titleSmall)
-            val activeUids = state.familyPeople.mapTo(hashSetOf()) { it.uid }
             Row(
                 Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                val allSelected = state.selectedFamilyMemberUids.containsAll(activeUids)
                 FilterChip(
-                    selected = allSelected,
+                    selected = state.isTagPicked(ALL_FAMILY_TAG_UID),
                     enabled = !locked,
                     onClick = { actions.onToggleFamilyTag(ALL_FAMILY_TAG_UID) },
                     label = { Text("All") },
                 )
                 state.familyTags.forEach { tag ->
-                    val tagMembers = state.familyTagLinks.filter { it.tagUid == tag.uid }.map { it.personUid }.toSet()
                     // The number is the tag's active members, so a tap's effect is known before it is made.
-                    val activeCount = tagMembers.count { it in activeUids }
-                    FilterChip(
-                        selected = tagMembers.isNotEmpty() && state.selectedFamilyMemberUids.containsAll(tagMembers),
-                        enabled = tagMembers.isNotEmpty() && !locked,
-                        onClick = { actions.onToggleFamilyTag(tag.uid) },
-                        label = { Text("${tag.name} ($activeCount)") },
-                    )
+                    val activeCount = state.activeTagMembers(tag.uid).size
+                    // A tag is a group of people: with no active member it is not offered.
+                    if (activeCount > 0) {
+                        FilterChip(
+                            selected = state.isTagPicked(tag.uid),
+                            enabled = !locked,
+                            onClick = { actions.onToggleFamilyTag(tag.uid) },
+                            label = { Text("${tag.name} ($activeCount)") },
+                        )
+                    }
                 }
             }
             Row(
@@ -1156,6 +1438,7 @@ private fun OptionalSection(
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
+            LeftOutNote(state)
         }
     }
     OutlinedTextField(
@@ -1169,7 +1452,7 @@ private fun OptionalSection(
 
     // Last optional field. Not offered for an expense made from a bill (unless an old one already is a refund).
     if (state.type == TransactionType.EXPENSE && (state.billId == null || state.isRefund || state.initiallyRefund)) {
-        RefundRow(state, actions, locked, showRefundInfo, onToggleRefundInfo)
+        RefundRow(state, actions, locked)
     }
 
     // The bill card replaces this chip for a scanned bill; a bill from Enter manually keeps it. A missing bill shows neither.
@@ -1197,6 +1480,62 @@ private fun OptionalSection(
     }
 }
 
+/** Bill date (not on income) and When due of a repeating entry or rule. */
+@Composable
+private fun RuleFields(state: EditFormState, actions: EditFormActions, readOnlyReason: String?, open: (FormDialog) -> Unit) {
+    if (state.type != TransactionType.INCOME) {
+        LabeledControlHeader(
+            Icons.Filled.CalendarToday, "Bill date", HelpIds.REPEATING_BILL_DATE,
+            "Optional: when the bill usually arrives.",
+        )
+        SelectField(
+            label = "",
+            value = when (val days = state.billOffsetDays) {
+                null -> "No bill date"
+                0 -> "On the due date"
+                1 -> "1 day before the due date"
+                else -> "$days days before the due date"
+            },
+            onClick = { open(FormDialog.BILL_DATE) },
+            modifier = Modifier.testTag("billDate"),
+            readOnlyReason = readOnlyReason,
+        )
+    }
+    LabeledControlHeader(
+        Icons.Filled.Schedule, "When due", HelpIds.REPEATING_WHEN_DUE,
+        "Choose whether Talenta asks before adding the entry or adds it automatically.",
+    )
+    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+        ExecutionMode.entries.forEachIndexed { i, mode ->
+            SegmentedButton(
+                selected = state.executionMode == mode,
+                onClick = { actions.onExecutionMode(mode) },
+                enabled = readOnlyReason == null,
+                shape = SegmentedButtonDefaults.itemShape(i, ExecutionMode.entries.size),
+                label = { Text(if (mode == ExecutionMode.ASK) "Ask me first" else "Automatically add") },
+                modifier = Modifier.testTag(if (mode == ExecutionMode.ASK) "whenAsk" else "whenAuto"),
+            )
+        }
+    }
+    Text(
+        if (state.executionMode == ExecutionMode.AUTO) "Added on the due date when only one is due." else "Waits for you to raise it.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    if (state.autoNeedsFixed) {
+        Text(AUTO_NEEDS_FIXED, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("autoNeedsFixed"))
+    }
+}
+
+/** Says who a tag tap or Duplicate did not pick. */
+@Composable
+private fun LeftOutNote(state: EditFormState) {
+    val names = state.leftOutNames
+    if (names.isNotEmpty()) {
+        Text("Inactive people were left out: ${names.joinToString(", ")}.", style = MaterialTheme.typography.bodySmall)
+    }
+}
+
 /**
  * "This is a refund": one toggle for TalkBack (the row), an info button while off, and a line stating the
  * effect with the real amount, account and group while on.
@@ -1206,11 +1545,11 @@ private fun RefundRow(
     state: EditFormState,
     actions: EditFormActions,
     locked: Boolean,
-    showInfo: Boolean,
-    onToggleInfo: () -> Unit,
 ) {
     val formatter = LocalMoneyFormatter.current
     var titleWidthPx by remember { mutableIntStateOf(0) }
+    // The title line's height: the info button is centred on this line only, never on the notes under it.
+    var titleLineHeightPx by remember { mutableIntStateOf(0) }
     // Item lines first: Refund on would hide them (a refund that is already on can still be switched off).
     val itemLinesBlock = state.refundBlockedByLines
     Column {
@@ -1231,11 +1570,17 @@ private fun RefundRow(
             ) {
                 // Room for the info button that sits right after the title while the switch is off.
                 Column(Modifier.weight(1f).padding(end = if (state.isRefund) 8.dp else 48.dp)) {
-                    Text(
-                        "This is a refund",
-                        style = MaterialTheme.typography.bodyLarge,
-                        modifier = Modifier.onSizeChanged { titleWidthPx = it.width },
-                    )
+                    // At least as tall as the info button, so the button stays clear of the notes below.
+                    Box(
+                        Modifier.heightIn(min = 48.dp).onSizeChanged { titleLineHeightPx = it.height },
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        Text(
+                            "This is a refund",
+                            style = MaterialTheme.typography.bodyLarge,
+                            modifier = Modifier.onSizeChanged { titleWidthPx = it.width },
+                        )
+                    }
                     if (state.isRefund) {
                         Text(
                             refundEffect(state) { formatter.format(it) },
@@ -1255,22 +1600,15 @@ private fun RefundRow(
                 Switch(checked = state.isRefund, onCheckedChange = null, enabled = !locked && !itemLinesBlock)
             }
             if (!state.isRefund) {
-                // A button of its own (not part of the toggle), so tapping it never switches the refund on.
-                IconButton(
-                    onClick = onToggleInfo,
-                    modifier = Modifier.align(Alignment.CenterStart).offset { IntOffset(titleWidthPx, 0) }.size(48.dp),
-                ) {
-                    Icon(Icons.Filled.Info, contentDescription = "About refunds")
-                }
+                // A help icon of its own (not part of the toggle), so tapping it never switches the refund on. Like every
+                // HelpIcon it is hidden when the Financial concepts help is off; the text stays in Settings > Help.
+                HelpIcon(
+                    HelpIds.EXPENSE_REFUND,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .offset { IntOffset(titleWidthPx, (titleLineHeightPx - 48.dp.roundToPx()) / 2) },
+                )
             }
-        }
-        if (showInfo && !state.isRefund) {
-            Text(
-                "Money returned to you for a purchase. It increases the account balance and reduces spending in this group.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }.testTag("refundInfo"),
-            )
         }
     }
 }

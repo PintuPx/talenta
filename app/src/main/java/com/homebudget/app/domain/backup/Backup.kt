@@ -40,12 +40,14 @@ data class BackupFile(
     val transactionMembers: List<BackupTransactionMember> = emptyList(),
     /** v7. */
     val investmentValues: List<BackupInvestmentValue> = emptyList(),
+    /** v10. People of repeating expenses; rule versions, cycles and pauses are nested in [BackupRecurringRule]. */
+    val recurringRuleMembers: List<BackupRecurringRuleMember> = emptyList(),
 ) {
     companion object {
         const val FORMAT_ID = "homebudget.backup"
 
-        /** 1: Phase 1. 2: bill data. 3: recurring rules. 4: staged inventory/proposals. 5: v4 history. 6: family expense attribution. 7: investment values. 8: changing recurring amounts. 9: expense lines, bill line quantity/unit/system-added, bill scanned/receipt number/keep until. */
-        const val CURRENT_FORMAT_VERSION = 9
+        /** 1: Phase 1. 2: bill data. 3: recurring rules. 4: staged inventory/proposals. 5: v4 history. 6: family expense attribution. 7: investment values. 8: changing recurring amounts. 9: expense lines, bill line quantity/unit/system-added, bill scanned/receipt number/keep until. 10: card fields, repeating rules as header + versions + cycles + pauses + people, transaction cycle. */
+        const val CURRENT_FORMAT_VERSION = 10
     }
 }
 
@@ -57,6 +59,16 @@ data class BackupAccount(
     /** v5. Empty in older formats; assigned during restore. */
     val uid: String = "",
     val isPrivate: Boolean = false,
+    /** v10, credit card only: limit in minor units. */
+    val creditLimit: Long? = null,
+    /** v10, credit card only: ISO date (yyyy-MM-dd) the opening debt was counted. */
+    val balanceDate: String? = null,
+    /** v10, credit card only: 1..31, set together with [paymentDueDays] or both null. */
+    val statementDay: Int? = null,
+    /** v10, credit card only: 0..60. */
+    val paymentDueDays: Int? = null,
+    /** v10, credit card only: uid of the default "Paid from" account. */
+    val defaultPaymentAccountUid: String? = null,
 )
 
 @Serializable
@@ -85,6 +97,8 @@ data class BackupTransaction(
     val isPrivate: Boolean = false,
     /** v9. Item lines (Add items), nested so they always travel with their expense; empty in older formats. */
     val lines: List<BackupExpenseLine> = emptyList(),
+    /** v10. The cycle of [recurringId] this entry was saved for; null for a plain or pre-v10 entry. */
+    val recurringCycle: Int? = null,
 )
 
 /** v9. One item line of an expense; [amount] in minor units, lines add up to the expense amount. */
@@ -140,20 +154,96 @@ data class BackupBillItem(
     val systemAdded: Boolean = false,
 )
 
+/**
+ * A repeating rule. v10: header ([executionMode], [trackedFromCycle], [deletedAt], [endCycle]) with nested [versions],
+ * [cycles] and [pauses]; the flat fields below are then null. v9 and older: only the flat fields are set (the old
+ * single-configuration rule), restored through `LegacyRuleMapping`.
+ */
 @Serializable
 data class BackupRecurringRule(
-    val id: Long, val type: String, val amount: Long, val accountId: Long,
+    val id: Long,
+    /** Flat legacy fields (format 9 and older; written as null in v10). */
+    val type: String? = null,
+    val amount: Long? = null,
+    val accountId: Long? = null,
     val toAccountId: Long? = null, val categoryId: Long? = null, val isRefund: Boolean = false,
     val note: String = "", val payee: String = "",
-    val frequency: String, val interval: Int,
+    val frequency: String? = null, val interval: Int? = null,
     /** Floating local date-time in ISO-8601 of the first occurrence. */
-    val startAt: String,
-    val postedCount: Int, val active: Boolean, val createdAt: Long, val updatedAt: Long,
+    val startAt: String? = null,
+    val postedCount: Int? = null, val active: Boolean? = null, val createdAt: Long, val updatedAt: Long,
     /** v5. Empty in older formats; assigned during restore. */
     val uid: String = "",
     val isPrivate: Boolean = false,
     /** v8. */
     val amountChanges: Boolean = false,
+    /** v10: ASK or AUTO. */
+    val executionMode: String? = null,
+    /** v10: cycles below this are pre-v7 history. */
+    val trackedFromCycle: Int = 0,
+    /** v10: instant (ms) of the soft delete; set together with [endCycle]. */
+    val deletedAt: Long? = null,
+    /** v10: first cycle that no longer exists after a delete. */
+    val endCycle: Int? = null,
+    val versions: List<BackupRuleVersion> = emptyList(),
+    val cycles: List<BackupRuleCycle> = emptyList(),
+    val pauses: List<BackupRulePause> = emptyList(),
+)
+
+/** v10. One effective-dated configuration of a rule; [anchorCycle] is the cycle whose due date-time is [startAt] (G1). */
+@Serializable
+data class BackupRuleVersion(
+    val id: Long,
+    val uid: String,
+    val effectiveFromCycle: Int,
+    val type: String,
+    val amountMode: String,
+    val amount: Long? = null,
+    val accountId: Long,
+    val toAccountId: Long? = null,
+    val categoryId: Long? = null,
+    val isRefund: Boolean = false,
+    val note: String = "",
+    val payee: String = "",
+    val frequency: String,
+    val interval: Int,
+    /** Floating local date-time in ISO-8601. */
+    val startAt: String,
+    val billOffsetDays: Int? = null,
+    val anchorCycle: Int,
+    val createdAt: Long,
+)
+
+/** v10. A stored cycle record: SKIPPED, RECORDED or KEPT. */
+@Serializable
+data class BackupRuleCycle(
+    val id: Long,
+    val uid: String,
+    val cycle: Int,
+    val state: String,
+    val createdAt: Long,
+    val updatedAt: Long,
+)
+
+/** v10. Cycles in [[fromCycle], [toCycle]) are paused; [toCycle] null = paused now. */
+@Serializable
+data class BackupRulePause(
+    val id: Long,
+    val uid: String,
+    val fromCycle: Int,
+    val toCycle: Int? = null,
+    val pausedAt: Long,
+    val resumedAt: Long? = null,
+)
+
+/** v10. A person a repeating expense is for. */
+@Serializable
+data class BackupRecurringRuleMember(
+    val id: Long,
+    val uid: String,
+    val ruleUid: String,
+    val personUid: String,
+    val isPrivate: Boolean = false,
 )
 
 @Serializable
@@ -291,6 +381,12 @@ sealed interface BackupDecodeResult {
 interface BackupStorage {
     suspend fun write(target: String, bytes: ByteArray)
     suspend fun read(source: String): ByteArray
+
+    /**
+     * Deletes [target] (0.5.0 rows 229, 249): a half-written export after a write error, or an export file that was
+     * created by the picker but never written. A target that no longer exists is not an error.
+     */
+    suspend fun delete(target: String)
 }
 
 object BackupCodec {

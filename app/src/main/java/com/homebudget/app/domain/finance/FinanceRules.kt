@@ -120,6 +120,84 @@ object FinanceRules {
     fun totalBalance(accounts: List<Account>, balances: Map<Long, Long>): Long =
         accounts.filter { it.includeInTotal && !it.archived }.sumOf { balances[it.id] ?: 0L }
 
+    // ---- 0.5.0 batch 2 contract (design .wip/design/0.5.0-batch2-accounts-cards.md § 2, § 4.1). ----
+
+    /** Amount owed on a card with [balance]: max(0, -balance). A positive balance is "in credit" and owes 0. */
+    fun cardOwed(balance: Long): Long = if (balance < 0) -balance else 0L
+
+    /** The statement date of [month]: [statementDay] (1..31), or the month's last day when the month is shorter. */
+    fun statementDate(statementDay: Int, month: YearMonth): LocalDate =
+        month.atDay(minOf(statementDay, month.lengthOfMonth()))
+
+    /**
+     * Next payment due date on or after [today] for [cycle] (owner decision 2026-12-17): the EARLIEST
+     * statementDate(k) + paymentDueDays that is >= today, over the statements of the 4 previous months, this
+     * month and the next month. A term is 0..60 days (ceil(60/28) + 1 = 4 months back covers the longest term),
+     * so an earlier statement's due date is never skipped because a later statement exists. A due date equal
+     * to today is not yet passed (returned). The next month's statement is always after today, so a result exists.
+     */
+    fun nextDueDate(cycle: com.homebudget.app.domain.model.BillingCycle, today: LocalDate): LocalDate {
+        val thisMonth = YearMonth.from(today)
+        val term = cycle.paymentDueDays.toLong()
+        for (back in 4L downTo 0L) {
+            val due = statementDate(cycle.statementDay, thisMonth.minusMonths(back)).plusDays(term)
+            if (due >= today) return due
+        }
+        return statementDate(cycle.statementDay, thisMonth.plusMonths(1)).plusDays(term)
+    }
+
+    /**
+     * Balance of an investment account with a saved value (D2.3): [value] plus the effect of every
+     * transaction on [accountId] dated strictly after [valueDate] (local date). Same-day transfers are
+     * already inside the value.
+     */
+    fun investmentBalance(value: Long, valueDate: LocalDate, accountId: Long, transactions: List<Transaction>): Long =
+        value + transactions
+            .filter { it.occurredAt.toLocalDate() > valueDate }
+            .sumOf { balanceEffect(it, accountId) }
+
+    /**
+     * [accountBalances] with each account in [values] (account id -> value, value date) replaced by
+     * [investmentBalance]. Replaces the plain overwrite in AccountRepository.observeBalances.
+     */
+    fun balancesWithValuations(
+        accounts: List<Account>,
+        transactions: List<Transaction>,
+        values: Map<Long, Pair<Long, LocalDate>>,
+    ): Map<Long, Long> {
+        val result = HashMap(accountBalances(accounts, transactions))
+        for ((accountId, valued) in values) {
+            if (accountId !in result) continue
+            result[accountId] = investmentBalance(valued.first, valued.second, accountId, transactions)
+        }
+        return result
+    }
+
+    // ---- 0.5.0 Batch A contract (A0; bodies by A1.3 and A1.5, callers changed by A8.2). ----
+
+    /**
+     * Average monthly spending of the Reports chart (row 252): the sum of [monthlySpending] (net expense of each
+     * month with entries) divided by their count, rounded toward zero; 0 when the list is empty. Same result as
+     * today's `ReportsViewModel` code it replaces.
+     */
+    fun averageMonthlySpending(monthlySpending: List<Long>): Long {
+        if (monthlySpending.isEmpty()) return 0L
+        val sum = monthlySpending.fold(BigInteger.ZERO) { acc, v -> acc.add(BigInteger.valueOf(v)) }
+        return sum.divide(BigInteger.valueOf(monthlySpending.size.toLong())).toLong()
+    }
+
+    /**
+     * Savings rate in whole percent ((income - netExpense) / income, rounded toward zero), or null when [income]
+     * is not above 0 (row 260). Long-safe at Money.MAX_AMOUNT of either sign, capped to the Int range before display.
+     * Replaces `Reports.savingsRatePercent`.
+     */
+    fun savingsRatePercent(income: Long, netExpense: Long): Int? {
+        if (income <= 0) return null
+        val pct = BigInteger.valueOf(income).subtract(BigInteger.valueOf(netExpense))
+            .multiply(BigInteger.valueOf(100)).divide(BigInteger.valueOf(income))
+        return pct.max(BigInteger.valueOf(Int.MIN_VALUE.toLong())).min(BigInteger.valueOf(Int.MAX_VALUE.toLong())).toInt()
+    }
+
     /** Income / expense / refund totals for [range]. Transfers are always excluded. */
     fun summarize(transactions: List<Transaction>, range: DateRange): PeriodSummary {
         var income = 0L

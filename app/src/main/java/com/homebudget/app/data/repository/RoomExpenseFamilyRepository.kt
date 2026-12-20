@@ -14,6 +14,7 @@ import com.homebudget.app.domain.family.ExpenseTag
 import com.homebudget.app.domain.family.FamilyReportFilter
 import com.homebudget.app.domain.family.ReportAllocation
 import com.homebudget.app.domain.family.equalShares
+import com.homebudget.app.domain.recurring.RepeatingHistoryTypes
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import java.time.Clock
@@ -72,6 +73,17 @@ class RoomExpenseFamilyRepository @Inject constructor(
         writer.apply(
             writer.change("family_person", uid, false, "EDIT", updated) { dao.updatePerson(updated) },
         ).requireAccepted()
+        // 0.5.0 row 223: a repeating transaction is not for an inactive person, so every rule (live or deleted,
+        // either space) loses the person in this same database transaction, one History entry per removal.
+        // Entries already added keep the person (transaction_members is not touched), and activatePerson never
+        // adds the person back.
+        db.recurringDao().getMembersForPerson(uid).forEach { row ->
+            writer.apply(
+                writer.change(RepeatingHistoryTypes.MEMBER, row.uid, row.isPrivate, "DELETE", row, deleted = true) {
+                    db.recurringDao().deleteMember(row.id)
+                },
+            ).requireAccepted()
+        }
     }
 
     override suspend fun activatePerson(uid: String) = db.withTransaction {

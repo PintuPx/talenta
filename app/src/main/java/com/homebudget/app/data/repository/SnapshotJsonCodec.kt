@@ -13,12 +13,17 @@ import com.homebudget.app.data.db.ItemRuleEntity
 import com.homebudget.app.data.db.InvestmentValueEntity
 import com.homebudget.app.data.db.MemberEntity
 import com.homebudget.app.data.db.MonthLockEntity
+import com.homebudget.app.data.db.RecurringCycleEntity
+import com.homebudget.app.data.db.RecurringPauseEntity
 import com.homebudget.app.data.db.RecurringRuleEntity
+import com.homebudget.app.data.db.RecurringRuleMemberEntity
+import com.homebudget.app.data.db.RecurringRuleVersionEntity
 import com.homebudget.app.data.db.SnapshotReferences
 import com.homebudget.app.data.db.TransactionEntity
 import com.homebudget.app.data.db.TransactionMemberEntity
 import com.homebudget.app.data.db.TransactionWithLines
 import com.homebudget.app.data.db.toSnapshot
+import com.homebudget.app.domain.recurring.RepeatingHistoryTypes
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import javax.inject.Inject
@@ -42,7 +47,12 @@ class SnapshotJsonCodec @Inject constructor(
             is BillEntity -> json.encodeToString(entity.toSnapshot(references))
             is BillItemEntity -> json.encodeToString(entity.toSnapshot(references))
             is BudgetEntity -> json.encodeToString(entity.toSnapshot(references))
-            is RecurringRuleEntity -> json.encodeToString(entity.toSnapshot(references))
+            // Repeating rule (v7): header, versions, cycle records, pauses and people are separate History entities.
+            is RecurringRuleEntity -> json.encodeToString(entity.toSnapshot())
+            is RecurringRuleVersionEntity -> json.encodeToString(entity.toSnapshot(references))
+            is RecurringCycleEntity -> json.encodeToString(entity.toSnapshot(references))
+            is RecurringPauseEntity -> json.encodeToString(entity.toSnapshot(references))
+            is RecurringRuleMemberEntity -> json.encodeToString(entity.toSnapshot())
             is ItemRuleEntity -> json.encodeToString(entity.toSnapshot(references))
             is MonthLockEntity -> json.encodeToString(entity.toSnapshot())
             is MemberEntity -> json.encodeToString(entity.toSnapshot())
@@ -77,8 +87,16 @@ class SnapshotJsonCodec @Inject constructor(
                 ?.let { json.encodeToString(it.toSnapshot(references)) }
             "budget" -> db.budgetDao().getAll().firstOrNull { it.uid == uid }
                 ?.let { json.encodeToString(it.toSnapshot(references)) }
-            "recurring_rule" -> db.recurringDao().getAll().firstOrNull { it.uid == uid }
+            RepeatingHistoryTypes.RULE -> db.recurringDao().getByUid(uid)
+                ?.let { json.encodeToString(it.toSnapshot()) }
+            RepeatingHistoryTypes.VERSION -> db.recurringDao().getVersionByUid(uid)
                 ?.let { json.encodeToString(it.toSnapshot(references)) }
+            RepeatingHistoryTypes.CYCLE -> db.recurringDao().getCycleByUid(uid)
+                ?.let { json.encodeToString(it.toSnapshot(references)) }
+            RepeatingHistoryTypes.PAUSE -> db.recurringDao().getPauseByUid(uid)
+                ?.let { json.encodeToString(it.toSnapshot(references)) }
+            RepeatingHistoryTypes.MEMBER -> db.recurringDao().getMemberByUid(uid)
+                ?.let { json.encodeToString(it.toSnapshot()) }
             "item_rule" -> db.itemRuleDao().getAll().firstOrNull { it.uid == uid }
                 ?.let { json.encodeToString(it.toSnapshot(references)) }
             "month_lock" -> uid.toIntOrNull()?.let { db.monthLockDao().getByMonth(it) }

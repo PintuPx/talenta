@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.5.0 (2026-12-20, build 10)
+Schema v7, backup format v10; older backups restore.
+
+**New**
+- **Credit cards:** a full setup screen (credit limit, opening debt with a balance date, billing cycle with statement day and payment due days, default payment account). Cards show the amount owed and the next payment due date. **Record payment** on a card opens a card payment (an ordinary transfer) with the amount owed, the due date, **Paid from** and **Full outstanding**.
+- **Accounts** is now a page of sections, starting with Financial accounts; changing an account's type is checked against the repeating entries that use it.
+- **Repeating entries** keep a history: edits apply from a boundary date and keep earlier cycles unchanged; bill date and due date; fixed or variable amount; each rule is Ask me first (default) or Automatically add (opt-in; existing rules become Ask me first with a one-time notice). Raise, Skip and Undo skip per cycle; pause and resume.
+- **Repeating calendar** screen: a month calendar above groups (Overdue, Coming Soon, Within One Week, and so on) with History or Forecast views.
+- **Move an entry between private and shared** (Make private / Move to shared), with History entries.
+- **Core Help:** short explanations on fields that are easy to misread, switched on or off by category in Settings. Settings → Help is now organised like the main menu (Transactions, Accounts, Settings and its sections), with topics for credit cards, Record payment, Make private / Move to shared, repeating entries, the Repeating calendar, Backup and data and Show contextual help.
+- **Settings regrouped:** Household and money first, then App; backup and restore have their own Backup and data page.
+- Full-width **Add line** button on expense items.
+
+**Improved**
+- **Investment values** no longer hide later transfers: the balance is the saved value plus transfers dated after the day it was recorded.
+- **Backup:** an estimate of the file size before export, a refusal when it would be too large to restore, and clearer messages; export, restore and Clear all data no longer freeze the screen.
+- **Budgets:** saving a budget for a category that already has one asks "Open it / Replace / Cancel"; a budget can't be saved for an inactive category.
+- **Version label** shows the version and the build number (for example "0.5.0 · build 10") in Settings and in bug and crash reports.
+- Screens that show a month or "per day left" refresh after midnight.
+- Savings rate and averages are worked out in one place with exact arithmetic.
+- An Auto repeating entry on an archived account stops adding entries (intended).
+- Smaller fixes to the Transactions type filter and search, Month close, the amount field in landscape, long category names, the For people on repeating entries, History, and backup validation of repeating rules.
+
+**Removed**
+- The unused update-check prototype code. The app still makes no network connection.
+
+**Known issues**
+- An interrupted restore can finish without switching the currency.
+- Some family-sharing paths are not final; family sharing is not reachable in this release.
+
 ## 0.4.0 (2026-12-13, build 8)
 **New**
 - **Add items** on New expense: one expense with item lines (item, group, amount, optional quantity). Totals, budgets, reports and Item prices count each line under its group; the Transactions list shows "N items"; History shows the lines; CSV export has one row per line.

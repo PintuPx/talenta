@@ -41,7 +41,7 @@ com.homebudget.app    (also: MainActivity, HomeBudgetApp, FeatureFlags)
     └── dashboard/ transactions/ edit/ accounts/ categories/ bills/ budgets/ reports/ recurring/ settings/ history/ monthclose/ investments/ familymembers/ privateMode/   (Screen + ViewModel each)
 ```
 
-Packages `ui/family`, `ui/adminreview`, `ui/connections`, `ui/inventory`, `ui/archive`, `ui/place`, `ui/pricechecks`, `ui/updatecheck`, `ui/encryptedbackup` and `ui/locksettings` hold screens that `AppNavigation` does not route to in 0.3.0. `ui/family` and `ui/adminreview` are routed only when `FeatureFlags.FAMILY_SHARING` is `true` (it is `false`); the rest have no route at all.
+Packages `ui/family`, `ui/adminreview`, `ui/connections`, `ui/inventory`, `ui/archive`, `ui/place`, `ui/pricechecks`, `ui/encryptedbackup` and `ui/locksettings` hold screens that `AppNavigation` does not route to in 0.3.0. `ui/family` and `ui/adminreview` are routed only when `FeatureFlags.FAMILY_SHARING` is `true` (it is `false`); the rest have no route at all. The update-check prototype (`ui/updatecheck`) was removed in 0.5.0 (the app has no update check; see DECISIONS D2).
 
 ## Dependency direction
 
@@ -78,7 +78,7 @@ Rules:
 - Package names never change when code moves, so Room tables, backup files, R8 rules and Hilt bindings stay the same.
 - Each step is its own process commit and must leave the app exactly as it was: the same tests pass (count not lower), schema JSON identical, release smoke test passes, merged manifest identical, APK size and cold start within the gate 8 limits.
 - **Step 1 is done in 0.4.0:** the `GuardrailTest` package check (12 allowed imports), the `build-logic/` included build and `:core:model` exist. `:core:domain` is not yet split out.
-- A step in every release (owner, 2026-12-03): 0.4.0 package rule and check, shared build setup and `:core:model`, then `:core:domain` (step 1 moved from 0.3.1, owner 2026-12-05); 0.4.1 `:core:ui`; 0.4.2 `:core:data`; from 0.5.0 every new screen is a feature module and every release moves at least one existing area, starting with the areas it changes; before 1.0 `:app` is a shell.
+- A step in every release (owner, 2026-12-03): 0.4.0 package rule and check, shared build setup and `:core:model`, then `:core:domain` (step 1 moved from 0.3.1, owner 2026-12-05); 0.5.1 `:core:ui` and `:core:data`; from 0.6.0 every new screen is a feature module and every release moves at least one existing area, starting with the areas it changes; before 1.0 `:app` is a shell.
 
 ## Key decisions
 

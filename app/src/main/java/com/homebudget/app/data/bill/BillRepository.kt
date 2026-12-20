@@ -113,9 +113,14 @@ class BillRepository @Inject constructor(
         return KeptTargets(posted.firstOrNull()?.accountId, posted.mapNotNullTo(HashSet()) { it.categoryId })
     }
 
-    /** Creates a draft bill, optionally with a photo already imported by [BillImageStore.import]. */
-    suspend fun createDraft(imageFile: String?, accountId: Long?): Long {
-        if (accountId != null && db.accountDao().getByIdInSpace(accountId, privateSpace) == null) {
+    /**
+     * Creates a draft bill, optionally with a photo already imported by [BillImageStore.import].
+     * The bill belongs to [space] (default: the space selected now); if another space is selected when
+     * the write runs, it is refused with an [IntegrityException] and nothing is saved.
+     */
+    suspend fun createDraft(imageFile: String?, accountId: Long?, space: Space? = null): Long {
+        val inPrivate = (space ?: spaceProvider.current.value) == Space.PRIVATE
+        if (accountId != null && db.accountDao().getByIdInSpace(accountId, inPrivate) == null) {
             throw IntegrityException("Account not found")
         }
         val now = clock.millis()
@@ -127,10 +132,17 @@ class BillRepository @Inject constructor(
             updatedAt = now,
             // v6: only Scan bill (createFromPhoto) passes a photo here; set once, never changed later.
             scanned = imageFile != null,
-        ).toEntity().copy(isPrivate = privateSpace)
+        ).toEntity().copy(isPrivate = inPrivate)
         var insertedId = 0L
         val result = writer.apply(
-            writer.change("bill", entity.uid, entity.isPrivate, "ADD", entity) { insertedId = dao.insert(entity) },
+            writer.change(
+                "bill", entity.uid, entity.isPrivate, "ADD", entity,
+                validate = {
+                    if ((spaceProvider.current.value == Space.PRIVATE) != inPrivate) {
+                        throw IntegrityException("This entry is not in the currently selected space.")
+                    }
+                },
+            ) { insertedId = dao.insert(entity) },
         )
         result.requireAccepted()
         return if (result == WriteResult.PENDING_APPROVAL) 0L else insertedId

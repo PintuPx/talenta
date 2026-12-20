@@ -156,7 +156,10 @@ private fun HistoryVersionCard(version: HistoryVersion) {
                 }
             }
             if (version.status != "APPROVED") Text(version.status.lowercase().replaceFirstChar { it.uppercase() })
-            if (version.changes.isEmpty() && version.marker == HistoryMarker.NORMAL) Text("Entry created")
+            if (version.changes.isEmpty() && version.marker == HistoryMarker.NORMAL) {
+                // Only the first version is a create; a later one with nothing to show (written before 0.5.0) is not.
+                Text(if (version.version == 1) "Entry created" else "No changes to show")
+            }
         }
     }
 }

@@ -17,6 +17,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeUp
+import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.homebudget.app.domain.model.Account
 import com.homebudget.app.domain.model.AccountType
@@ -38,8 +39,8 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 /**
- * The Expense screen is one scrolling list: required fields, the action bar's slot, then the collapsible
- * Optional information. The action bar is pinned above the keyboard once its slot is in view.
+ * The Expense screen is one scrolling list: required fields, then the collapsible Optional information.
+ * The action bar is always pinned below the list, above the keyboard.
  */
 @RunWith(AndroidJUnit4::class)
 class EditTransactionLayoutTest {
@@ -117,12 +118,27 @@ class EditTransactionLayoutTest {
     fun deleteAndSaveStackWhenTheLabelsDoNotFitSideBySide() {
         // Decided by the real text width, not a fixed font scale: a long label at a large font on a narrow phone.
         RuntimeEnvironment.setFontScale(2f)
-        show(expense().copy(recurringId = 3, repeat = com.homebudget.app.domain.recurring.RepeatOption.MONTHLY))
+        show(expense().copy(editingId = 5))
         compose.waitForIdle()
         val delete = bounds("delete")
         val save = bounds("save")
         assertTrue("Save above Delete: save=$save delete=$delete", save.bottom <= delete.top)
         assertEquals(save.width, delete.width, 1f)
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h1600dp")
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun ruleBarKeepsSavePinnedBelowPauseAndDelete() {
+        // M050-23 owner note 7: Save pinned at the bottom with Pause and Delete above it, at any font size.
+        RuntimeEnvironment.setFontScale(2f)
+        show(expense().copy(recurringId = 3, repeat = com.homebudget.app.domain.recurring.RepeatOption.MONTHLY))
+        compose.waitForIdle()
+        val pause = bounds("pause")
+        val delete = bounds("delete")
+        val save = bounds("save")
+        assertTrue("Pause and Delete above Save: delete=$delete save=$save", delete.bottom <= save.top && pause.bottom <= save.top)
+        assertTrue("Pause and Delete share a row", pause.top == delete.top)
     }
 
     @Test
@@ -136,29 +152,37 @@ class EditTransactionLayoutTest {
 
     @Test
     @Config(qualifiers = "w360dp-h1600dp")
-    fun requiredFieldsComeBeforeTheSlotAndTheOptionalSection() {
+    fun requiredFieldsComeBeforeTheOptionalSection() {
         // A tall screen, so every field is on screen at once and positions can be compared.
         show(expense(expanded = true))
-        val order = listOf("amount", "category", "actionBarSlot", "optionalHeader", "payee", "note", "refundRow")
+        val order = listOf("amount", "category", "optionalHeader", "payee", "note", "refundRow")
         val y = order.associateWith { bounds(it).top }
         order.zipWithNext().forEach { (a, b) -> assertTrue("$a above $b", y.getValue(a) < y.getValue(b)) }
-        // The account and date rows are required fields too and sit before the slot.
-        assertTrue(compose.onNodeWithText("Account").fetchSemanticsNode().boundsInRoot.top < y.getValue("actionBarSlot"))
-        assertTrue(compose.onNodeWithText("Date").fetchSemanticsNode().boundsInRoot.top < y.getValue("actionBarSlot"))
+        // The account and date rows are required fields too and sit before the Optional information.
+        assertTrue(compose.onNodeWithText("Account").fetchSemanticsNode().boundsInRoot.top < y.getValue("optionalHeader"))
+        assertTrue(compose.onNodeWithText("Date").fetchSemanticsNode().boundsInRoot.top < y.getValue("optionalHeader"))
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h1600dp")
+    fun noEmptyBlockBetweenTheRequiredFieldsAndOptionalInformation() {
+        show(expense())
+        compose.onNodeWithTag("actionBarSlot").assertDoesNotExist()
+        // Only the list's normal 12 dp spacing between the last required row and the header.
+        val gap = bounds("optionalHeader").top - bounds("date").bottom
+        val spacing = with(compose.density) { 12.dp.toPx() }
+        assertTrue("gap=$gap", gap <= spacing + 1f)
     }
 
     @Test
     @Config(qualifiers = "w320dp-h480dp")
-    fun longRequiredSectionShowsTheBarOnlyAfterScrollingPastItsSlot() {
+    fun longRequiredSectionStillShowsTheBarFromTheStart() {
         RuntimeEnvironment.setFontScale(2f)
         show(expense(expanded = true))
         compose.waitForIdle()
-        // At the largest font the required fields fill the screen: the slot is below the viewport, so no bar yet.
-        compose.onNodeWithTag("actionBar").assertDoesNotExist()
-
-        compose.onNodeWithTag("optionalHeader").performScrollTo()
-        compose.waitForIdle()
+        // At the largest font the required fields fill the screen, and Save is there all the same.
         compose.onNodeWithTag("actionBar").assertIsDisplayed()
+        compose.onNodeWithTag("save").assertIsDisplayed()
         val barTop = bounds("actionBar").top
 
         // Pinned: it stays where it is while the optional fields scroll under it.

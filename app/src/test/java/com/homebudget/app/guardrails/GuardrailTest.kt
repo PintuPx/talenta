@@ -165,11 +165,13 @@ class GuardrailTest {
                 "EntityVersionEntity", "MonthLockEntity", "MemberEntity", "SyncStateEntity",
                 "FamilyPersonEntity", "FamilyTagEntity", "FamilyTagMemberEntity",
                 "TransactionMemberEntity", "InvestmentValueEntity", "ExpenseLineEntity",
+                // v7: versions, cycle records, pauses and people of a repeating rule (owned by recurringDao).
+                "RecurringRuleVersionEntity", "RecurringCycleEntity", "RecurringPauseEntity", "RecurringRuleMemberEntity",
             ),
             entities,
         )
-        assertEquals("Database version", 6, AppDatabase.VERSION)
-        assertEquals("Backup format version", 9, BackupFile.CURRENT_FORMAT_VERSION)
+        assertEquals("Database version", 7, AppDatabase.VERSION)
+        assertEquals("Backup format version", 10, BackupFile.CURRENT_FORMAT_VERSION)
 
         val clear = File(mainSrc, "com/homebudget/app/data/repository/Repositories.kt").readText().substringAfter("fun deleteAllRows")
         // Every DAO (one or more tables each) must be cleared by clear-all, sync_state included.
@@ -180,6 +182,8 @@ class GuardrailTest {
         ).forEach {
             assertTrue("deleteAllRows must clear $it", clear.contains("db.$it()"))
         }
+        // recurringDao owns five tables (rules, versions, cycles, pauses, members); deleting the rules cascades to the other four.
+        assertTrue("deleteAllRows must clear the repeating rules", clear.contains("db.recurringDao().deleteAll()"))
         // familyAllocationDao owns four tables: people, tags, tag members, transaction members.
         listOf("deleteAllTransactionMembers", "deleteAllTagMembers", "deleteAllTags", "deleteAllPeople").forEach {
             assertTrue("deleteAllRows must call $it", clear.contains(".$it()"))

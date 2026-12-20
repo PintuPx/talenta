@@ -19,7 +19,7 @@ object BugReport {
         appendLine("**What happened?**")
         appendLine("<!-- Describe what you tapped. Do not include amounts, notes or other personal data. -->")
         appendLine()
-        appendLine("**App version:** $version")
+        appendLine("**Version:** $version")
         if (report != null) {
             appendLine()
             appendLine("**Crash report**")

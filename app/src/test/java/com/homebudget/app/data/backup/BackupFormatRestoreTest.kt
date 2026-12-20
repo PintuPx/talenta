@@ -11,13 +11,19 @@ import com.homebudget.app.data.bill.BillRepository
 import com.homebudget.app.data.db.AppDatabase
 import com.homebudget.app.data.db.BillItemEntity
 import com.homebudget.app.data.db.FloatingTime
+import com.homebudget.app.data.db.AccountEntity
 import com.homebudget.app.data.db.MemberEntity
+import com.homebudget.app.data.db.RecurringCycleEntity
+import com.homebudget.app.data.db.RecurringPauseEntity
+import com.homebudget.app.data.db.RecurringRuleEntity
+import com.homebudget.app.data.db.RecurringRuleMemberEntity
+import com.homebudget.app.data.db.RecurringRuleVersionEntity
+import com.homebudget.app.data.db.TransactionEntity
 import com.homebudget.app.data.db.SeedDefaultsCallback
 import com.homebudget.app.data.db.toDomain
 import com.homebudget.app.data.repository.AccountRepository
 import com.homebudget.app.data.repository.BudgetRepository
 import com.homebudget.app.data.repository.IdentityProvider
-import com.homebudget.app.data.repository.RecurringRepository
 import com.homebudget.app.data.repository.RoomExpenseFamilyRepository
 import com.homebudget.app.data.repository.RoomInvestmentRepository
 import com.homebudget.app.data.repository.SnapshotJsonCodec
@@ -28,6 +34,7 @@ import com.homebudget.app.data.settings.AppMode
 import com.homebudget.app.data.settings.SettingsRepository
 import com.homebudget.app.data.settings.Space
 import com.homebudget.app.data.settings.SpaceProvider
+import com.homebudget.app.domain.backup.BackupCodec
 import com.homebudget.app.domain.backup.BackupDecodeResult
 import com.homebudget.app.domain.backup.BackupFile
 import com.homebudget.app.domain.backup.BackupStorage
@@ -41,9 +48,14 @@ import com.homebudget.app.domain.model.BillItem
 import com.homebudget.app.domain.model.BudgetLimit
 import com.homebudget.app.domain.model.ExpenseLine
 import com.homebudget.app.domain.model.Frequency
-import com.homebudget.app.domain.model.RecurringRule
 import com.homebudget.app.domain.model.Transaction
 import com.homebudget.app.domain.model.TransactionType
+import com.homebudget.app.domain.recurring.AmountMode
+import com.homebudget.app.domain.recurring.CycleState
+import com.homebudget.app.domain.recurring.ExecutionMode
+import com.homebudget.app.domain.recurring.LegacyRule
+import com.homebudget.app.domain.recurring.LegacyRuleMapping
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -61,6 +73,7 @@ import kotlinx.serialization.json.put
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -70,6 +83,8 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import java.io.File
+import java.io.IOException
+import kotlin.coroutines.CoroutineContext
 import java.time.Clock
 import java.time.Instant
 import java.time.LocalDateTime
@@ -77,7 +92,7 @@ import java.time.YearMonth
 import java.time.ZoneOffset
 
 /**
- * Backup file formats 3..8 must stay restorable (CLAUDE.md guardrail 8). Each format version is built
+ * Backup file formats 3..9 must stay restorable (CLAUDE.md guardrail 8). Each format version is built
  * as raw JSON containing only the fields that version had, so later fields really are absent, then
  * restored into an in-memory Room database. Restore REPLACES data, so nothing may be lost or duplicated.
  */
@@ -117,6 +132,7 @@ class BackupFormatRestoreTest {
         val files = HashMap<String, ByteArray>()
         override suspend fun write(target: String, bytes: ByteArray) { files[target] = bytes }
         override suspend fun read(source: String): ByteArray = files[source] ?: throw java.io.IOException("missing")
+        override suspend fun delete(target: String) { files.remove(target) }
     }
 
     @Before
@@ -128,7 +144,7 @@ class BackupFormatRestoreTest {
             .build()
         images = BillImageStore(context)
         repos = TestRepositories(db, clock)
-        settings = SettingsRepository(PreferenceDataStoreFactory.create(scope = dsScope) { File(tmp.root, "s.preferences_pb") })
+        settings = SettingsRepository(com.homebudget.app.data.InMemoryPreferences())
         backup = repos.backup(storage, settings, images)
         spaceWriter = VersionedWriter(db, clock, identity, space, SnapshotJsonCodec(db))
         val spaceFamily = RoomExpenseFamilyRepository(db, clock, spaceWriter)
@@ -448,20 +464,31 @@ class BackupFormatRestoreTest {
             db.budgetDao().getAll().sortedBy { it.id }.map { listOf(it.id, it.month.toLong(), it.categoryId ?: -1L, it.limitAmount) },
         )
 
-        // Recurring rule
+        // Recurring rule: the flat rule of formats 3..9 becomes a header, one version and no cycles (D3.3 + G1)
         val rule = db.recurringDao().getAll().single()
         assertEquals(1L, rule.id)
-        assertEquals(50_000L, rule.amount)
-        assertEquals("MONTHLY", rule.frequency.name)
-        assertEquals(1, rule.interval)
-        assertEquals(3, rule.postedCount)
-        assertTrue(rule.active)
-        assertEquals(2L, rule.accountId)
-        assertEquals(4L, rule.categoryId)
-        assertEquals("Fake Landlord", rule.payee)
-        assertEquals(FloatingTime.toStored(LocalDateTime.parse("2026-09-05T09:00:00")), rule.startAt)
-        assertEquals("amountChanges only exists from v8", v >= 8, rule.amountChanges)
+        assertEquals(ExecutionMode.ASK, rule.executionMode)
+        assertEquals(3, rule.trackedFromCycle)
+        assertNull(rule.deletedAt)
+        assertNull(rule.endCycle)
         assertFalse(rule.isPrivate)
+        val version = db.recurringDao().getAllVersions().single()
+        assertEquals(1L, version.ruleId)
+        assertEquals(0, version.effectiveFromCycle)
+        assertEquals(0, version.anchorCycle)
+        assertEquals(50_000L, version.amount)
+        assertEquals("MONTHLY", version.frequency.name)
+        assertEquals(1, version.interval)
+        assertEquals(2L, version.accountId)
+        assertEquals(4L, version.categoryId)
+        assertEquals("Fake Landlord", version.payee)
+        assertEquals(FloatingTime.toStored(LocalDateTime.parse("2026-09-05T09:00:00")), version.startAt)
+        assertNull(version.billOffsetDays)
+        assertEquals("changing amounts only exist from v8", if (v >= 8) AmountMode.VARIABLE else AmountMode.FIXED, version.amountMode)
+        assertTrue(db.recurringDao().getAllCycles().isEmpty())
+        assertTrue(db.recurringDao().getAllPauses().isEmpty())
+        assertTrue(db.recurringDao().getAllMembers().isEmpty())
+        assertTrue(db.transactionDao().getAll().all { it.recurringCycle == null })
 
         // Bill, lines, learned rule
         val bill = db.billDao().getAll().single()
@@ -536,11 +563,13 @@ class BackupFormatRestoreTest {
                 assertEquals("$name uids must be unique", uids.size, uids.toSet().size)
             }
             // ...and a version-1 history row per entity, matching those uids.
-            assertEquals(uidsByTable.values.sumOf { it.size }, versions.size)
+            // (the rule's one version is a History entity of its own)
+            val ruleVersionUids = db.recurringDao().getAllVersions().map { it.uid }
+            assertEquals(uidsByTable.values.sumOf { it.size } + ruleVersionUids.size, versions.size)
             assertTrue(
                 versions.all {
                     it.version == 1 && it.baseVersion == 0 && it.status == "APPROVED" && it.kind == "ADD" &&
-                        !it.deleted && it.snapshotFormat == 1 && it.snapshot.isNotBlank()
+                        !it.deleted && it.snapshotFormat == (if (it.entityType == "recurring_rule") 2 else 1) && it.snapshot.isNotBlank()
                 },
             )
             assertEquals(versions.size, versions.map { it.eventUid }.toSet().size)
@@ -552,6 +581,7 @@ class BackupFormatRestoreTest {
             assertEquals(items.map { it.uid }.toSet(), uidsOf("bill_item"))
             assertEquals(budgets.map { it.uid }.toSet(), uidsOf("budget"))
             assertEquals(rules.map { it.uid }.toSet(), uidsOf("recurring_rule"))
+            assertEquals(ruleVersionUids.toSet(), uidsOf("recurring_rule_version"))
             assertEquals(itemRules.map { it.uid }.toSet(), uidsOf("item_rule"))
             assertTrue(versions.none { it.isPrivate })
         }
@@ -670,14 +700,14 @@ class BackupFormatRestoreTest {
     fun format8RestoresChangingAmountRuleFlag() = runTest {
         restoreFixture(8)
         assertFixtureRestored(8)
-        assertTrue(db.recurringDao().getAll().single().amountChanges)
+        assertEquals(AmountMode.VARIABLE, db.recurringDao().getAllVersions().single().amountMode)
     }
 
     @Test
-    fun formatsBefore8RestoreRulesWithAmountChangesOff() = runTest {
+    fun formatsBefore8RestoreRulesWithAFixedAmount() = runTest {
         for (v in 3..7) {
             restoreFixture(v)
-            assertFalse("v$v rule must default amountChanges to false", db.recurringDao().getAll().single().amountChanges)
+            assertEquals("v$v rule must default to a fixed amount", AmountMode.FIXED, db.recurringDao().getAllVersions().single().amountMode)
         }
     }
 
@@ -703,6 +733,10 @@ class BackupFormatRestoreTest {
         "billItems" to db.billDao().getAllItems().size,
         "budgets" to db.budgetDao().getAll().size,
         "recurring" to db.recurringDao().getAll().size,
+        "ruleVersions" to db.recurringDao().getAllVersions().size,
+        "ruleCycles" to db.recurringDao().getAllCycles().size,
+        "rulePauses" to db.recurringDao().getAllPauses().size,
+        "ruleMembers" to db.recurringDao().getAllMembers().size,
         "itemRules" to db.itemRuleDao().getAll().size,
         "versions" to db.entityVersionDao().getAll().size,
         "monthLocks" to db.monthLockDao().getAll().size,
@@ -758,7 +792,7 @@ class BackupFormatRestoreTest {
     }
 
     // ---------------------------------------------------------------------------------------------
-    // Full v8 round trip with real repositories
+    // Full v10 round trip with real repositories (rules and the card are written by DAO: the rule repository is built in area A6)
     // ---------------------------------------------------------------------------------------------
 
     private suspend fun dump(): Map<String, List<Any>> = mapOf(
@@ -770,6 +804,10 @@ class BackupFormatRestoreTest {
         "billItems" to db.billDao().getAllItems(),
         "budgets" to db.budgetDao().getAll().sortedBy { it.id },
         "recurring" to db.recurringDao().getAll(),
+        "ruleVersions" to db.recurringDao().getAllVersions(),
+        "ruleCycles" to db.recurringDao().getAllCycles(),
+        "rulePauses" to db.recurringDao().getAllPauses(),
+        "ruleMembers" to db.recurringDao().getAllMembers(),
         "itemRules" to db.itemRuleDao().getAll(),
         "versions" to db.entityVersionDao().getAll(),
         "monthLocks" to db.monthLockDao().getAll(),
@@ -827,13 +865,7 @@ class BackupFormatRestoreTest {
                 occurredAt = LocalDateTime.of(2026, 11, 3, 10, 0)),
         )
 
-        val recurring = RecurringRepository(db, transactions, clock, repos.writer, monthLocks = repos.monthLocks)
-        val rent = RecurringRule(
-            type = TransactionType.EXPENSE, amount = 50_000, accountId = cash, categoryId = cat("Groceries"),
-            frequency = Frequency.MONTHLY, startAt = LocalDateTime.of(2026, 9, 20, 9, 0), payee = "Fake Landlord",
-        )
-        recurring.save(rent) // posts Sep, Oct and Nov occurrences
-        recurring.save(rent.copy(amount = 9_900, startAt = LocalDateTime.of(2027, 1, 20, 9, 0), amountChanges = true))
+        addCardAndRepeatingRules(cash = cash, bank = bank, groceries = cat("Groceries"), personUid = personA)
 
         BudgetRepository(db, repos.writer).save(BudgetLimit(month = YearMonth.of(2026, 11), categoryId = cat("Groceries"), limit = 40_000))
 
@@ -864,8 +896,75 @@ class BackupFormatRestoreTest {
         return RoundTripIds(privateWallet, privateFund, bank, fund)
     }
 
+    /**
+     * A credit card with every v10 field, and one repeating rule with every part (two versions with the second one
+     * anchored at its own first cycle, cycle records, an open pause, a person) plus three raised entries.
+     */
+    private suspend fun addCardAndRepeatingRules(cash: Long, bank: Long, groceries: Long, personUid: String) {
+        val bankUid = db.accountDao().getAll().first { it.id == bank }.uid
+        db.accountDao().insertAll(
+            listOf(
+                AccountEntity(
+                    name = "Fake Card", type = AccountType.CREDIT_CARD, openingBalance = -84_500, includeInTotal = true,
+                    archived = false, sortOrder = 9, createdAt = 1_000, updatedAt = 1_000,
+                    creditLimit = 500_000, balanceDate = FloatingTime.toStored(LocalDateTime.of(2026, 10, 1, 0, 0)),
+                    statementDay = 5, paymentDueDays = 20, defaultPaymentAccountUid = bankUid,
+                ),
+            ),
+        )
+        val ruleId = db.recurringDao().insert(
+            RecurringRuleEntity(
+                uid = "rule-roundtrip", createdAt = 1_000, updatedAt = 1_000, executionMode = ExecutionMode.AUTO,
+                trackedFromCycle = 0,
+            ),
+        )
+        db.recurringDao().insertVersions(
+            listOf(
+                RecurringRuleVersionEntity(
+                    ruleId = ruleId, effectiveFromCycle = 0, anchorCycle = 0, type = TransactionType.EXPENSE,
+                    amountMode = AmountMode.FIXED, amount = 50_000, accountId = cash, toAccountId = null,
+                    categoryId = groceries, isRefund = false, note = "", payee = "Fake Landlord",
+                    frequency = Frequency.MONTHLY, interval = 1,
+                    startAt = FloatingTime.toStored(LocalDateTime.of(2026, 9, 20, 9, 0)), billOffsetDays = 5, createdAt = 1_000,
+                ),
+                RecurringRuleVersionEntity(
+                    ruleId = ruleId, effectiveFromCycle = 4, anchorCycle = 4, type = TransactionType.EXPENSE,
+                    amountMode = AmountMode.VARIABLE, amount = 9_900, accountId = cash, toAccountId = null,
+                    categoryId = groceries, isRefund = false, note = "", payee = "Fake Landlord",
+                    frequency = Frequency.MONTHLY, interval = 1,
+                    startAt = FloatingTime.toStored(LocalDateTime.of(2027, 1, 20, 9, 0)), billOffsetDays = null, createdAt = 2_000,
+                ),
+            ),
+        )
+        db.recurringDao().insertCycles(
+            listOf(
+                RecurringCycleEntity(ruleId = ruleId, cycle = 0, state = CycleState.RECORDED, createdAt = 1_000, updatedAt = 1_000),
+                RecurringCycleEntity(ruleId = ruleId, cycle = 1, state = CycleState.RECORDED, createdAt = 1_000, updatedAt = 1_000),
+                RecurringCycleEntity(ruleId = ruleId, cycle = 2, state = CycleState.RECORDED, createdAt = 1_000, updatedAt = 1_000),
+                RecurringCycleEntity(ruleId = ruleId, cycle = 3, state = CycleState.SKIPPED, createdAt = 1_000, updatedAt = 1_000),
+            ),
+        )
+        db.recurringDao().insertPauses(
+            listOf(RecurringPauseEntity(ruleId = ruleId, fromCycle = 5, toCycle = null, pausedAt = 3_000, resumedAt = null)),
+        )
+        db.recurringDao().insertMembers(
+            listOf(RecurringRuleMemberEntity(ruleUid = "rule-roundtrip", personUid = personUid, isPrivate = false)),
+        )
+        db.transactionDao().insertAll(
+            (0..2).map { cycle ->
+                TransactionEntity(
+                    type = TransactionType.EXPENSE, amount = 50_000, accountId = cash, toAccountId = null,
+                    categoryId = groceries, isRefund = false,
+                    occurredAt = FloatingTime.toStored(LocalDateTime.of(2026, 9 + cycle, 20, 9, 0)),
+                    note = "", payee = "Fake Landlord", createdAt = 1_000, updatedAt = 1_000,
+                    recurringId = ruleId, recurringCycle = cycle,
+                )
+            },
+        )
+    }
+
     @Test
-    fun fullV8RoundTripKeepsEverythingAndPrivateRowsStayPrivate() = runTest {
+    fun fullV10RoundTripKeepsEverythingAndPrivateRowsStayPrivate() = runTest {
         val ids = buildFullData()
         val before = dump()
         val balancesBefore = FinanceRules.accountBalances(
@@ -877,15 +976,35 @@ class BackupFormatRestoreTest {
         assertEquals(listOf(61_250L, 55_000L, 9_999L).sorted(), db.investmentValueDao().getAllForBackup().map { it.valueMinor }.sorted())
         assertEquals(3, db.transactionDao().getAll().count { it.recurringId != null })
         assertEquals(1, db.monthLockDao().getAll().size)
-        assertTrue(db.recurringDao().getAll().any { it.amountChanges })
+        assertTrue(db.recurringDao().getAllVersions().any { it.amountMode == AmountMode.VARIABLE })
         assertEquals(2, db.familyAllocationDao().getAllTagMembersForBackup().size)
         assertEquals(3, db.familyAllocationDao().getAllTransactionMembersForBackup().size)
         assertEquals(517_655L, balancesBefore[ids.bank]) // 250_000 + 300_000 - 12_345 - 20_000
         assertEquals(70_000L, balancesBefore[ids.fund])
 
-        backup.exportTo("full")
+        assertTrue(backup.exportTo("full") is ExportResult.Saved)
         val file = (backup.inspect("full") as BackupDecodeResult.Valid).file
+        assertEquals(10, BackupFile.CURRENT_FORMAT_VERSION)
         assertEquals(BackupFile.CURRENT_FORMAT_VERSION, file.formatVersion)
+        // v10 content: the card, the rule with its versions (incl. anchorCycle), cycles, pause and person, the raised cycles.
+        val card = file.accounts.single { it.name == "Fake Card" }
+        assertEquals(500_000L, card.creditLimit)
+        assertEquals("2026-10-01", card.balanceDate)
+        assertEquals(5, card.statementDay)
+        assertEquals(20, card.paymentDueDays)
+        assertEquals(file.accounts.single { it.name == "Fake Bank" }.uid, card.defaultPaymentAccountUid)
+        val exportedRule = file.recurringRules.single()
+        assertEquals("AUTO", exportedRule.executionMode)
+        assertNull("v10 writes no flat legacy fields", exportedRule.amount)
+        assertNull(exportedRule.type)
+        assertEquals(listOf(0, 4), exportedRule.versions.map { it.effectiveFromCycle })
+        assertEquals(listOf(0, 4), exportedRule.versions.map { it.anchorCycle })
+        assertEquals(listOf("FIXED", "VARIABLE"), exportedRule.versions.map { it.amountMode })
+        assertEquals(listOf(5, null), exportedRule.versions.map { it.billOffsetDays })
+        assertEquals(listOf("RECORDED", "RECORDED", "RECORDED", "SKIPPED"), exportedRule.cycles.map { it.state })
+        assertEquals(listOf(5), exportedRule.pauses.map { it.fromCycle })
+        assertEquals(1, file.recurringRuleMembers.size)
+        assertEquals(listOf(0, 1, 2), file.transactions.filter { it.recurringId != null }.mapNotNull { it.recurringCycle }.sorted())
         assertEquals(1, file.transactions.count { it.isPrivate })
         assertEquals(2, file.accounts.count { it.isPrivate })
         assertEquals(1, file.investmentValues.count { it.isPrivate })
@@ -930,7 +1049,7 @@ class BackupFormatRestoreTest {
     }
 
     @Test
-    fun fullV8RoundTripRestoredTwiceDoesNotDuplicateAnything() = runTest {
+    fun fullV10RoundTripRestoredTwiceDoesNotDuplicateAnything() = runTest {
         buildFullData()
         backup.exportTo("full")
         val file = (backup.inspect("full") as BackupDecodeResult.Valid).file
@@ -1059,6 +1178,249 @@ class BackupFormatRestoreTest {
     }
 
     // ---------------------------------------------------------------------------------------------
+    // Format 9 and older: flat rules restore like the migration (A4.3)
+    // ---------------------------------------------------------------------------------------------
+
+    private fun legacyRuleJson(
+        id: Long, uid: String, startAt: String, postedCount: Int, active: Boolean, amountChanges: Boolean, amount: Long = 50_000L,
+    ) = JsonObject(
+        recurringJson(8) + mapOf(
+            "id" to JsonPrimitive(id), "uid" to JsonPrimitive(uid), "startAt" to JsonPrimitive(startAt),
+            "postedCount" to JsonPrimitive(postedCount), "active" to JsonPrimitive(active),
+            "amountChanges" to JsonPrimitive(amountChanges), "amount" to JsonPrimitive(amount),
+        ),
+    )
+
+    @Test
+    fun aVersion9FileRestoresItsFlatRulesLikeTheMigration() = runTest {
+        val paused = legacyRuleJson(2, "rule-2", "2026-01-31T08:30:00", postedCount = 5, active = false, amountChanges = true, amount = 12_000)
+        val running = legacyRuleJson(1, "rule-1", "2026-09-05T09:00:00", postedCount = 0, active = true, amountChanges = false)
+        val json = JsonObject(fixture(8, formatVersion = 9) + ("recurringRules" to arr(listOf(running, paused))))
+        val result = load("v9", json)
+        assertTrue(result.toString(), result is BackupDecodeResult.Valid)
+        val file = (result as BackupDecodeResult.Valid).file
+        assertEquals(9, file.formatVersion)
+
+        val summary = backup.restore(file)
+        assertTrue("Ask-first message applies to old files with rules", summary.legacyRules)
+
+        val rules = db.recurringDao().getAll().sortedBy { it.id }
+        assertEquals(listOf(ExecutionMode.ASK, ExecutionMode.ASK), rules.map { it.executionMode })
+        assertEquals(listOf(0, 5), rules.map { it.trackedFromCycle })
+        assertTrue(rules.all { it.deletedAt == null && it.endCycle == null })
+        assertEquals(listOf("rule-1", "rule-2"), rules.map { it.uid })
+
+        // Same result as LegacyRuleMapping (which MigrationTest compares with the SQL migration).
+        val versions = db.recurringDao().getAllVersions().sortedBy { it.ruleId }
+        assertEquals(2, versions.size)
+        val expectedPaused = LegacyRuleMapping.map(
+            LegacyRule(
+                type = TransactionType.EXPENSE, amount = 12_000, accountId = 2, toAccountId = null, categoryId = 4,
+                isRefund = false, note = "Rent", payee = "Fake Landlord", frequency = Frequency.MONTHLY, interval = 1,
+                startAt = LocalDateTime.parse("2026-01-31T08:30:00"), postedCount = 5, active = false,
+                amountChanges = true, updatedAt = t0 + 1,
+            ),
+        )
+        val v = versions[1]
+        assertEquals(expectedPaused.version.effectiveFrom, v.effectiveFromCycle)
+        assertEquals(expectedPaused.version.anchorCycle, v.anchorCycle)
+        assertEquals(expectedPaused.version.amountMode, v.amountMode)
+        assertEquals(expectedPaused.version.amount, v.amount)
+        assertEquals(FloatingTime.toStored(expectedPaused.version.startAt), v.startAt)
+        assertEquals(AmountMode.VARIABLE, v.amountMode)
+        assertEquals(12_000L, v.amount) // the estimate is the old amount
+        assertEquals(AmountMode.FIXED, versions[0].amountMode)
+        assertNull(v.billOffsetDays)
+
+        // A paused rule gets an open pause from its next cycle; a running one none.
+        val pause = db.recurringDao().getAllPauses().single()
+        assertEquals(2L, pause.ruleId)
+        assertEquals(5, pause.fromCycle)
+        assertNull(pause.toCycle)
+        assertEquals(t0 + 1, pause.pausedAt)
+        assertNull(pause.resumedAt)
+
+        // No cycle records, no people, no cycles on the raised entries.
+        assertTrue(db.recurringDao().getAllCycles().isEmpty())
+        assertTrue(db.recurringDao().getAllMembers().isEmpty())
+        assertTrue(db.transactionDao().getAll().all { it.recurringCycle == null })
+        assertEquals(1L, db.transactionDao().getAll().single { it.recurringId != null }.recurringId)
+
+        // Restoring the same file again gives the same rows (derived ids and uids).
+        val first = dump()
+        backup.restore(file)
+        assertSameDump(first, dump())
+    }
+
+    @Test
+    fun aVersion9FileWithoutRulesDoesNotAskFirst() = runTest {
+        val file = (load("v9-rules", JsonObject(fixture(8, formatVersion = 9))) as BackupDecodeResult.Valid).file
+        // An old backup without any rule: no rules, so no entry points at one.
+        val summary = backup.restore(file.copy(recurringRules = emptyList(), transactions = file.transactions.map { it.copy(recurringId = null) }))
+        assertFalse(summary.legacyRules)
+        assertTrue(db.recurringDao().getAll().isEmpty())
+    }
+
+    @Test
+    fun aVersion8FileAsksFirstForItsRules() = runTest {
+        val file = restoreFixture(8)
+        assertEquals(8, file.formatVersion)
+        assertTrue(backup.restore(file).legacyRules)
+        assertTrue(db.recurringDao().getAll().all { it.executionMode == ExecutionMode.ASK })
+    }
+
+    @Test
+    fun aVersion10FileDoesNotSetTheAskFirstFlag() = runTest {
+        buildFullData()
+        backup.exportTo("full")
+        val file = (backup.inspect("full") as BackupDecodeResult.Valid).file
+        assertFalse(backup.restore(file).legacyRules)
+        // v10 restores the rule exactly as written: the mode is kept.
+        assertEquals(ExecutionMode.AUTO, db.recurringDao().getAll().single().executionMode)
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Export size, write errors, unreadable files, interrupted restore (A4.3)
+    // ---------------------------------------------------------------------------------------------
+
+    private class FailingStorage(private val delegate: MemoryStorage, private val failDelete: Boolean = false) : BackupStorage {
+        override suspend fun write(target: String, bytes: ByteArray) {
+            // A write that created the file and failed half way.
+            delegate.files[target] = bytes.copyOf(bytes.size / 2)
+            throw IOException("disk full")
+        }
+        override suspend fun read(source: String): ByteArray = throw IllegalStateException("provider crashed")
+        override suspend fun delete(target: String) {
+            if (failDelete) throw IOException("cannot delete")
+            delegate.files.remove(target)
+        }
+    }
+
+    private class CountingDispatcher : CoroutineDispatcher() {
+        var dispatched = 0
+        override fun dispatch(context: CoroutineContext, block: Runnable) {
+            dispatched++
+            block.run()
+        }
+    }
+
+    @Test
+    fun exportOverTheSizeLimitWritesNothingAndReportsTheSize() = runTest {
+        val tooBig = ByteArray(BackupCodec.MAX_BYTES + 1)
+        val result = backup.writeBackup(tooBig, transactions = 0, target = "big")
+        assertEquals(ExportResult.TooLarge(BackupCodec.MAX_BYTES + 1), result)
+        assertFalse(storage.files.containsKey("big"))
+
+        val limit = backup.writeBackup(ByteArray(BackupCodec.MAX_BYTES), transactions = 7, target = "limit")
+        assertEquals(ExportResult.Saved(7, BackupCodec.MAX_BYTES), limit)
+        assertTrue((limit as ExportResult.Saved).nearLimit)
+        assertTrue(storage.files.containsKey("limit"))
+    }
+
+    @Test
+    fun exportShowsTheSizeOnlyAboveEightyPercentOfTheLimit() = runTest {
+        assertFalse(ExportResult.Saved(1, BackupCodec.MAX_BYTES / 10 * 8).nearLimit)
+        assertTrue(ExportResult.Saved(1, BackupCodec.MAX_BYTES / 10 * 8 + 1_000_000).nearLimit)
+    }
+
+    @Test
+    fun aFailingStreamGivesAMessageAndDeletesTheHalfWrittenFile() = runTest {
+        val failing = repos.backup(FailingStorage(storage), settings, images)
+        val result = failing.exportTo("half")
+        assertTrue(result.toString(), result is ExportResult.Failed)
+        assertTrue((result as ExportResult.Failed).reason.isNotBlank())
+        assertFalse("the half file must be gone", storage.files.containsKey("half"))
+    }
+
+    @Test
+    fun aFailingDeleteStillReportsTheWriteError() = runTest {
+        val failing = repos.backup(FailingStorage(storage, failDelete = true), settings, images)
+        val result = failing.exportTo("half")
+        assertTrue(result.toString(), result is ExportResult.Failed)
+    }
+
+    @Test
+    fun anExportWritesFormatTenAndReportsTheEntryCount() = runTest {
+        val result = backup.exportTo("ok")
+        assertTrue(result.toString(), result is ExportResult.Saved)
+        val file = (backup.inspect("ok") as BackupDecodeResult.Valid).file
+        assertEquals(10, file.formatVersion)
+        assertEquals(file.transactions.size, (result as ExportResult.Saved).transactions)
+        assertEquals(storage.files.getValue("ok").size, result.sizeBytes)
+    }
+
+    @Test
+    fun anUnexpectedProviderExceptionWhileReadingIsAnInvalidBackup() = runTest {
+        val result = repos.backup(FailingStorage(storage), settings, images).inspect("whatever")
+        assertTrue(result.toString(), result is BackupDecodeResult.Invalid)
+        assertEquals("Cannot restore from this file", (result as BackupDecodeResult.Invalid).reason)
+    }
+
+    @Test
+    fun aMissingFileIsAnInvalidBackupWithTheProvidersMessage() = runTest {
+        val result = backup.inspect("nothing-here")
+        assertEquals(BackupDecodeResult.Invalid("missing"), result)
+    }
+
+    @Test
+    fun anInterruptedRestoreGetsItsCurrencyAtStartUp() = runTest {
+        settings.setCurrency("USD")
+        // The data was replaced and the app died before setCurrency: only the marker is left.
+        settings.setPendingRestoreCurrency("GBP")
+        assertEquals("GBP", settings.pendingRestoreCurrency())
+
+        backup.resumePendingRestore()
+
+        assertEquals("GBP", settings.settings.first().currencyCode)
+        assertNull(settings.pendingRestoreCurrency())
+    }
+
+    @Test
+    fun resumingWithNothingPendingChangesNothing() = runTest {
+        settings.setCurrency("USD")
+        backup.resumePendingRestore()
+        assertEquals("USD", settings.settings.first().currencyCode)
+        assertNull(settings.pendingRestoreCurrency())
+    }
+
+    @Test
+    fun aFinishedRestoreSetsTheCurrencyAndLeavesNoMarker() = runTest {
+        settings.setCurrency("GBP")
+        restoreFixture(8)
+        assertEquals("USD", settings.settings.first().currencyCode)
+        assertNull(settings.pendingRestoreCurrency())
+    }
+
+    @Test
+    fun aRejectedRestoreLeavesNoPendingCurrency() = runTest {
+        val file = restoreFixture(8)
+        settings.setCurrency("GBP")
+        try {
+            backup.restore(file.copy(transactions = file.transactions + file.transactions.first()))
+            fail("expected IllegalArgumentException")
+        } catch (e: IllegalArgumentException) { /* expected */ }
+        assertNull(settings.pendingRestoreCurrency())
+        assertEquals("GBP", settings.settings.first().currencyCode)
+    }
+
+    @Test
+    fun encodingDecodingValidatingAndImageChecksRunOnTheGivenDispatcher() = runTest {
+        val io = CountingDispatcher()
+        val onTestDispatcher = repos.backup(storage, settings, images, io)
+
+        onTestDispatcher.exportTo("on-io")
+        val afterExport = io.dispatched
+        assertTrue("encoding must run on the io dispatcher", afterExport > 0)
+
+        val file = (onTestDispatcher.inspect("on-io") as BackupDecodeResult.Valid).file
+        val afterInspect = io.dispatched
+        assertTrue("decoding and validating must run on the io dispatcher", afterInspect > afterExport)
+
+        onTestDispatcher.restore(file)
+        assertTrue("validating, photo checks and photo cleanup must run on the io dispatcher", io.dispatched > afterInspect + 1)
+    }
+
+    // ---------------------------------------------------------------------------------------------
     // Version gate
     // ---------------------------------------------------------------------------------------------
 
@@ -1083,7 +1445,10 @@ class BackupFormatRestoreTest {
 
     @Test
     fun theCurrentFormatVersionIsStillAccepted() = runTest {
-        val result = load("current", fixture(8, formatVersion = BackupFile.CURRENT_FORMAT_VERSION))
+        // A file of the current format is what this app exports (a flat v8 rule is not valid in format 10).
+        restoreFixture(8)
+        assertTrue(backup.exportTo("current") is ExportResult.Saved)
+        val result = backup.inspect("current")
         assertTrue(result.toString(), result is BackupDecodeResult.Valid)
         assertEquals(BackupFile.CURRENT_FORMAT_VERSION, (result as BackupDecodeResult.Valid).file.formatVersion)
     }

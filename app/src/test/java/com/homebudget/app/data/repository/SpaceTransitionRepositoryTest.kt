@@ -7,6 +7,12 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.homebudget.app.data.db.AccountEntity
 import com.homebudget.app.data.db.AppDatabase
 import com.homebudget.app.data.db.EntityVersionEntity
+import com.homebudget.app.data.db.FamilyPersonEntity
+import com.homebudget.app.data.db.RecurringCycleEntity
+import com.homebudget.app.data.db.RecurringPauseEntity
+import com.homebudget.app.data.db.RecurringRuleEntity
+import com.homebudget.app.data.db.RecurringRuleMemberEntity
+import com.homebudget.app.data.db.RecurringRuleVersionEntity
 import com.homebudget.app.data.db.FloatingTime
 import com.homebudget.app.data.db.SeedDefaultsCallback
 import com.homebudget.app.data.db.TransactionEntity
@@ -17,6 +23,9 @@ import com.homebudget.app.domain.family.FamilyRole
 import com.homebudget.app.domain.history.HistoryMarker
 import com.homebudget.app.domain.model.AccountType
 import com.homebudget.app.domain.model.CategoryKind
+import com.homebudget.app.domain.model.Frequency
+import com.homebudget.app.domain.recurring.AmountMode
+import com.homebudget.app.domain.recurring.CycleState
 import com.homebudget.app.domain.model.TransactionType
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -223,6 +232,71 @@ class SpaceTransitionRepositoryTest {
         assertTrue("transactions must stay shared", db.transactionDao().getAll().none { it.isPrivate })
         assertEquals(versionsBefore, db.entityVersionDao().getAll())
         assertTrue(db.entityVersionDao().getAll().none { it.kind == "MAKE_PRIVATE" })
+    }
+
+    @Test
+    fun aSharedRepeatingRuleMovesWithItsVersionsCyclesPausesAndPeople() = runTest {
+        val now = clock.millis()
+        val ruleId = db.recurringDao().insert(RecurringRuleEntity(uid = "rule-move", createdAt = now, updatedAt = now))
+        val rule = db.recurringDao().getById(ruleId)!!
+        val version = RecurringRuleVersionEntity(
+            uid = "rule-move-v0", ruleId = ruleId, effectiveFromCycle = 0, anchorCycle = 0,
+            type = TransactionType.EXPENSE, amountMode = AmountMode.FIXED, amount = 12_300,
+            accountId = db.accountDao().getAll().first().id, toAccountId = null,
+            categoryId = db.categoryDao().getAll().first { it.kind == CategoryKind.EXPENSE }.id,
+            isRefund = false, note = "", payee = "Fake Rent", frequency = Frequency.MONTHLY, interval = 1,
+            startAt = FloatingTime.toStored(LocalDateTime.of(2027, 1, 5, 9, 0)), billOffsetDays = null, createdAt = now,
+        )
+        val cycle = RecurringCycleEntity(uid = "rule-move-c1", ruleId = ruleId, cycle = 1, state = CycleState.SKIPPED, createdAt = now, updatedAt = now)
+        val pause = RecurringPauseEntity(uid = "rule-move-p1", ruleId = ruleId, fromCycle = 2, toCycle = null, pausedAt = now, resumedAt = null)
+        db.recurringDao().insertVersion(version)
+        db.recurringDao().insertCycle(cycle)
+        db.recurringDao().insertPause(pause)
+        db.familyAllocationDao().insertPerson(
+            FamilyPersonEntity(name = "Fake Person", active = true, createdAt = now, updatedAt = now, uid = "person-move"),
+        )
+        val member = RecurringRuleMemberEntity(uid = "rule-move-m1", ruleUid = rule.uid, personUid = "person-move")
+        db.recurringDao().insertMember(member)
+        val rows = listOf(
+            "recurring_rule" to (rule.uid to rule as Any),
+            "recurring_rule_version" to (version.uid to version as Any),
+            "recurring_cycle" to (cycle.uid to cycle as Any),
+            "recurring_pause" to (pause.uid to pause as Any),
+            "recurring_rule_member" to (member.uid to member as Any),
+        )
+        rows.forEach { (type, row) -> recordSharedVersionOne(type, row.first, row.second) }
+
+        transitions.makeExistingSharedRowsPrivate()
+
+        assertTrue(db.recurringDao().getAll().single { it.uid == "rule-move" }.isPrivate)
+        val movedMember = db.recurringDao().getAllMembers().single { it.uid == "rule-move-m1" }
+        assertTrue(movedMember.isPrivate)
+        assertEquals("rule-move", movedMember.ruleUid)
+        assertEquals("person-move", movedMember.personUid)
+        assertEquals(1, db.recurringDao().getAllMembers().size)
+        // Rows that have no space flag stay as they were.
+        assertEquals(version, db.recurringDao().getVersionByUid("rule-move-v0")!!.copy(id = 0))
+        assertEquals(cycle, db.recurringDao().getCycleByUid("rule-move-c1")!!.copy(id = 0))
+        assertEquals(pause, db.recurringDao().getPauseByUid("rule-move-p1")!!.copy(id = 0))
+
+        val dao = db.entityVersionDao()
+        rows.forEach { (type, row) ->
+            val sharedLatest = dao.latestApprovedForSpace(type, row.first, false)!!
+            assertTrue(type, sharedLatest.deleted)
+            assertEquals(type, "MAKE_PRIVATE", sharedLatest.kind)
+            assertEquals(type, 2, sharedLatest.version)
+            assertTrue(type, sharedLatest.snapshot.contains("tombstone"))
+            assertFalse(type, sharedLatest.snapshot.contains("Fake Rent") || sharedLatest.snapshot.contains("12300"))
+            val privateLatest = dao.latestApprovedForSpace(type, row.first, true)!!
+            assertFalse(type, privateLatest.deleted)
+            assertEquals(type, 1, privateLatest.version)
+        }
+        assertEquals(2, dao.latestApprovedForSpace("recurring_rule", "rule-move", true)!!.snapshotFormat)
+        assertTrue(dao.latestApprovedForSpace("recurring_rule_version", "rule-move-v0", true)!!.snapshot.contains("Fake Rent"))
+
+        val afterFirst = dao.getAll().size
+        transitions.makeExistingSharedRowsPrivate()
+        assertEquals(afterFirst, dao.getAll().size)
     }
 
     private suspend fun seedSharedAccount(uid: String, name: String, openingBalance: Long) {

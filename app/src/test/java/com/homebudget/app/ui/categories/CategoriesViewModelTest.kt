@@ -50,6 +50,13 @@ class CategoriesViewModelTest {
         Dispatchers.resetMain()
     }
 
+    /** Saving checks the database on another thread, so the editor changes a moment after save(). */
+    private fun waitUntil(condition: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + 10_000
+        while (System.currentTimeMillis() < deadline && !condition()) Thread.sleep(10)
+        assertTrue(condition())
+    }
+
     private fun vm(handle: SavedStateHandle) = CategoriesViewModel(handle, repos.categories(), UserMessages())
 
     @Test
@@ -115,5 +122,28 @@ class CategoriesViewModelTest {
         v.dismiss()
         // Nothing was queued for the screen, so waiting for an event times out.
         assertNull(runBlocking { kotlinx.coroutines.withTimeoutOrNull(100) { v.created.first() } })
+    }
+
+    @Test
+    fun theEditorShowsTheUsageMessageAndKeepsTheKindWhenABudgetUsesTheCategory() = runBlocking {
+        val id = repos.categories().save(com.homebudget.app.domain.model.Category(0, "Fake used", CategoryKind.EXPENSE, "misc", 0xFF112233))
+        db.budgetDao().insert(com.homebudget.app.data.db.BudgetEntity(month = 202611, categoryId = id, limitAmount = 5_000, isPrivate = true))
+        val v = vm(SavedStateHandle())
+        v.editor.value = CategoryEditor(id = id, name = "Fake used", kind = CategoryKind.INCOME)
+        v.save()
+        waitUntil { v.editor.value?.error != null }
+        assertEquals("Used by 1 budget. Change those first.", v.editor.value?.error)
+        assertEquals(CategoryKind.EXPENSE, repos.categories().observeCategories().first().first { it.id == id }.kind)
+    }
+
+    @Test
+    fun theEditorSavesAnUnusedCategoryKindChange() = runBlocking {
+        val id = repos.categories().save(com.homebudget.app.domain.model.Category(0, "Fake free", CategoryKind.EXPENSE, "misc", 0xFF112233))
+        val v = vm(SavedStateHandle())
+        v.editor.value = CategoryEditor(id = id, name = "Fake free", kind = CategoryKind.INCOME)
+        v.save()
+        waitUntil { v.editor.value == null }
+        assertNull(v.editor.value)
+        assertEquals(CategoryKind.INCOME, repos.categories().observeCategories().first().first { it.id == id }.kind)
     }
 }

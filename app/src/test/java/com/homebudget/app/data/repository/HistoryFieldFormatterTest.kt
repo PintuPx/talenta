@@ -12,6 +12,10 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import com.homebudget.app.domain.history.HistoryChange
+import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.ZoneOffset
 
 class HistoryFieldFormatterTest {
@@ -106,5 +110,135 @@ class HistoryFieldFormatterTest {
         assertEquals("Opening balance", formatter.label("openingBalance"))
         assertEquals("Limit", formatter.label("limitAmount"))
         assertEquals("Repeats", formatter.label("frequency"))
+    }
+
+    @Test
+    fun cardFieldsHaveTheirOwnLabelsAndTheDefaultPaymentAccountShowsItsName() {
+        assertEquals("Credit limit", formatter.label("creditLimit"))
+        assertEquals("Balance date", formatter.label("balanceDate"))
+        assertEquals("Statement day", formatter.label("statementDay"))
+        assertEquals("Payment due after", formatter.label("paymentDueDays"))
+        assertEquals("Default payment account", formatter.label("defaultPaymentAccountUid"))
+        listOf("creditLimit", "balanceDate", "statementDay", "paymentDueDays", "defaultPaymentAccountUid")
+            .forEach { assertFalse(it, formatter.isHidden(it)) }
+        assertEquals("₹50,000.00", formatter.value("account", "creditLimit", json("""{"creditLimit":5000000}""")))
+        val stored = FloatingTime.toStored(LocalDateTime.of(2026, 11, 1, 0, 0))
+        assertEquals(
+            LocalDate.of(2026, 11, 1).format(DateFormats.date),
+            formatter.value("account", "balanceDate", json("""{"balanceDate":$stored}""")),
+        )
+        assertEquals("5", formatter.value("account", "statementDay", json("""{"statementDay":5}""")))
+        assertEquals("—", formatter.value("account", "creditLimit", json("""{"creditLimit":null}""")))
+        val named = formatter.withUidLabels(mapOf("acc-1" to "Fake Salary Account"))
+        assertEquals(
+            "Fake Salary Account",
+            named.value("account", "defaultPaymentAccountUid", json("""{"defaultPaymentAccountUid":"acc-1"}""")),
+        )
+        assertEquals(
+            "Linked entry acc-gone",
+            named.value("account", "defaultPaymentAccountUid", json("""{"defaultPaymentAccountUid":"acc-gone"}""")),
+        )
+    }
+
+    private val dueDates = formatter.withCycleDueDates { _, cycle -> LocalDate.of(2027, 1, 1).plusMonths(cycle.toLong()) }
+
+    private fun day(date: LocalDate) = date.format(DateFormats.date)
+
+    @Test
+    fun repeatingCyclesPausesAndPeopleUseTheirOwnWording() {
+        val skipped = dueDates.diff("recurring_cycle", json("""{"ruleUid":"r","cycle":2,"state":"SKIPPED"}"""), json("{}"))
+        assertEquals(listOf(HistoryChange("Skipped ${day(LocalDate.of(2027, 3, 1))}", "—", "Yes")), skipped)
+
+        val recorded = dueDates.diff("recurring_cycle", json("""{"ruleUid":"r","cycle":0,"state":"RECORDED"}"""), json("{}"))
+        assertEquals(listOf(HistoryChange("Added ${day(LocalDate.of(2027, 1, 1))}", "—", "Yes")), recorded)
+
+        val kept = dueDates.diff("recurring_cycle", json("""{"ruleUid":"r","cycle":1,"state":"KEPT"}"""), json("{}"))
+        assertEquals(listOf(HistoryChange("Deleted, outstanding kept", "—", day(LocalDate.of(2027, 2, 1)))), kept)
+
+        // Nothing changed: no line at all.
+        assertEquals(
+            emptyList<HistoryChange>(),
+            dueDates.diff("recurring_cycle", json("""{"cycle":1,"state":"KEPT"}"""), json("""{"cycle":1,"state":"KEPT"}""")),
+        )
+
+        val pausedAt = Instant.parse("2027-02-10T10:00:00Z").toEpochMilli()
+        val resumedAt = Instant.parse("2027-03-12T10:00:00Z").toEpochMilli()
+        val open = json("""{"fromCycle":1,"toCycle":null,"pausedAt":$pausedAt,"resumedAt":null}""")
+        val closed = json("""{"fromCycle":1,"toCycle":3,"pausedAt":$pausedAt,"resumedAt":$resumedAt}""")
+        assertEquals(
+            listOf(HistoryChange("Paused", "—", day(LocalDate.of(2027, 2, 10)))),
+            formatter.diff("recurring_pause", open, json("{}")),
+        )
+        assertEquals(
+            listOf(HistoryChange("Resumed", "—", day(LocalDate.of(2027, 3, 12)))),
+            formatter.diff("recurring_pause", closed, open),
+        )
+
+        val people = formatter.withUidLabels(mapOf("person-1" to "Fake Person"))
+        assertEquals(
+            listOf(HistoryChange("For person", "—", "Fake Person")),
+            people.diff("recurring_rule_member", json("""{"ruleUid":"r","personUid":"person-1"}"""), json("{}")),
+        )
+    }
+
+    @Test
+    fun aVersionsAmountIsLabelledFromItsFirstDueDate() {
+        val start = LocalDateTime.of(2027, 1, 5, 9, 0)
+        val version = json(
+            """{"effectiveFromCycle":3,"anchorCycle":1,"amount":7500,"frequency":"WEEKLY","interval":2,"startAt":${FloatingTime.toStored(start)}}""",
+        )
+        // Cycle 3 with anchor 1 is two steps of two weeks after the start.
+        val expected = "Amount from ${day(start.plusWeeks(4).toLocalDate())}"
+        assertEquals(expected, formatter.label("recurring_rule_version", "amount", version))
+        val changes = formatter.diff("recurring_rule_version", version, json("{}"))
+        assertEquals(HistoryChange(expected, "—", "₹75.00"), changes.single { it.field == expected })
+        // A snapshot without a schedule keeps the plain label; other entities keep theirs.
+        assertEquals("Amount", formatter.label("recurring_rule_version", "amount", json("""{"amount":1}""")))
+        assertEquals("Amount", formatter.label("transaction", "amount", version))
+    }
+
+    @Test
+    fun ruleHeaderModesReadAsTheOptionsTheUserPicks() {
+        assertEquals("Ask me first", formatter.value("recurring_rule", "executionMode", json("""{"executionMode":"ASK"}""")))
+        assertEquals("Automatically add", formatter.value("recurring_rule", "executionMode", json("""{"executionMode":"AUTO"}""")))
+        assertEquals("When due", formatter.label("executionMode"))
+        listOf("trackedFromCycle", "endCycle", "effectiveFromCycle", "anchorCycle").forEach { assertTrue(it, formatter.isHidden(it)) }
+    }
+
+    @Test
+    fun aFormat1RuleIsReadThroughTheLegacyMapping() {
+        val start = FloatingTime.toStored(LocalDateTime.of(2026, 11, 26, 9, 0))
+        val legacy = json(
+            """{"uid":"r1","type":"EXPENSE","amount":99900,"accountUid":"a","toAccountUid":null,"categoryUid":null,""" +
+                """"isRefund":false,"note":"n","payee":"Fake Rent","frequency":"MONTHLY","interval":3,"startAt":$start,""" +
+                """"postedCount":4,"active":false,"createdAt":1,"updatedAt":2000,"isPrivate":false,"amountChanges":true}""",
+        )
+        val view = formatter.legacyRuleView(legacy)
+        assertEquals("ASK", view["executionMode"].toString().trim('"'))
+        assertEquals("4", view["trackedFromCycle"].toString())
+        assertEquals("VARIABLE", view["amountMode"].toString().trim('"'))
+        assertEquals("true", view["paused"].toString())
+        assertEquals("99900", view["amount"].toString())
+        assertEquals("Every 3 months", formatter.value("recurring_rule", "frequency", view))
+        assertEquals("Yes", formatter.value("recurring_rule", "paused", view))
+        assertEquals("Changes each time", formatter.value("recurring_rule", "amountMode", view))
+        // The raw v6 counters are not part of the view; an unreadable snapshot is returned as it is.
+        assertFalse(view.containsKey("postedCount") || view.containsKey("active") || view.containsKey("amountChanges"))
+        val unreadable = json("""{"uid":"x","amount":5}""")
+        assertEquals(unreadable, formatter.legacyRuleView(unreadable))
+        val active = formatter.legacyRuleView(json(legacy.toString().replace("\"active\":false", "\"active\":true")))
+        assertEquals("false", active["paused"].toString())
+    }
+
+    @Test
+    fun aFormat1AndAFormat2RuleCanBeComparedOnTheirCommonFields() {
+        val older = json("""{"executionMode":"ASK","trackedFromCycle":2,"amount":5}""")
+        val newer = json("""{"executionMode":"AUTO","trackedFromCycle":2,"deletedAt":${Instant.parse("2027-03-12T10:00:00Z").toEpochMilli()}}""")
+        assertEquals(
+            listOf(HistoryChange("When due", "Ask me first", "Automatically add")),
+            formatter.diff("recurring_rule", newer, older, commonKeysOnly = true),
+        )
+        val all = formatter.diff("recurring_rule", newer, older).map { it.field }
+        assertEquals(listOf("Amount", "Deleted", "When due"), all)
     }
 }

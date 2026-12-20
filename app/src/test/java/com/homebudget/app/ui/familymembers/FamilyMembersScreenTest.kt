@@ -13,6 +13,11 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.homebudget.app.data.TestRepositories
 import com.homebudget.app.data.db.AppDatabase
 import com.homebudget.app.data.db.SeedDefaultsCallback
+import com.homebudget.app.domain.model.Account
+import com.homebudget.app.domain.model.AccountType
+import com.homebudget.app.domain.model.Frequency
+import com.homebudget.app.domain.model.TransactionType
+import com.homebudget.app.domain.recurring.RuleDraft
 import com.homebudget.app.ui.common.UserMessages
 import com.homebudget.app.ui.theme.AppTheme
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -31,6 +36,7 @@ import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 import java.time.Clock
 import java.time.Instant
+import java.time.LocalDateTime
 import java.time.ZoneOffset
 
 /** The Expense members and tags screen: Members first, re-activation offer, every member on a tag. */
@@ -62,7 +68,7 @@ class FamilyMembersScreenTest {
     }
 
     private fun show() {
-        val vm = ExpenseFamilyMembersViewModel(repos.expenseFamily, UserMessages())
+        val vm = ExpenseFamilyMembersViewModel(repos.expenseFamily, UserMessages(), repos.recurring())
         compose.setContent { AppTheme { ExpenseFamilyMembersScreen(onBack = {}, viewModel = vm) } }
         compose.waitUntil(5_000) {
             compose.onAllNodesWithTextCount("Members") > 0
@@ -150,6 +156,52 @@ class FamilyMembersScreenTest {
         compose.waitUntil(5_000) { compose.onAllNodesWithTextCount("Make active") == 0 }
         assertEquals(0, compose.onAllNodesWithTextCount("Member: Fake Person A"))
         assertEquals(1, runBlocking { repos.expenseFamily.observeActivePeople().first() }.size)
+    }
+
+    private fun addRuleWithPerson(personUid: String) = runBlocking {
+        val account = repos.accounts().save(Account(name = "Fake Bank", type = AccountType.CURRENT, openingBalance = 100_000))
+        val category = repos.categories().observeCategories().first().first { it.name == "Groceries" }.id
+        repos.recurring().saveRule(
+            RuleDraft(
+                type = TransactionType.EXPENSE, amount = 50_000, accountId = account, categoryId = category,
+                frequency = Frequency.MONTHLY, firstDue = LocalDateTime.of(2026, 11, 25, 9, 0),
+                memberUids = setOf(personUid),
+            ),
+        )
+    }
+
+    @Test
+    fun makeInactiveAddsTheRepeatingSentenceOnlyWhenRulesUseThePerson() {
+        val uid = runBlocking { repos.expenseFamily.addPerson("Fake Person A") }
+        addRuleWithPerson(uid)
+        addRuleWithPerson(uid)
+        show()
+        waitForText("Make inactive")
+
+        compose.onNodeWithText("Make inactive").performClick()
+        compose.onNodeWithText("Make Fake Person A inactive?").assertIsDisplayed()
+        compose.waitUntil(5_000) {
+            compose.onAllNodes(androidx.compose.ui.test.hasText("Fake Person A is also on 2 repeating transactions", substring = true))
+                .fetchSemanticsNodes().size == 1
+        }
+        compose.onNodeWithText("will be removed from them. Entries already added keep Fake Person A.", substring = true)
+            .assertIsDisplayed()
+        compose.onNodeWithText("Fake Person A stays on past entries and in reports, but isn't offered for new entries.", substring = true)
+            .assertIsDisplayed()
+    }
+
+    @Test
+    fun makeInactiveShowsNoRepeatingSentenceWhenNoRuleUsesThePerson() {
+        runBlocking { repos.expenseFamily.addPerson("Fake Person A") }
+        show()
+        waitForText("Make inactive")
+
+        compose.onNodeWithText("Make inactive").performClick()
+        compose.onNodeWithText("Make Fake Person A inactive?").assertIsDisplayed()
+        compose.onNodeWithText("Fake Person A stays on past entries and in reports, but isn't offered for new entries.")
+            .assertIsDisplayed()
+        compose.waitForIdle()
+        assertEquals(0, compose.onAllNodesWithTextCount("repeating transaction"))
     }
 
     @Test

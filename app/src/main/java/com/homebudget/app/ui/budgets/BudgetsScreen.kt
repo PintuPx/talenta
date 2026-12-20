@@ -173,6 +173,26 @@ fun BudgetsScreen(
             onDelete = vm::deleteEditing,
             onDismiss = vm::dismissEditor,
         )
+        val dup by vm.duplicate.collectAsStateWithLifecycle()
+        dup?.let { d ->
+            val byId = state.categories.associateBy { it.id }
+            val name = d.categoryId?.let { id ->
+                val c = byId[id]
+                c?.parentId?.let { p -> "${c.name} · ${byId[p]?.name ?: ""}" } ?: c?.name ?: "Deleted category"
+            } ?: "All spending"
+            AlertDialog(
+                onDismissRequest = vm::cancelDuplicate,
+                title = { Text("Budget already exists") },
+                text = { Text("A budget for $name already exists.") },
+                confirmButton = {
+                    Row {
+                        TextButton(onClick = vm::openDuplicate) { Text("Open it") }
+                        TextButton(onClick = { vm.replaceDuplicate(fmt.fractionDigits) }) { Text("Replace") }
+                    }
+                },
+                dismissButton = { TextButton(onClick = vm::cancelDuplicate) { Text("Cancel") } },
+            )
+        }
     }
 }
 
@@ -230,7 +250,7 @@ private fun OverallCard(
             Text("This month", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (overall == null) {
                 Text("Spent ${fmt.format(state.totalSpent)}", style = MaterialTheme.typography.headlineSmall)
-                if (state.month == YearMonth.now() && !readOnly) {
+                if (state.isCurrentMonth && !readOnly) {
                     SetBudgetPrompt(
                         suggestion = state.suggestion,
                         months = state.suggestionMonths,

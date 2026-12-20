@@ -16,21 +16,21 @@ The plan lives in [docs/FEATURES.md → Release plan](docs/FEATURES.md#release-p
 | **0.3.0** | Faster entry: calculations in amount fields, category panel with icons and typing, rearrange categories, default account, repeat every 2 months, in-app bug report with share; no database change |
 | **0.3.1** | Fixes: category panel steps, Save under the required fields, search boxes keep every letter, day totals in Transactions, family members made active or inactive, month close asks first; no database change |
 | **0.4.0** | Add items to a new expense: one expense with item lines (a blocking item); quantity and price per unit; Missed item check; expense screen layout with a bottom action bar; receipt number on bills; Keep for warranty (lock); expenses from a scanned bill changed only through the bill; re-approving a bill updates its expenses in place; Duplicate confirmation; one database change; module step 1 |
-| **0.4.1** | Fixes, with a database update for member order and people on repeating entries; module steps 2 and 3 |
-| **0.4.2** | Fixes only, no database change; module step 4 |
-| **0.5.0** | Empty (the release after the one in progress stays empty) |
-| **0.6.0** | Everyday entry and editing bills: drafts and planned entries with Review later, repeating "Ask me first", bill discount and extra charges, kept bills' photos in the backup, move between private and shared; one database change |
-| **0.7.0** | Settings in History, fixed Add button, group by shop, month close review, link an expense to a tag, stock items with Track stock, quantities read from bill photos and price per base quantity; one database change |
-| **0.8.0** | Money planning: prepaid card with reloads you confirm, expense and income forecast, mode badge, shop page, What's new, encrypted backup, choose Home cards, accessibility and code style checks in tests; no database change |
-| **0.9.0** | Family sharing: encrypted local Wi-Fi sync, roles, Admin approval with swipe and an approval limit; "No income recorded" instead of a loss |
-| **0.10.0** | Optional encrypted Google Drive sync, inventory requests, buying list, purchase suggestions, delete bill photo after approval, app lock |
-| **0.11.0** | Money tools: fuel mileage, money lent and borrowed, account types (built-in, fixed deposit, loan and your own), card statement and due day, calculations and calculator, balance correction, bill tax and totals check, reminders |
-| **0.12.0** | Payments and item names: share a payment, payee-to-shop mapping, duplicate check, pay a bill in parts, item names |
-| **0.13.0** | Organise and tidy (offline): archive old years, place, price checks, feature suggestions, number and date format, category list export |
-| **0.14.0** | People on entries: default All with recent chips, people on transfers, unequal split, @name in notes, default per category, who paid and settling up, people on bill and expense lines; category icon with an emoji or your own picture; one database change |
-| **0.15.0** | Performance: test data and benchmarks, baseline profile, totals and lists read only what they show, smoother lists; no database change |
-| **0.16.0** | Fast search with a full-text index; bill pages and photos on entries; one database change |
-| **0.17.0** | Budget periods, warning levels, carry forward and comparison; savings goals; one database change |
+| **0.5.0** | Repeating entries that keep their history and ask before adding, a repeating calendar screen, move an entry between private and shared, a redesigned Accounts screen, a credit card setup screen and a card payment screen, a full-width Add line, short help on easy-to-misread fields, a regrouped Settings screen, and most open fixes; one database change |
+| **0.5.1** | Remaining fixes (member order, members and tags screen, sideways bill photos, History filters) and module steps; one database change |
+| **0.6.0** | Reminders before repeating entries are due, with snooze; payment methods (how a purchase was paid) linked to your accounts; credit card statement amount, amount left to pay and cycle spending, and a warning before a repeated card payment; one database change |
+| **0.7.0** | Everyday entry and editing bills: drafts and planned entries with Review later, bill discount and extra charges, kept bills' photos in the backup; one database change |
+| **0.8.0** | Settings in History, fixed Add button, group by shop, month close review, link an expense to a tag, stock items with Track stock, quantities read from bill photos and price per base quantity; one database change |
+| **0.9.0** | Money planning: prepaid card with reloads you confirm, expense and income forecast, mode badge, shop page, What's new, encrypted backup, choose Home cards, accessibility and code style checks in tests; no database change |
+| **0.10.0** | Family sharing: encrypted local Wi-Fi sync, roles, Admin approval with swipe and an approval limit; "No income recorded" instead of a loss |
+| **0.11.0** | Optional encrypted Google Drive sync, inventory requests, buying list, purchase suggestions, delete bill photo after approval, app lock |
+| **0.12.0** | Money tools: fuel mileage, money lent and borrowed, account types (built-in, fixed deposit, loan and your own), a repeating card payment suggests left to pay, calculations and calculator, balance correction, bill tax and totals check |
+| **0.13.0** | Payments and item names: share a payment, payee-to-shop mapping, duplicate check, pay a bill in parts, item names |
+| **0.14.0** | Organise and tidy (offline): archive old years, place, price checks, feature suggestions, number and date format, category list export |
+| **0.15.0** | People on entries: default All with recent chips, people on transfers, unequal split, @name in notes, default per category, who paid and settling up, people on bill and expense lines; category icon with an emoji or your own picture; one database change |
+| **0.16.0** | Performance: test data and benchmarks, baseline profile, totals and lists read only what they show, smoother lists; no database change |
+| **0.17.0** | Fast search with a full-text index; bill pages and photos on entries; one database change |
+| **0.18.0** | Budget periods, warning levels, carry forward and comparison; savings goals; one database change |
 
 How work is ordered:
 - **P0 first, then features (owner, 2026-12-06).** A feature release (0.x.0) carries features and improvements, plus the bugs in the code they change. Other bugs go in patches (0.x.y): P1 and P2 first, P3 and P4 when there is room. Security issues are handled privately, fixed in the earliest release, and never appear in the plan, issues, pull requests, commit messages or release notes. Bugs are marked `Bug:` in the plan, with whether the cause is confirmed, suspected or unknown.
@@ -47,7 +47,7 @@ How work is ordered:
 - **One batch at a time.** Finish, test and commit one batch (its features and bugs) before starting the next, so the release branch could ship after every commit. A release has few batches, one per area of the app, so each area is built once.
 
 ## Ground rules
-- **Privacy first.** No analytics, ads or crash-reporting SDKs. Never log amounts, payees, notes or bill text. The app has no network access today. From 0.9.0, the only planned network use is the household's own encrypted family sync (local Wi-Fi, or Google Drive if the user turns it on) and Google sign-in; nothing else.
+- **Privacy first.** No analytics, ads or crash-reporting SDKs. Never log amounts, payees, notes or bill text. The app has no network access today. From 0.10.0, the only planned network use is the household's own encrypted family sync (local Wi-Fi, or Google Drive if the user turns it on) and Google sign-in; nothing else.
 - **Money is `Long` minor units.** No floating point in money math. All totals go through `FinanceRules` ([docs/ACCOUNTING_RULES.md](docs/ACCOUNTING_RULES.md)).
 - **Three transaction types (owner, 2026-12-06).** Income, Expense and Transfer are the only top-level transaction types. A new money feature is a kind of one of them (as a refund is a kind of expense), never a fourth type; changing how a type counts needs an ACCOUNTING_RULES update.
 - **Database changes** need a version bump, an exported schema (`app/schemas`), an explicit `Migration` and a `MigrationTest`. Destructive migrations are not accepted.

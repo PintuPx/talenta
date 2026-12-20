@@ -2,6 +2,8 @@ package com.homebudget.app.ui.edit
 
 import com.homebudget.app.domain.model.Frequency
 import com.homebudget.app.domain.model.TransactionType
+import com.homebudget.app.domain.recurring.AmountMode
+import com.homebudget.app.domain.recurring.ExecutionMode
 import com.homebudget.app.domain.recurring.RepeatOption
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -54,12 +56,24 @@ data class EditFormDraft(
     val note: String = "",
     val payee: String = "",
     val selectedFamilyMemberUids: List<String> = emptyList(),
+    /** Inactive people the form says were left out. */
+    val leftOutMemberUids: List<String> = emptyList(),
     val billId: Long? = null,
     val sourceRecurringId: Long? = null,
     /** [RepeatOption] name, or null for "does not repeat". */
     val repeat: String? = null,
     val customSchedule: DraftSchedule? = null,
-    val amountChanges: Boolean = false,
+    /** [com.homebudget.app.domain.recurring.AmountMode] name; read only while [repeat] is set. */
+    val amountMode: String = "FIXED",
+    /** [com.homebudget.app.domain.recurring.ExecutionMode] name (When due). */
+    val executionMode: String = "ASK",
+    /** Bill date: days before the due date; null = no bill date. */
+    val billOffsetDays: Int? = null,
+    /** > 0: Record payment mode for that credit card (row 227); Restore and Back reopen the same mode. */
+    val cardPaymentFor: Long? = null,
+    /** > 0: Raise mode for that cycle of that repeating transaction (row 236). */
+    val raiseRuleId: Long = 0,
+    val raiseCycle: Int = 0,
     val optionalExpanded: Boolean = true,
     /** Item lines (Add items); empty for an older saved draft. */
     val lines: List<DraftLine> = emptyList(),
@@ -68,9 +82,13 @@ data class EditFormDraft(
     /** The space it was typed in; a draft of another space (or an older one without it) is dropped, never restored. */
     val privateSpace: Boolean? = null,
 ) {
-    /** The same form ignoring whether the Optional information section is open and which space it was typed in. */
-    fun sameFormAs(other: EditFormDraft): Boolean =
-        copy(optionalExpanded = false, privateSpace = null) == other.copy(optionalExpanded = false, privateSpace = null)
+    /**
+     * The same form ignoring whether the Optional information section is open, which space it was typed in and
+     * the left-out note.
+     */
+    fun sameFormAs(other: EditFormDraft): Boolean = comparable() == other.comparable()
+
+    private fun comparable() = copy(optionalExpanded = false, privateSpace = null, leftOutMemberUids = emptyList())
 }
 
 private val draftJson = Json { ignoreUnknownKeys = true }
@@ -94,11 +112,17 @@ internal fun EditFormState.toDraft(): EditFormDraft = EditFormDraft(
     note = note,
     payee = payee,
     selectedFamilyMemberUids = selectedFamilyMemberUids.sorted(),
+    leftOutMemberUids = leftOutMemberUids.sorted(),
     billId = billId,
     sourceRecurringId = sourceRecurringId,
     repeat = repeat?.name,
     customSchedule = customSchedule?.let { DraftSchedule(it.frequency.name, it.interval) },
-    amountChanges = amountChanges,
+    amountMode = amountMode.name,
+    executionMode = executionMode.name,
+    billOffsetDays = billOffsetDays,
+    cardPaymentFor = cardPaymentFor,
+    raiseRuleId = raiseRuleId,
+    raiseCycle = raiseCycle,
     optionalExpanded = optionalExpanded,
     lines = lines.map {
         DraftLine(it.uid, it.id, it.item, it.amountText, it.categoryId, it.quantityMilli, it.unit, it.systemAdded, it.groupPicked, it.typedText)
@@ -121,13 +145,19 @@ internal fun EditFormState.withDraft(d: EditFormDraft): EditFormState = copy(
     note = d.note,
     payee = d.payee,
     selectedFamilyMemberUids = d.selectedFamilyMemberUids.toSet(),
+    leftOutMemberUids = d.leftOutMemberUids.toSet(),
     billId = d.billId,
     sourceRecurringId = d.sourceRecurringId,
     repeat = d.repeat?.let { name -> RepeatOption.entries.firstOrNull { it.name == name } },
     customSchedule = d.customSchedule?.let { s ->
         Frequency.entries.firstOrNull { it.name == s.frequency }?.let { RepeatSchedule(it, s.interval) }
     },
-    amountChanges = d.amountChanges,
+    amountMode = AmountMode.entries.firstOrNull { it.name == d.amountMode } ?: AmountMode.FIXED,
+    executionMode = ExecutionMode.entries.firstOrNull { it.name == d.executionMode } ?: ExecutionMode.ASK,
+    billOffsetDays = d.billOffsetDays,
+    cardPaymentFor = d.cardPaymentFor,
+    raiseRuleId = d.raiseRuleId,
+    raiseCycle = d.raiseCycle,
     optionalExpanded = d.optionalExpanded,
     lines = d.lines.map {
         EditLineState(it.uid, it.id, it.item, it.amountText, it.categoryId, it.quantityMilli, it.unit, it.systemAdded, it.groupPicked, it.typedText)

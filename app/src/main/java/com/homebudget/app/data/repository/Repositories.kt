@@ -6,6 +6,24 @@ import com.homebudget.app.data.db.AccountEntity
 import com.homebudget.app.data.db.AppDatabase
 import com.homebudget.app.data.db.BillEntity
 import com.homebudget.app.data.db.CategoryEntity
+import com.homebudget.app.data.db.RecurringCycleEntity
+import com.homebudget.app.data.settings.AppMode
+import com.homebudget.app.domain.family.FamilyRole
+import com.homebudget.app.domain.recurring.CycleSchedule
+import com.homebudget.app.domain.recurring.RuleFacts
+import com.homebudget.app.domain.recurring.VersionFacts
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import com.homebudget.app.data.db.CardColumns
+import com.homebudget.app.data.db.cardColumns
+import com.homebudget.app.data.settings.CurrencyProvider
+import com.homebudget.app.data.settings.DefaultCurrencyProvider
+import com.homebudget.app.domain.model.CardDetails
+import com.homebudget.app.domain.money.MoneyFormatter
+import com.homebudget.app.domain.recurring.CycleState
+import com.homebudget.app.domain.recurring.RepeatingHistoryTypes
+import kotlinx.coroutines.flow.first
+import java.time.LocalDate
 import com.homebudget.app.data.db.DefaultData
 import com.homebudget.app.data.db.ExpenseLineEntity
 import com.homebudget.app.data.db.TransactionWithLines
@@ -18,6 +36,7 @@ import com.homebudget.app.data.settings.InMemoryDefaultAccountStore
 import com.homebudget.app.data.settings.SharedSpaceProvider
 import com.homebudget.app.data.settings.Space
 import com.homebudget.app.data.settings.SpaceProvider
+import com.homebudget.app.di.IoDispatcher
 import com.homebudget.app.domain.category.CategoryUsage
 import com.homebudget.app.domain.finance.DateRange
 import com.homebudget.app.domain.finance.FinanceRules
@@ -33,6 +52,8 @@ import com.homebudget.app.domain.model.ExpenseLine
 import com.homebudget.app.domain.model.Transaction
 import com.homebudget.app.domain.model.TransactionType
 import com.homebudget.app.domain.money.Money
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
@@ -40,6 +61,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withContext
 import java.util.WeakHashMap
 import java.time.Clock
 import java.time.YearMonth
@@ -71,6 +93,8 @@ class AccountRepository @Inject constructor(
     private val writer: VersionedWriter,
     private val spaceProvider: SpaceProvider = SharedSpaceProvider,
     private val defaults: DefaultAccountStore = InMemoryDefaultAccountStore(),
+    /** Decides the decimals an amount may have (0.5.0 D2.2); the default is the app currency. */
+    private val currencyProvider: CurrencyProvider = DefaultCurrencyProvider,
 ) {
     private val dao = db.accountDao()
     private val privateSpace get() = spaceProvider.current.value == Space.PRIVATE
@@ -97,6 +121,13 @@ class AccountRepository @Inject constructor(
             spaceProvider.current.flatMapLatest { dao.observeInSpace(it == Space.PRIVATE) },
         ) { stored, list -> stored ?: list.firstOrNull { usableAsDefault(it) }?.id }
 
+    /** The account to preselect for new entries in [space], whatever space is selected now. */
+    fun defaultAccountIdIn(space: Space): Flow<Long?> =
+        combine(dao.observeInSpace(space == Space.PRIVATE), defaults.uid(space)) { list, uid ->
+            uid?.let { u -> list.firstOrNull { it.uid == u && usableAsDefault(it) }?.id }
+                ?: list.firstOrNull { usableAsDefault(it) }?.id
+        }
+
     suspend fun setDefaultAccount(id: Long) {
         val e = dao.getByIdInSpace(id, privateSpace) ?: throw IntegrityException("Account no longer exists")
         if (e.archived) throw IntegrityException("An archived account cannot be the default")
@@ -110,7 +141,17 @@ class AccountRepository @Inject constructor(
 
     fun observeAccounts(): Flow<List<Account>> =
         spaceProvider.current.flatMapLatest { dao.observeInSpace(it == Space.PRIVATE) }
-            .map { list -> list.map { it.toDomain() } }
+            .map { list -> list.withDefaultPaymentIds() }
+
+    /** Accounts of [space], whatever space is selected now (an export reads the space it started in). */
+    fun observeAccountsInSpace(space: Space): Flow<List<Account>> =
+        dao.observeInSpace(space == Space.PRIVATE).map { list -> list.withDefaultPaymentIds() }
+
+    /** Domain accounts; a card's default payment account (stored as a uid, same space) becomes its id. */
+    private fun List<AccountEntity>.withDefaultPaymentIds(): List<Account> {
+        val idByUid = associate { it.uid to it.id }
+        return map { e -> e.toDomain(e.defaultPaymentAccountUid?.let { idByUid[it] }) }
+    }
 
     /** Ledger balance before applying any saved investment valuation. */
     fun observeLedgerBalances(): Flow<Map<Long, Long>> =
@@ -121,16 +162,151 @@ class AccountRepository @Inject constructor(
             FinanceRules.accountBalances(accounts, txns.map { it.toDomain() })
         }
 
-    /** Latest saved investment values replace ledger balances for account and total-balance displays. */
+    /**
+     * Ledger balances with each investment's latest saved value applied (D2.3, [FinanceRules.balancesWithValuations]):
+     * the value plus transfers dated after the day it was recorded (that day in this Clock's zone).
+     */
     fun observeBalances(): Flow<Map<Long, Long>> =
         combine(
-            observeLedgerBalances(),
+            observeAccounts(),
+            spaceProvider.current.flatMapLatest { db.transactionDao().observeInSpace(it == Space.PRIVATE) },
             spaceProvider.current.flatMapLatest { db.investmentValueDao().observeLatestInSpace(it == Space.PRIVATE) },
-        ) { ledger, values ->
-            ledger + values.associate { it.accountId to it.valueMinor }
+        ) { accounts, txns, values ->
+            FinanceRules.balancesWithValuations(
+                accounts,
+                txns.map { it.toDomain() },
+                values.associate { it.accountId to (it.valueMinor to it.toDomain(clock.zone).valueDate) },
+            )
         }
 
-    suspend fun save(account: Account): Long {
+    /**
+     * Active Cash, Savings, Current and Other accounts of the current space: the accounts a card can be
+     * paid from and the choices for a card's default payment account (D2.5, D2.8).
+     */
+    fun observePaymentSources(): Flow<List<Account>> =
+        observeAccounts().map { list -> list.filter { !it.archived && it.type in PAYMENT_SOURCE_TYPES } }
+
+    /**
+     * Repeating incomes and expenses of the current space with any version (active, paused or historical) whose
+     * account is [accountId] as an income or expense, one [RuleUse] per rule; rules that only transfer from or to it
+     * don't count. Deleted rules count too (Q-A1, [RuleUse.deleted]), whatever their cycles.
+     * A type change to Investment is refused with [RulesUseAccountException] while this is not empty, unless
+     * `save(..., moveRulesTo)` moves them.
+     */
+    suspend fun rulesBlockingInvestment(accountId: Long): List<RuleUse> {
+        val space = privateSpace
+        val recurring = db.recurringDao()
+        val using = recurring.getVersionsForAccountInSpace(accountId, space)
+            .filter { it.accountId == accountId && it.type != TransactionType.TRANSFER }
+        if (using.isEmpty()) return emptyList()
+        val rules = recurring.getAllInSpace(space).associateBy { it.id }
+        return using.map { it.ruleId }.distinct().sorted().mapNotNull { ruleId ->
+            val rule = rules[ruleId] ?: return@mapNotNull null
+            val deleted = rule.deletedAt != null
+            // Every income/expense version of every rule counts, deleted rules included (Q-A1, 2026-12-17): the backup
+            // validator refuses an income/expense version on an Investment account whatever the rule's state.
+            val latest = recurring.getVersions(ruleId).maxByOrNull { it.effectiveFromCycle } ?: return@mapNotNull null
+            val label = latest.payee.trim().ifEmpty { latest.note.trim() }.ifEmpty {
+                latest.categoryId?.let { db.categoryDao().getById(it)?.name }.orEmpty()
+            }
+            RuleUse(
+                ruleId = ruleId,
+                label = label,
+                type = latest.type,
+                frequency = latest.frequency,
+                interval = latest.interval,
+                startAt = FloatingTime.fromStored(latest.startAt),
+                deleted = deleted,
+            )
+        }
+    }
+
+    /** True for an account a card can be paid from: active Cash, Savings, Current or Other (D2.5, D2.8). */
+    private fun qualifiesAsPaymentSource(e: AccountEntity) = !e.archived && e.type in PAYMENT_SOURCE_TYPES
+
+    /** The most decimals an amount may have in the current currency (0 or 2). */
+    private suspend fun fractionDigits(): Int = MoneyFormatter(currencyProvider.currencyCode.first()).fractionDigits
+
+    /** Refuses an amount with decimals the currency doesn't have (D2.2); also refuses a stored fraction after a currency switch. */
+    private fun requireDecimals(minor: Long, digits: Int) {
+        var step = 1L
+        repeat(Money.MAX_FRACTION_DIGITS - digits) { step *= 10 }
+        if (minor % step != 0L) throw IntegrityException("This currency has no decimals. Enter a whole amount.")
+    }
+
+    /**
+     * The five card columns to store for [account]: all null unless it is a credit card; validated for a card
+     * (limit 1..MAX with the currency's decimals, cycle days, balance date not after [today] and not cleared once set,
+     * default payment account an active Cash/Savings/Current/Other account of [privateSpaceOfAccount]).
+     * A card saved with `card == null` keeps what is stored (an older caller that knows nothing of cards).
+     */
+    private suspend fun cardColumnsFor(
+        account: Account,
+        existing: AccountEntity?,
+        privateSpaceOfAccount: Boolean,
+        today: LocalDate,
+        digits: Int,
+    ): CardColumns {
+        if (account.type != AccountType.CREDIT_CARD) return CardColumns(null, null, null, null, null)
+        if (account.card == null && existing != null && existing.type == AccountType.CREDIT_CARD) {
+            return CardColumns(
+                existing.creditLimit, existing.balanceDate, existing.statementDay,
+                existing.paymentDueDays, existing.defaultPaymentAccountUid,
+            )
+        }
+        val card = account.card ?: CardDetails()
+        card.creditLimit?.let { limit ->
+            if (limit < 1) throw IntegrityException("The credit limit must be more than zero, or left empty.")
+            if (limit > Money.MAX_AMOUNT) throw IntegrityException("The credit limit is too large")
+            requireDecimals(limit, digits)
+        }
+        card.cycle?.let { cycle ->
+            if (cycle.statementDay !in 1..31) throw IntegrityException("The statement day must be from 1 to 31.")
+            if (cycle.paymentDueDays !in 0..60) throw IntegrityException("The payment is due 0 to 60 days after the statement.")
+        }
+        card.balanceDate?.let { date ->
+            if (date.isAfter(today)) throw IntegrityException("The balance date cannot be after today.")
+        }
+        if (card.balanceDate == null && existing != null && existing.type == AccountType.CREDIT_CARD && existing.balanceDate != null) {
+            throw IntegrityException("The balance date is required once it is set.")
+        }
+        val defaultUid = card.defaultPaymentAccountId?.let { id ->
+            val source = dao.getByIdInSpace(id, privateSpaceOfAccount)
+                ?: throw IntegrityException("The account to pay this card from was not found.")
+            if (!qualifiesAsPaymentSource(source)) {
+                throw IntegrityException("Choose an active Cash, Savings, Current or Other account to pay this card from.")
+            }
+            source.uid
+        }
+        return cardColumns(account, defaultUid)
+    }
+
+    /**
+     * Clears the default payment account of every card of the space that points at [source], which no longer
+     * qualifies (type change, archive, delete); each card change is a History EDIT.
+     */
+    private suspend fun clearDefaultPaymentLinks(source: AccountEntity) {
+        val cards = dao.getAll().filter {
+            it.isPrivate == source.isPrivate && it.type == AccountType.CREDIT_CARD && it.defaultPaymentAccountUid == source.uid
+        }
+        val now = clock.millis()
+        for (card in cards) {
+            val cleared = card.copy(defaultPaymentAccountUid = null, updatedAt = now)
+            writer.apply(
+                writer.change("account", cleared.uid, cleared.isPrivate, "EDIT", cleared) { dao.update(cleared) },
+            ).requireAccepted()
+        }
+    }
+
+    /**
+     * Saves [account]. [moveRulesTo] (row 218, M031-04): on a change to Investment, the account of every version of
+     * every rule of [rulesBlockingInvestment] that uses this account as income or expense account becomes
+     * [moveRulesTo] (batch 2 Q10, Q-A1), in the same database transaction as the type change; posted transactions are never
+     * rewritten and each changed version is recorded in History as an EDIT. Ignored for any other save.
+     * The stored opening balance is the signed net position and is kept on any type change (D2.1); the screens re-sign
+     * what they show.
+     */
+    suspend fun save(account: Account, moveRulesTo: Long? = null): Long = db.withTransaction {
         val name = account.name.trim()
         if (name.isEmpty()) throw IntegrityException("Account name is required")
         if (name.length > MAX_REPOSITORY_NAME) throw IntegrityException("Account name is too long")
@@ -138,13 +314,19 @@ class AccountRepository @Inject constructor(
         if (account.type == AccountType.INVESTMENT && account.openingBalance < 0) {
             throw IntegrityException("Investment contributions cannot start below zero.")
         }
+        val digits = fractionDigits()
+        requireDecimals(account.openingBalance, digits)
+        val today = LocalDate.now(clock)
         val now = clock.millis()
-        return if (account.id == 0L) {
+        if (account.id == 0L) {
+            val cols = cardColumnsFor(account, existing = null, privateSpaceOfAccount = privateSpace, today = today, digits = digits)
             val entity = AccountEntity(
                 name = name, type = account.type, openingBalance = account.openingBalance,
                 includeInTotal = account.includeInTotal, archived = account.archived,
                 sortOrder = dao.nextSortOrderInSpace(privateSpace), createdAt = now, updatedAt = now,
                 isPrivate = privateSpace,
+                creditLimit = cols.creditLimit, balanceDate = cols.balanceDate, statementDay = cols.statementDay,
+                paymentDueDays = cols.paymentDueDays, defaultPaymentAccountUid = cols.defaultPaymentAccountUid,
             )
             var insertedId = 0L
             val result = writer.apply(
@@ -156,46 +338,67 @@ class AccountRepository @Inject constructor(
             if (result == WriteResult.PENDING_APPROVAL) 0L else insertedId
         } else {
             val existing = dao.getByIdInSpace(account.id, privateSpace) ?: throw IntegrityException("Account no longer exists")
+            val cols = cardColumnsFor(account, existing, existing.isPrivate, today, digits)
             val updated = existing.copy(
                 name = name, type = account.type, openingBalance = account.openingBalance,
                 includeInTotal = account.includeInTotal, archived = account.archived, updatedAt = now,
+                creditLimit = cols.creditLimit, balanceDate = cols.balanceDate, statementDay = cols.statementDay,
+                paymentDueDays = cols.paymentDueDays, defaultPaymentAccountUid = cols.defaultPaymentAccountUid,
             )
-            writer.apply(
-                writer.change(
-                    "account",
-                    updated.uid,
-                    updated.isPrivate,
-                    "EDIT",
-                    updated,
-                    validate = {
-                        if (existing.type != AccountType.INVESTMENT &&
-                            account.type == AccountType.INVESTMENT &&
-                            db.transactionDao().countNonTransferForAccountInSpace(account.id, existing.isPrivate) > 0
-                        ) {
-                            throw IntegrityException("An account with income or expense history cannot become an investment account.")
-                        }
-                        if (existing.type == AccountType.INVESTMENT &&
-                            account.type != AccountType.INVESTMENT &&
-                            db.investmentValueDao().getAll().any { it.accountId == account.id }
-                        ) {
-                            throw IntegrityException("This investment has saved values and must remain an investment account.")
-                        }
-                    },
-                ) { dao.update(updated) },
-            )
+            var blocking = emptyList<RuleUse>()
+            if (existing.type != AccountType.INVESTMENT && account.type == AccountType.INVESTMENT) {
+                if (db.transactionDao().countNonTransferForAccountInSpace(account.id, existing.isPrivate) > 0) {
+                    throw IntegrityException("An account with income or expense history cannot become an investment account.")
+                }
+                blocking = rulesBlockingInvestment(account.id)
+                if (blocking.isNotEmpty()) {
+                    if (moveRulesTo == null) throw RulesUseAccountException(blocking)
+                    val target = dao.getByIdInSpace(moveRulesTo, existing.isPrivate)
+                        ?: throw IntegrityException("The account to move the repeating transactions to was not found.")
+                    if (target.id == existing.id || target.archived || target.type == AccountType.INVESTMENT) {
+                        throw IntegrityException("Choose another active account that is not an investment account.")
+                    }
+                }
+            }
+            if (existing.type == AccountType.INVESTMENT &&
+                account.type != AccountType.INVESTMENT &&
+                db.investmentValueDao().getAll().any { it.accountId == account.id }
+            ) {
+                throw IntegrityException("This investment has saved values and must remain an investment account.")
+            }
+            writer.apply(writer.change("account", updated.uid, updated.isPrivate, "EDIT", updated) { dao.update(updated) })
                 .requireAccepted()
+            if (blocking.isNotEmpty() && moveRulesTo != null) moveRuleVersions(existing, blocking, moveRulesTo)
+            if (!qualifiesAsPaymentSource(updated)) clearDefaultPaymentLinks(updated)
             account.id
         }
     }
 
-    suspend fun setArchived(id: Long, archived: Boolean) {
-        val e = dao.getByIdInSpace(id, privateSpace) ?: return
+    /** Points every income or expense version of [rules] that uses [from] at [targetId] (History EDIT per version). */
+    private suspend fun moveRuleVersions(from: AccountEntity, rules: List<RuleUse>, targetId: Long) {
+        val ruleIds = rules.mapTo(HashSet()) { it.ruleId }
+        val recurring = db.recurringDao()
+        recurring.getVersionsForAccountInSpace(from.id, from.isPrivate)
+            .filter { it.ruleId in ruleIds && it.accountId == from.id && it.type != TransactionType.TRANSFER }
+            .forEach { version ->
+                val moved = version.copy(accountId = targetId)
+                writer.apply(
+                    writer.change(RepeatingHistoryTypes.VERSION, moved.uid, from.isPrivate, "EDIT", moved) {
+                        recurring.updateVersion(moved)
+                    },
+                ).requireAccepted()
+            }
+    }
+
+    suspend fun setArchived(id: Long, archived: Boolean): Unit = db.withTransaction {
+        val e = dao.getByIdInSpace(id, privateSpace) ?: return@withTransaction
         val updated = e.copy(archived = archived, updatedAt = clock.millis())
         writer.apply(writer.change("account", updated.uid, updated.isPrivate, "EDIT", updated) { dao.update(updated) })
             .requireAccepted()
+        if (!qualifiesAsPaymentSource(updated)) clearDefaultPaymentLinks(updated)
     }
 
-    /** Deletes an account only if no transaction references it. Returns false if it is in use. */
+    /** Deletes an account only if no transaction, bill, repeating rule version or investment value references it. Returns false if it is in use. */
     suspend fun deleteIfUnused(id: Long): Boolean = db.withTransaction {
         if (db.transactionDao().countForAccountInSpace(id, privateSpace) > 0 ||
             db.billDao().countForAccountInSpace(id, privateSpace) > 0 ||
@@ -208,6 +411,7 @@ class AccountRepository @Inject constructor(
                 dao.delete(id)
             },
         ).requireAccepted()
+        clearDefaultPaymentLinks(account)
         true
     }
 }
@@ -261,15 +465,7 @@ class CategoryRepository @Inject constructor(
         } else {
             val existing = dao.getById(category.id) ?: throw IntegrityException("Category no longer exists")
             if (existing.kind != category.kind) {
-                // Expense lines (v6) use a group too, so they count as transactions of this category.
-                if (db.transactionDao().countForCategory(category.id) > 0 ||
-                    db.expenseLineDao().countForCategory(category.id) > 0
-                ) {
-                    throw IntegrityException("A category that has transactions cannot change between income and expense")
-                }
-                if (dao.countChildren(category.id) > 0) {
-                    throw IntegrityException("A main group with groups cannot change between income and expense")
-                }
+                kindChangeBlocker(existing.id)?.let { throw IntegrityException(it) }
             }
             val updated = existing.copy(
                 name = name, kind = category.kind, iconKey = category.iconKey,
@@ -281,6 +477,39 @@ class CategoryRepository @Inject constructor(
             category.id
         }
     }
+
+    /**
+     * The text that explains why [newKind] cannot be saved for category [id] (D5.1), or null when the kind may
+     * change. Counts budgets, ALL versions of repeating rules (live or deleted) and expense lines, in both
+     * spaces whatever the current space is. Used by the editor before saving; [save] applies the same rule.
+     */
+    suspend fun kindChangeBlock(id: Long, newKind: CategoryKind): String? {
+        val existing = dao.getById(id) ?: return null
+        return if (existing.kind == newKind) null else kindChangeBlocker(id)
+    }
+
+    private suspend fun kindChangeBlocker(id: Long): String? {
+        val budgets = db.budgetDao().countForCategory(id)
+        val rules = db.recurringDao().countForCategory(id)
+        val lines = db.expenseLineDao().countForCategory(id)
+        if (budgets > 0 || rules > 0) {
+            val parts = buildList {
+                if (budgets > 0) add(countText(budgets, "budget", "budgets"))
+                if (rules > 0) add(countText(rules, "repeating entry", "repeating entries"))
+                if (lines > 0) add(countText(lines, "item line", "item lines"))
+            }
+            val list = if (parts.size == 1) parts[0] else parts.dropLast(1).joinToString(", ") + " and " + parts.last()
+            return "Used by $list. Change those first."
+        }
+        // Expense lines (v6) use a group too, so they count as transactions of this category.
+        if (db.transactionDao().countForCategory(id) > 0 || lines > 0) {
+            return "A category that has transactions cannot change between income and expense"
+        }
+        if (dao.countChildren(id) > 0) return "A main group with groups cannot change between income and expense"
+        return null
+    }
+
+    private fun countText(n: Int, one: String, many: String) = "$n ${if (n == 1) one else many}"
 
     /** Categories are deactivated rather than deleted so history keeps its labels. */
     suspend fun setActive(id: Long, active: Boolean) {
@@ -368,6 +597,10 @@ class TransactionRepository @Inject constructor(
         spaceProvider.current.flatMapLatest { dao.observeInSpaceWithLines(it == Space.PRIVATE) }
             .map { l -> l.map { it.toDomain() } }
 
+    /** Transactions of [space], whatever space is selected now (an export reads the space it started in). */
+    fun observeAllInSpace(space: Space): Flow<List<Transaction>> =
+        dao.observeInSpaceWithLines(space == Space.PRIVATE).map { l -> l.map { it.toDomain() } }
+
     fun observePayees(): Flow<List<String>> =
         spaceProvider.current.flatMapLatest { dao.observePayeesInSpace(it == Space.PRIVATE) }
 
@@ -392,6 +625,9 @@ class TransactionRepository @Inject constructor(
         spaceProvider.current.flatMapLatest { dao.observeRecentInSpaceWithLines(limit, it == Space.PRIVATE) }
             .map { l -> l.map { it.toDomain() } }
 
+    /** The typed text as part of a LIKE pattern: `%`, `_` and the escape character match only themselves. */
+    private fun escapeLike(text: String): String = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
     fun observeFiltered(f: TransactionFilter): Flow<List<Transaction>> =
         spaceProvider.current.flatMapLatest {
             dao.observeFilteredInSpace(
@@ -400,7 +636,7 @@ class TransactionRepository @Inject constructor(
                 type = f.type?.name,
                 accountId = f.accountId,
                 categoryId = f.categoryId,
-                query = f.query.trim(),
+                query = escapeLike(f.query.trim()),
                 sort = f.sort.key,
                 privateSpace = it == Space.PRIVATE,
             )
@@ -419,17 +655,34 @@ class TransactionRepository @Inject constructor(
      * Inserts or updates a transaction after enforcing integrity rules against the current database
      * state (accounts and categories exist, category kind matches the type, transfers are well-formed).
      * Runs in a single database transaction.
+     * [cardPayment] (0.5.0 D2.8): the transfer is a Record payment, so its source must be an active Cash, Savings,
+     * Current or Other account of the space and its destination an active credit card (checked here, not only by the screen).
      */
     suspend fun save(
         tx: Transaction,
         privateOverride: Boolean? = null,
         memberUids: Set<String> = emptySet(),
+        cardPayment: Boolean = false,
     ): Long = db.withTransaction {
         val previous = if (tx.id == 0L) null else {
             dao.getByIdInSpace(tx.id, privateSpace) ?: throw IntegrityException("Transaction no longer exists")
         }
+        // The link to a repeating transaction is set only on create (saveForCycle, postDue); an edit never changes or
+        // removes it, so an edited raised entry keeps its cycle Paid and can't be raised twice (review F1).
+        val linked = if (previous == null) tx else {
+            val badId = tx.recurringId != null && tx.recurringId != previous.recurringId
+            val badCycle = tx.recurringCycle != null && tx.recurringCycle != previous.recurringCycle
+            if (badId || badCycle) throw IntegrityException("The repeating link of an entry can't be changed.")
+            tx.copy(recurringId = previous.recurringId, recurringCycle = previous.recurringCycle)
+        }
         val previousLines = previous?.let { lineDao.getForTransaction(it.id) }.orEmpty()
-        val normalized = normalize(tx, previous, previousLines)
+        val normalized = normalize(linked, previous, previousLines)
+        if (cardPayment) requireCardPayment(normalized)
+        // One entry per cycle of a repeating transaction (the unique index is the last guard).
+        if (normalized.recurringId != null && normalized.recurringCycle != null) {
+            val taken = dao.getForRecurringCycle(normalized.recurringId!!, normalized.recurringCycle!!)
+            if (taken != null && taken.id != previous?.id) throw IntegrityException("This item already has a transaction.")
+        }
         val now = clock.millis()
         if (previous == null) {
             val entity = normalized.copy(createdAt = now, updatedAt = now).toEntity()
@@ -481,6 +734,21 @@ class TransactionRepository @Inject constructor(
                 month = monthOf(entity),
             )
             normalized.id
+        }
+    }
+
+    /** A card payment is a transfer from an active Cash/Savings/Current/Other account to an active credit card (D2.8). */
+    private suspend fun requireCardPayment(tx: Transaction) {
+        if (tx.type != TransactionType.TRANSFER) throw IntegrityException("A card payment must be a transfer to a credit card.")
+        val source = db.accountDao().getByIdInSpace(tx.accountId, privateSpace)
+            ?: throw IntegrityException("Account not found")
+        if (source.archived || source.type !in PAYMENT_SOURCE_TYPES) {
+            throw IntegrityException("Pay a card from an active Cash, Savings, Current or Other account.")
+        }
+        val card = tx.toAccountId?.let { db.accountDao().getByIdInSpace(it, privateSpace) }
+            ?: throw IntegrityException("Destination account not found")
+        if (card.archived || card.type != AccountType.CREDIT_CARD) {
+            throw IntegrityException("A card payment must go to an active credit card.")
         }
     }
 
@@ -573,6 +841,9 @@ class TransactionRepository @Inject constructor(
         val linkedRule = tx.recurringId
         if (linkedRule != null && db.recurringDao().getByIdInSpace(linkedRule, privateSpace) == null) {
             throw IntegrityException("Repeating transaction not found")
+        }
+        if (tx.recurringCycle != null && (linkedRule == null || tx.recurringCycle!! < 0)) {
+            throw IntegrityException("A repeating cycle needs its repeating transaction")
         }
         if (tx.note.length > 500 || tx.payee.length > 100) throw IntegrityException("Note or payee is too long")
         if (tx.lines.isNotEmpty()) return normalizeWithLines(tx, keptLineCategories, restoring)
@@ -674,6 +945,7 @@ class TransactionRepository @Inject constructor(
         deletedShares.remove(id)
         // A pending (not yet approved) delete leaves the row in place, so the bill keeps its state.
         if (result == WriteResult.APPLIED) {
+            keepCycleRecorded(existing)
             deletedShares[id] = TransactionShares.deleteFor(db, writer, existing.uid, monthOf(existing))
             existing.billId?.let { billId ->
                 db.billDao().getByIdInSpace(billId, existing.isPrivate)?.let { bill ->
@@ -688,12 +960,73 @@ class TransactionRepository @Inject constructor(
     }
 
     /**
+     * Deleting the entry of a repeating transaction's cycle takes the link with the row but keeps the cycle's
+     * RECORDED record, so Automatically add never posts the cycle again (D3.9, row 243). The record is written here
+     * only when none exists (entries saved before it was recorded).
+     */
+    private suspend fun keepCycleRecorded(deleted: com.homebudget.app.data.db.TransactionEntity) {
+        val ruleId = deleted.recurringId ?: return
+        val cycle = deleted.recurringCycle ?: return
+        val recurring = db.recurringDao()
+        val rule = recurring.getById(ruleId) ?: return
+        if (recurring.getCycle(ruleId, cycle) != null) return
+        val now = clock.millis()
+        val record = RecurringCycleEntity(ruleId = ruleId, cycle = cycle, state = CycleState.RECORDED, createdAt = now, updatedAt = now)
+        writer.apply(
+            writer.change(RepeatingHistoryTypes.CYCLE, record.uid, rule.isPrivate, "ADD", record) {
+                recurring.insertCycle(record)
+            },
+        ).requireAccepted()
+    }
+
+    /**
+     * The entry to restore when [tx] was added by a repeating transaction, with the note for the person, or null
+     * when [tx] is restored as it is (D3.9). The link stays only while the cycle is free and the rule is live or the
+     * cycle is kept; an entry from before v7 (no cycle) keeps its link while the rule exists.
+     */
+    private suspend fun relinkOrUnlink(tx: Transaction, isPrivate: Boolean): Pair<Transaction, String>? {
+        val ruleId = tx.recurringId ?: return null
+        val unlinked = tx.copy(recurringId = null, recurringCycle = null)
+        val recurring = db.recurringDao()
+        val rule = recurring.getByIdInSpace(ruleId, isPrivate)
+            ?: return unlinked to "$UNLINKED_PREFIX its repeating transaction was deleted."
+        val cycle = tx.recurringCycle ?: return null
+        val taken = dao.getForRecurringCycle(ruleId, cycle)
+        if (taken != null && taken.id != tx.id) {
+            return unlinked to "$UNLINKED_PREFIX ${cycleDueText(ruleId, cycle, tx)} already has a transaction."
+        }
+        if (rule.deletedAt != null && recurring.getCycle(ruleId, cycle)?.state != CycleState.KEPT) {
+            return unlinked to "$UNLINKED_PREFIX its repeating transaction was deleted."
+        }
+        return null
+    }
+
+    /** "Thu, 10 Dec 2026": the due date of cycle [cycle] of rule [ruleId], else the entry's own date. */
+    private suspend fun cycleDueText(ruleId: Long, cycle: Int, tx: Transaction): String {
+        val versions = db.recurringDao().getVersions(ruleId).map {
+            VersionFacts(
+                effectiveFrom = it.effectiveFromCycle, anchorCycle = it.anchorCycle,
+                startAt = FloatingTime.fromStored(it.startAt), frequency = it.frequency, interval = it.interval,
+                billOffsetDays = it.billOffsetDays, type = it.type, amountMode = it.amountMode, amount = it.amount,
+                accountId = it.accountId,
+            )
+        }
+        val date = if (versions.isEmpty()) tx.occurredAt.toLocalDate() else CycleSchedule.due(RuleFacts(ruleId, versions = versions), cycle)
+        return date.format(DateTimeFormatter.ofPattern("EEE, d MMM yyyy", Locale.ENGLISH))
+    }
+
+    /**
      * Re-inserts a previously deleted transaction with its original id and timestamps. A bill that
      * went back to draft on delete is marked posted again; if the bill was posted or changed again
      * in the meantime, Undo is refused so the bill is not counted twice. It is also refused when all
      * data was replaced (backup restore, Clear all data) since the delete: its ids are from the old data.
+     * Returns a note for the person, or null (0.5.0 D3.9, body by A5.2): an entry of a repeating transaction is
+     * re-linked to its cycle when the cycle is free and the rule live or the cycle kept; otherwise it is restored
+     * without the link and the note says why ("Restored without its repeating link: Thu, 10 Dec 2026 already has a
+     * transaction." / "Restored without its repeating link: its repeating transaction was deleted.").
      */
-    suspend fun restore(tx: Transaction, privateOverride: Boolean = privateSpace) {
+    suspend fun restore(tx: Transaction, privateOverride: Boolean = privateSpace): String? {
+        var note: String? = null
         db.withTransaction {
             // After a replacement only a delete made since can be undone; a row already put back stays as is.
             if (dropReplacedUndos() > 0 && tx !in undoableDeletes &&
@@ -701,18 +1034,21 @@ class TransactionRepository @Inject constructor(
             ) {
                 throw IntegrityException("The data was restored or cleared, so undo is no longer possible.")
             }
-            normalize(tx, restoring = true)
-            if (dao.getByIdInSpace(tx.id, privateSpace) == null) {
-                val billToRepost = tx.billId?.let { billId -> checkBillRestorable(tx, billId, privateOverride) }
-                val restored = tx.toEntity()
+            val missing = dao.getByIdInSpace(tx.id, privateSpace) == null
+            val relinked = if (missing) relinkOrUnlink(tx, privateOverride) else null
+            val effective = relinked?.first ?: tx
+            normalize(effective, restoring = true)
+            if (missing) {
+                val billToRepost = effective.billId?.let { billId -> checkBillRestorable(effective, billId, privateOverride) }
+                val restored = effective.toEntity()
                 val entity = restored.copy(uid = deletedTransactionUids[tx.id] ?: restored.uid, isPrivate = privateOverride)
                 // Undo puts the lines back with their original ids and uids (CASCADE removed them).
-                val lines = tx.lines.mapIndexed { index, line -> line.toEntity(tx.id, index) }
+                val lines = effective.lines.mapIndexed { index, line -> line.toEntity(tx.id, index) }
                 writer.apply(
                     writer.change(
                         "transaction", entity.uid, entity.isPrivate, "RESTORE", TransactionWithLines(entity, lines),
                         month = monthOf(entity),
-                        validate = { normalize(tx, restoring = true) },
+                        validate = { normalize(effective, restoring = true) },
                     ) {
                         dao.insert(entity)
                         lineDao.insertAll(lines)
@@ -722,9 +1058,99 @@ class TransactionRepository @Inject constructor(
                 deletedShares.remove(tx.id)?.let { TransactionShares.restore(db, writer, it, monthOf(entity)) }
                 deletedTransactionUids.remove(tx.id)
                 deletedBillStates.remove(tx.id)
+                note = relinked?.second
             }
         }
         undoableDeletes.remove(tx)
+        return note
+    }
+
+    // ---- 0.5.0 Batch A contract (A0.4; bodies by A5.2). ----
+
+    /**
+     * Moves entry [id] of the current space to the private space ([toPrivate]) or the shared one (row 224, D3.13):
+     * the entry, its For people and item lines; for a bill entry the bill and every entry of it, their lines and
+     * people, the kept-bill data and the receipt number; all in one database transaction, History "Moved to private"
+     * / "Moved to shared". Refused with an [IntegrityException] carrying the dialog text (the ViewModel checks first):
+     * a private account used, a private bill, an entry of a repeating transaction, a paid cycle, a date in a closed
+     * month (Q20). Returns [WriteResult.APPLIED], or [WriteResult.PENDING_APPROVAL] for a Reviewer (both directions;
+     * nothing moves until the Admin approves).
+     */
+    suspend fun moveSpace(id: Long, toPrivate: Boolean): WriteResult = db.withTransaction {
+        val entry = dao.getByIdInSpace(id, privateSpace) ?: throw IntegrityException("Transaction no longer exists")
+        if (entry.isPrivate == toPrivate) {
+            throw IntegrityException(if (toPrivate) "This entry is already private." else "This entry is already shared.")
+        }
+        val identity = writer.currentIdentity()
+        if (!toPrivate && identity.appMode == AppMode.SHARED && identity.role == FamilyRole.READ_ONLY) {
+            throw IntegrityException("Read-only family members cannot change shared entries.")
+        }
+        val bill = entry.billId?.let { billId ->
+            db.billDao().getByIdInSpace(billId, entry.isPrivate)
+                ?: throw IntegrityException("This entry is part of a bill that is not in this space, so it can't be moved.")
+        }
+        // A bill moves with every entry of it (they are one purchase); a plain entry moves alone.
+        val entries = if (bill == null) listOf(entry) else {
+            dao.getForBillInSpace(bill.id, entry.isPrivate).let { rows -> if (rows.any { it.id == entry.id }) rows else rows + entry }
+        }
+        if (entries.any { it.recurringId != null || it.recurringCycle != null }) {
+            throw IntegrityException(
+                "This entry was added by a repeating transaction. It stays in the same space as the repeating transaction.",
+            )
+        }
+        if (!toPrivate) {
+            // A shared entry never uses a private account (the one rule that holds in both directions of this move).
+            val accountIds = (entries.flatMap { listOfNotNull(it.accountId, it.toAccountId) } + listOfNotNull(bill?.accountId)).distinct()
+            for (accountId in accountIds) {
+                val account = db.accountDao().getById(accountId)
+                if (account != null && account.isPrivate) {
+                    throw IntegrityException("This entry uses a private account (${account.name}). Change the account first.")
+                }
+            }
+        }
+        // Closed-month rule (Q20): moving changes both spaces' totals of the month, so a closed month refuses it.
+        val months = entries.map { monthOf(it) } + listOfNotNull(bill?.let { billMonth(it) })
+        if (months.distinct().any { db.monthLockDao().getByMonth(it) != null }) {
+            WriteResult.BLOCKED_MONTH_CLOSED.requireAccepted()
+        }
+        val kind = if (toPrivate) "MAKE_PRIVATE" else "MAKE_SHARED"
+        // Space moves are written as shared-space events; a move to shared names its private source (VersionedWriter).
+        val source = !toPrivate
+        val changes = buildList {
+            bill?.let { row ->
+                val moved = row.copy(isPrivate = toPrivate)
+                add(writer.change("bill", row.uid, false, kind, moved, month = billMonth(row), sourceIsPrivate = source) { db.billDao().update(moved) })
+            }
+            for (row in entries) {
+                val moved = row.copy(isPrivate = toPrivate)
+                add(writer.change("transaction", row.uid, false, kind, moved, month = monthOf(row), sourceIsPrivate = source) { dao.update(moved) })
+                for (share in db.familyAllocationDao().getTransactionMembers(row.uid)) {
+                    val movedShare = share.copy(isPrivate = toPrivate)
+                    add(
+                        writer.change("transaction_member", share.uid, false, kind, movedShare, month = monthOf(row), sourceIsPrivate = source) {
+                            db.familyAllocationDao().updateTransactionMember(movedShare)
+                        },
+                    )
+                }
+            }
+        }
+        val result = writer.applyBulk(changes)
+        if (result.pendingApproval > 0) WriteResult.PENDING_APPROVAL else WriteResult.APPLIED
+    }
+
+    private fun billMonth(bill: BillEntity): Int = YearMonth.from(FloatingTime.fromStored(bill.billDate)).toStoredMonth()
+
+    /**
+     * Number of entries dated in [month] in each space, whatever space is selected now (Month close, D5.3: totals stay
+     * per space; the confirmation adds "+ N private" while Private mode is off).
+     */
+    suspend fun monthEntryCounts(month: YearMonth): MonthEntryCounts {
+        val start = FloatingTime.toStored(month.atDay(1).atStartOfDay())
+        val end = FloatingTime.toStored(month.plusMonths(1).atDay(1).atStartOfDay())
+        return MonthEntryCounts(
+            sharedCount = dao.observeBetweenInSpace(start, end, false).first().size,
+            privateCount = dao.observeBetweenInSpace(start, end, true).first().size,
+        )
     }
 
     /** Forgets every pending Undo once all data was replaced; returns the current replacement count. */
@@ -782,11 +1208,17 @@ class TransactionRepository @Inject constructor(
         db.entityVersionDao().latestApprovedForSpace("bill", bill.uid, bill.isPrivate)?.version ?: 0
 
     companion object {
+        /** Start of the note [restore] returns when an entry comes back without its repeating link (D3.9). */
+        const val UNLINKED_PREFIX = "Restored without its repeating link:"
+
         /** Add items limits (v6); item text matches a bill line's description limit. */
         const val MAX_LINES = ExpenseLineRules.MAX_LINES
         const val MAX_LINE_ITEM = ExpenseLineRules.MAX_ITEM
     }
 }
+
+/** Entries of one month in each space (`TransactionRepository.monthEntryCounts`). */
+data class MonthEntryCounts(val sharedCount: Int, val privateCount: Int)
 
 /** Data maintenance operations that touch several tables. */
 @Singleton
@@ -795,12 +1227,14 @@ class DataMaintenanceRepository @Inject constructor(
     private val clock: Clock,
     private val billImages: BillImageStore,
     private val writer: VersionedWriter,
+    /** 0.5.0 row 234: [clearAllData] runs its database and file work here (A5.3). */
+    @IoDispatcher private val io: CoroutineDispatcher = Dispatchers.IO,
 ) {
     /**
      * Deletes every record and bill photo, then restores the default categories (with grocery
      * groups) and Cash account. The database part is atomic.
      */
-    suspend fun clearAllData() {
+    suspend fun clearAllData(): Unit = withContext(io) {
         writer.requireAdmin()
         writer.applySystem {
             db.withTransaction {
@@ -829,6 +1263,10 @@ class DataMaintenanceRepository @Inject constructor(
         /** Deletes all rows in child-to-parent order so foreign keys never block. */
         suspend fun deleteAllRows(db: AppDatabase) {
             db.investmentValueDao().deleteAll()
+            // 0.5.0 row 234: a rule's people go first (they reference people, and people are deleted below). A rule's
+            // versions, cycles and pauses are deleted with it (ON DELETE CASCADE) before the accounts and categories
+            // they reference are deleted.
+            db.recurringDao().deleteAllMembers()
             db.familyAllocationDao().deleteAllTransactionMembers()
             db.familyAllocationDao().deleteAllTagMembers()
             db.familyAllocationDao().deleteAllTags()

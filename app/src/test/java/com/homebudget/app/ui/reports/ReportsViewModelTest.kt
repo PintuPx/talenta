@@ -7,6 +7,7 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.homebudget.app.data.TestRepositories
+import com.homebudget.app.data.TestTodayProvider
 import com.homebudget.app.data.bill.BillImageStore
 import com.homebudget.app.data.bill.BillRepository
 import com.homebudget.app.data.db.AppDatabase
@@ -17,7 +18,12 @@ import com.homebudget.app.data.settings.SharedSpaceProvider
 import com.homebudget.app.domain.backup.BackupStorage
 import com.homebudget.app.domain.bill.BillTextRecognizer
 import com.homebudget.app.domain.bill.OcrLine
+import com.homebudget.app.domain.family.FamilyReportFilter
+import com.homebudget.app.domain.model.Account
+import com.homebudget.app.domain.model.AccountType
 import com.homebudget.app.domain.model.BillItem
+import com.homebudget.app.domain.model.Transaction
+import com.homebudget.app.domain.model.TransactionType
 import com.homebudget.app.domain.model.CategoryKind
 import com.homebudget.app.ui.common.UserMessages
 import kotlinx.coroutines.CoroutineScope
@@ -42,7 +48,9 @@ import org.junit.runner.RunWith
 import java.io.File
 import java.time.Clock
 import java.time.Instant
+import java.time.LocalDate
 import java.time.LocalDateTime
+import java.time.YearMonth
 import java.time.ZoneOffset
 
 /** The item search box shows what was typed at once; the item list follows after typing settles. */
@@ -64,6 +72,7 @@ class ReportsViewModelTest {
     private val noStorage = object : BackupStorage {
         override suspend fun write(target: String, bytes: ByteArray) {}
         override suspend fun read(source: String): ByteArray = ByteArray(0)
+        override suspend fun delete(target: String) {}
     }
 
     @Before
@@ -85,13 +94,14 @@ class ReportsViewModelTest {
         Dispatchers.resetMain()
     }
 
-    private fun open(handle: SavedStateHandle = SavedStateHandle()): ReportsViewModel {
+    private fun open(handle: SavedStateHandle = SavedStateHandle(), today: TestTodayProvider? = null): ReportsViewModel {
         val settings = SettingsRepository(
             PreferenceDataStoreFactory.create(scope = dsScope) { File(tmp.root, "r${System.nanoTime()}.preferences_pb") }
         )
+        val provider = today ?: TestTodayProvider(LocalDate.now())
         val vm = ReportsViewModel(
             repos.transactions(), repos.accounts(), repos.categories(), PurchaseRepository(db), settings,
-            noStorage, UserMessages(), repos.expenseFamily, SharedSpaceProvider, handle,
+            noStorage, UserMessages(), repos.expenseFamily, SharedSpaceProvider, handle, provider,
         )
         collectors += scope.launch { vm.state.collect { } }
         waitFor { !vm.state.value.loading }
@@ -262,5 +272,45 @@ class ReportsViewModelTest {
         val sources = vm.state.value.selectedItem!!.points.map { it.source }
         assertTrue(sources.all { it is com.homebudget.app.domain.report.PurchaseSource.Bill })
         assertEquals(2, sources.toSet().size)
+    }
+
+    @Test
+    fun theMonthComesFromTheTodayProviderAndMovesOnAcrossTheFirst() {
+        val today = TestTodayProvider(LocalDate.of(2026, 11, 30))
+        val vm = open(today = today)
+        assertEquals(YearMonth.of(2026, 11), vm.state.value.selection.month)
+
+        today.set(LocalDate.of(2026, 12, 1))
+        waitFor { vm.state.value.selection.month == YearMonth.of(2026, 12) }
+    }
+
+    @Test
+    fun aMonthPickedOnPurposeStaysPickedAcrossTheFirst() {
+        val today = TestTodayProvider(LocalDate.of(2026, 11, 30))
+        val vm = open(today = today)
+        vm.previous()
+        // The report is built on another thread: wait for October, then let a wrongly moved month show up.
+        waitFor { vm.state.value.selection.month == YearMonth.of(2026, 10) }
+        today.set(LocalDate.of(2026, 12, 1))
+        Thread.sleep(500)
+        assertEquals(YearMonth.of(2026, 10), vm.state.value.selection.month)
+    }
+
+    @Test
+    fun investedIsNotFilteredByPeopleAndTheTotalsAreUnchanged() = runBlocking {
+        val bank = repos.accounts().save(Account(name = "Fake Bank", type = AccountType.CASH, openingBalance = 100_000))
+        val fund = repos.accounts().save(Account(name = "Fake Fund", type = AccountType.INVESTMENT))
+        val at = LocalDateTime.of(2026, 11, 10, 9, 0)
+        repos.transactions().save(Transaction(type = TransactionType.TRANSFER, amount = 5_000, accountId = bank, toAccountId = fund, occurredAt = at))
+        val vm = open(today = TestTodayProvider(LocalDate.of(2026, 11, 20)))
+        assertEquals(5_000L, vm.state.value.investedThisPeriodMinor)
+
+        // A person nobody is shared with: the people filter leaves no spending or income, yet Invested stays.
+        vm.setFamilyFilter(FamilyReportFilter.Person("made-up-person-uid"))
+        waitFor { vm.state.value.selection.familyFilter != FamilyReportFilter.None && !vm.state.value.loading }
+        assertEquals(5_000L, vm.state.value.investedThisPeriodMinor)
+        assertEquals(0L, vm.state.value.summary.netExpense)
+        assertEquals(0L, vm.state.value.summary.income)
+        assertEquals(0L, vm.state.value.averageMonthlyExpense)
     }
 }

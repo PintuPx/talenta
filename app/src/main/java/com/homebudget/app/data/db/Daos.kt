@@ -231,43 +231,11 @@ interface TransactionDao {
     fun observeRecentInSpaceWithLines(limit: Int, privateSpace: Boolean): Flow<List<TransactionWithLinesRow>>
 
     /**
-     * Filtered list. Null filter arguments mean "any". [query] matches note, payee, category name or an expense line's item name or category name.
-     * Sort keys: 0 = newest first, 1 = oldest first, 2 = largest amount, 3 = smallest amount.
+     * Filtered list of one space. Null filter arguments mean "any". [query] matches note, payee, category or main
+     * group name, or an expense line's item name, category name or main group name; it is part of a LIKE pattern
+     * with `\` as the escape character. Sort keys: 0 = newest first, 1 = oldest first, 2 = largest amount,
+     * 3 = smallest amount.
      */
-    @Query(
-        """
-        SELECT t.* FROM transactions t
-        LEFT JOIN categories c ON c.id = t.category_id
-        WHERE (:start IS NULL OR t.occurred_at >= :start)
-          AND (:end IS NULL OR t.occurred_at < :end)
-          AND (:type IS NULL OR t.type = :type)
-          AND (:accountId IS NULL OR t.account_id = :accountId OR t.to_account_id = :accountId)
-          AND (:categoryId IS NULL OR t.category_id = :categoryId OR c.parent_id = :categoryId
-               OR EXISTS (SELECT 1 FROM expense_lines l LEFT JOIN categories lc ON lc.id = l.category_id
-                          WHERE l.transaction_id = t.id AND (l.category_id = :categoryId OR lc.parent_id = :categoryId)))
-          AND (:query = '' OR t.note LIKE '%' || :query || '%' OR t.payee LIKE '%' || :query || '%'
-               OR c.name LIKE '%' || :query || '%'
-               OR EXISTS (SELECT 1 FROM expense_lines l LEFT JOIN categories lc ON lc.id = l.category_id
-                          WHERE l.transaction_id = t.id
-                            AND (l.item LIKE '%' || :query || '%' OR lc.name LIKE '%' || :query || '%')))
-        ORDER BY
-          CASE WHEN :sort = 0 THEN t.occurred_at END DESC,
-          CASE WHEN :sort = 1 THEN t.occurred_at END ASC,
-          CASE WHEN :sort = 2 THEN t.amount END DESC,
-          CASE WHEN :sort = 3 THEN t.amount END ASC,
-          t.id DESC
-        """
-    )
-    fun observeFiltered(
-        start: Long?,
-        end: Long?,
-        type: String?,
-        accountId: Long?,
-        categoryId: Long?,
-        query: String,
-        sort: Int,
-    ): Flow<List<TransactionEntity>>
-
     @Query(
         """
         SELECT t.* FROM transactions t
@@ -280,11 +248,14 @@ interface TransactionDao {
           AND (:categoryId IS NULL OR t.category_id = :categoryId OR c.parent_id = :categoryId
                OR EXISTS (SELECT 1 FROM expense_lines l LEFT JOIN categories lc ON lc.id = l.category_id
                           WHERE l.transaction_id = t.id AND (l.category_id = :categoryId OR lc.parent_id = :categoryId)))
-          AND (:query = '' OR t.note LIKE '%' || :query || '%' OR t.payee LIKE '%' || :query || '%'
-               OR c.name LIKE '%' || :query || '%'
+          AND (:query = '' OR t.note LIKE '%' || :query || '%' ESCAPE '\' OR t.payee LIKE '%' || :query || '%' ESCAPE '\'
+               OR c.name LIKE '%' || :query || '%' ESCAPE '\'
+               OR EXISTS (SELECT 1 FROM categories p WHERE p.id = c.parent_id AND p.name LIKE '%' || :query || '%' ESCAPE '\')
                OR EXISTS (SELECT 1 FROM expense_lines l LEFT JOIN categories lc ON lc.id = l.category_id
+                          LEFT JOIN categories lp ON lp.id = lc.parent_id
                           WHERE l.transaction_id = t.id
-                            AND (l.item LIKE '%' || :query || '%' OR lc.name LIKE '%' || :query || '%')))
+                            AND (l.item LIKE '%' || :query || '%' ESCAPE '\' OR lc.name LIKE '%' || :query || '%' ESCAPE '\'
+                                 OR lp.name LIKE '%' || :query || '%' ESCAPE '\')))
         ORDER BY
           CASE WHEN :sort = 0 THEN t.occurred_at END DESC,
           CASE WHEN :sort = 1 THEN t.occurred_at END ASC,
@@ -356,12 +327,38 @@ interface TransactionDao {
     @Query("SELECT COUNT(*) FROM transactions WHERE recurring_id = :ruleId AND is_private = :privateSpace")
     suspend fun countForRecurringInSpace(ruleId: Long, privateSpace: Boolean): Int
 
+    /** v7: the transaction saved for cycle [cycle] of rule [ruleId] (at most one: unique index), any space. */
+    @Query("SELECT * FROM transactions WHERE recurring_id = :ruleId AND recurring_cycle = :cycle LIMIT 1")
+    suspend fun getForRecurringCycle(ruleId: Long, cycle: Int): TransactionEntity?
+
+    /** v7: every transaction linked to a rule of [privateSpace] (with or without a cycle), for the calendar's links. */
+    @Query(
+        "SELECT id, recurring_id, recurring_cycle, occurred_at, amount FROM transactions " +
+            "WHERE recurring_id IS NOT NULL AND is_private = :privateSpace ORDER BY recurring_id, recurring_cycle, id"
+    )
+    fun observeRecurringLinksInSpace(privateSpace: Boolean): Flow<List<RecurringLinkRow>>
+
+    @Query(
+        "SELECT id, recurring_id, recurring_cycle, occurred_at, amount FROM transactions " +
+            "WHERE recurring_id = :ruleId AND is_private = :privateSpace ORDER BY recurring_cycle, id"
+    )
+    suspend fun getRecurringLinksForRuleInSpace(ruleId: Long, privateSpace: Boolean): List<RecurringLinkRow>
+
     @Query("DELETE FROM transactions")
     suspend fun deleteAll()
 
     @Query("UPDATE transactions SET is_private = 1 WHERE is_private = 0")
     suspend fun makeSharedPrivate()
 }
+
+/** v7: a transaction's link to a repeating rule; [recurringCycle] is null for entries added before v7. */
+data class RecurringLinkRow(
+    val id: Long,
+    @ColumnInfo(name = "recurring_id") val recurringId: Long,
+    @ColumnInfo(name = "recurring_cycle") val recurringCycle: Int?,
+    @ColumnInfo(name = "occurred_at") val occurredAt: Long,
+    val amount: Long,
+)
 
 @Dao
 interface BillDao {
@@ -557,30 +554,51 @@ interface BudgetDao {
 
     @Query("UPDATE budgets SET is_private = 1 WHERE is_private = 0")
     suspend fun makeSharedPrivate()
+
+    /** Budgets of every month in BOTH spaces that point at the category (the kind-switch check, row 219). */
+    @Query("SELECT COUNT(*) FROM budgets WHERE category_id = :categoryId")
+    suspend fun countForCategory(categoryId: Long): Int
 }
 
+/**
+ * v7 storage of repeating transactions: the rule header, its versions, cycle records, pauses and people.
+ * Deleting a rule row cascades to its versions, cycles, pauses and members (foreign keys). Space: a version, cycle
+ * or pause follows its rule's `is_private` (joins below); members carry their own copy of the flag.
+ */
 @Dao
 interface RecurringDao {
-    @Query("SELECT * FROM recurring_rules ORDER BY active DESC, id ASC")
+    // ---- rules (header) ----
+    @Query("SELECT * FROM recurring_rules ORDER BY id")
     fun observeAll(): Flow<List<RecurringRuleEntity>>
 
-    @Query("SELECT * FROM recurring_rules WHERE is_private = :privateSpace ORDER BY active DESC, id ASC")
+    @Query("SELECT * FROM recurring_rules WHERE is_private = :privateSpace ORDER BY id")
     fun observeAllInSpace(privateSpace: Boolean): Flow<List<RecurringRuleEntity>>
+
+    @Query("SELECT * FROM recurring_rules WHERE id = :id AND is_private = :privateSpace")
+    fun observeByIdInSpace(id: Long, privateSpace: Boolean): Flow<RecurringRuleEntity?>
 
     @Query("SELECT * FROM recurring_rules ORDER BY id")
     suspend fun getAll(): List<RecurringRuleEntity>
 
-    @Query("SELECT * FROM recurring_rules WHERE active = 1 ORDER BY id")
-    suspend fun getActive(): List<RecurringRuleEntity>
+    @Query("SELECT * FROM recurring_rules WHERE is_private = :privateSpace ORDER BY id")
+    suspend fun getAllInSpace(privateSpace: Boolean): List<RecurringRuleEntity>
 
-    @Query("SELECT * FROM recurring_rules WHERE active = 1 AND is_private = :privateSpace ORDER BY id")
-    suspend fun getActiveInSpace(privateSpace: Boolean): List<RecurringRuleEntity>
+    /** Rules that are not deleted (deleted_at null), in one space. */
+    @Query("SELECT * FROM recurring_rules WHERE deleted_at IS NULL AND is_private = :privateSpace ORDER BY id")
+    suspend fun getLiveInSpace(privateSpace: Boolean): List<RecurringRuleEntity>
 
     @Query("SELECT * FROM recurring_rules WHERE id = :id")
     suspend fun getById(id: Long): RecurringRuleEntity?
 
     @Query("SELECT * FROM recurring_rules WHERE id = :id AND is_private = :privateSpace")
     suspend fun getByIdInSpace(id: Long, privateSpace: Boolean): RecurringRuleEntity?
+
+    @Query("SELECT * FROM recurring_rules WHERE uid = :uid LIMIT 1")
+    suspend fun getByUid(uid: String): RecurringRuleEntity?
+
+    /** Live rules in either space (the one-time upgrade notice, M050-22). */
+    @Query("SELECT COUNT(*) FROM recurring_rules WHERE deleted_at IS NULL")
+    suspend fun countLive(): Int
 
     @Insert
     suspend fun insert(entity: RecurringRuleEntity): Long
@@ -600,14 +618,169 @@ interface RecurringDao {
     @Query("UPDATE recurring_rules SET is_private = 1 WHERE is_private = 0")
     suspend fun makeSharedPrivate()
 
-    @Query("SELECT COUNT(*) FROM recurring_rules WHERE account_id = :accountId OR to_account_id = :accountId")
-    suspend fun countForAccount(accountId: Long): Int
-
+    // ---- versions ----
     @Query(
-        "SELECT COUNT(*) FROM recurring_rules WHERE is_private = :privateSpace " +
-            "AND (account_id = :accountId OR to_account_id = :accountId)"
+        "SELECT v.* FROM recurring_rule_versions v JOIN recurring_rules r ON r.id = v.rule_id " +
+            "WHERE r.is_private = :privateSpace ORDER BY v.rule_id, v.effective_from_cycle"
+    )
+    fun observeVersionsInSpace(privateSpace: Boolean): Flow<List<RecurringRuleVersionEntity>>
+
+    @Query("SELECT * FROM recurring_rule_versions ORDER BY rule_id, effective_from_cycle")
+    suspend fun getAllVersions(): List<RecurringRuleVersionEntity>
+
+    @Query("SELECT * FROM recurring_rule_versions WHERE rule_id = :ruleId ORDER BY effective_from_cycle")
+    suspend fun getVersions(ruleId: Long): List<RecurringRuleVersionEntity>
+
+    @Query("SELECT * FROM recurring_rule_versions WHERE uid = :uid LIMIT 1")
+    suspend fun getVersionByUid(uid: String): RecurringRuleVersionEntity?
+
+    /** Every version, of every rule of [privateSpace], that uses [accountId] as account or destination (Investment type change, Q-A1). */
+    @Query(
+        "SELECT v.* FROM recurring_rule_versions v JOIN recurring_rules r ON r.id = v.rule_id " +
+            "WHERE r.is_private = :privateSpace AND (v.account_id = :accountId OR v.to_account_id = :accountId) " +
+            "ORDER BY v.rule_id, v.effective_from_cycle"
+    )
+    suspend fun getVersionsForAccountInSpace(accountId: Long, privateSpace: Boolean): List<RecurringRuleVersionEntity>
+
+    @Insert
+    suspend fun insertVersion(entity: RecurringRuleVersionEntity): Long
+
+    @Insert
+    suspend fun insertVersions(entities: List<RecurringRuleVersionEntity>)
+
+    @Update
+    suspend fun updateVersion(entity: RecurringRuleVersionEntity)
+
+    @Query("DELETE FROM recurring_rule_versions WHERE id = :id")
+    suspend fun deleteVersion(id: Long)
+
+    /**
+     * Rules (deleted ones too) of [privateSpace] with at least one version that uses [accountId]; the account count
+     * over ALL versions (an old version still refers to the account, and the foreign key is RESTRICT).
+     */
+    @Query(
+        "SELECT COUNT(DISTINCT v.rule_id) FROM recurring_rule_versions v JOIN recurring_rules r ON r.id = v.rule_id " +
+            "WHERE r.is_private = :privateSpace AND (v.account_id = :accountId OR v.to_account_id = :accountId)"
     )
     suspend fun countForAccountInSpace(accountId: Long, privateSpace: Boolean): Int
+
+    @Query(
+        "SELECT COUNT(DISTINCT rule_id) FROM recurring_rule_versions WHERE account_id = :accountId OR to_account_id = :accountId"
+    )
+    suspend fun countForAccount(accountId: Long): Int
+
+    /** Same count over ALL versions for a category. */
+    @Query(
+        "SELECT COUNT(DISTINCT v.rule_id) FROM recurring_rule_versions v JOIN recurring_rules r ON r.id = v.rule_id " +
+            "WHERE r.is_private = :privateSpace AND v.category_id = :categoryId"
+    )
+    suspend fun countForCategoryInSpace(categoryId: Long, privateSpace: Boolean): Int
+
+    @Query("SELECT COUNT(DISTINCT rule_id) FROM recurring_rule_versions WHERE category_id = :categoryId")
+    suspend fun countForCategory(categoryId: Long): Int
+
+    // ---- cycle records (SKIPPED, RECORDED, KEPT) ----
+    @Query(
+        "SELECT c.* FROM recurring_cycles c JOIN recurring_rules r ON r.id = c.rule_id " +
+            "WHERE r.is_private = :privateSpace ORDER BY c.rule_id, c.cycle"
+    )
+    fun observeCyclesInSpace(privateSpace: Boolean): Flow<List<RecurringCycleEntity>>
+
+    @Query("SELECT * FROM recurring_cycles ORDER BY rule_id, cycle")
+    suspend fun getAllCycles(): List<RecurringCycleEntity>
+
+    @Query("SELECT * FROM recurring_cycles WHERE rule_id = :ruleId ORDER BY cycle")
+    suspend fun getCycles(ruleId: Long): List<RecurringCycleEntity>
+
+    @Query("SELECT * FROM recurring_cycles WHERE rule_id = :ruleId AND cycle = :cycle LIMIT 1")
+    suspend fun getCycle(ruleId: Long, cycle: Int): RecurringCycleEntity?
+
+    @Query("SELECT * FROM recurring_cycles WHERE uid = :uid LIMIT 1")
+    suspend fun getCycleByUid(uid: String): RecurringCycleEntity?
+
+    /** Aborts on a second record for the same (rule, cycle): the unique index is the last guard. */
+    @Insert
+    suspend fun insertCycle(entity: RecurringCycleEntity): Long
+
+    @Insert
+    suspend fun insertCycles(entities: List<RecurringCycleEntity>)
+
+    @Update
+    suspend fun updateCycle(entity: RecurringCycleEntity)
+
+    @Query("DELETE FROM recurring_cycles WHERE id = :id")
+    suspend fun deleteCycle(id: Long)
+
+    // ---- pauses ----
+    @Query(
+        "SELECT p.* FROM recurring_pauses p JOIN recurring_rules r ON r.id = p.rule_id " +
+            "WHERE r.is_private = :privateSpace ORDER BY p.rule_id, p.from_cycle, p.id"
+    )
+    fun observePausesInSpace(privateSpace: Boolean): Flow<List<RecurringPauseEntity>>
+
+    @Query("SELECT * FROM recurring_pauses ORDER BY rule_id, from_cycle, id")
+    suspend fun getAllPauses(): List<RecurringPauseEntity>
+
+    @Query("SELECT * FROM recurring_pauses WHERE rule_id = :ruleId ORDER BY from_cycle, id")
+    suspend fun getPauses(ruleId: Long): List<RecurringPauseEntity>
+
+    /** The open pause (to_cycle null) of a rule; at most one exists. */
+    @Query("SELECT * FROM recurring_pauses WHERE rule_id = :ruleId AND to_cycle IS NULL ORDER BY id DESC LIMIT 1")
+    suspend fun getOpenPause(ruleId: Long): RecurringPauseEntity?
+
+    @Query("SELECT * FROM recurring_pauses WHERE uid = :uid LIMIT 1")
+    suspend fun getPauseByUid(uid: String): RecurringPauseEntity?
+
+    @Insert
+    suspend fun insertPause(entity: RecurringPauseEntity): Long
+
+    @Insert
+    suspend fun insertPauses(entities: List<RecurringPauseEntity>)
+
+    @Update
+    suspend fun updatePause(entity: RecurringPauseEntity)
+
+    @Query("DELETE FROM recurring_pauses WHERE id = :id")
+    suspend fun deletePause(id: Long)
+
+    // ---- people (per rule) ----
+    @Query("SELECT * FROM recurring_rule_members WHERE is_private = :privateSpace ORDER BY rule_uid, person_uid")
+    fun observeMembersInSpace(privateSpace: Boolean): Flow<List<RecurringRuleMemberEntity>>
+
+    @Query("SELECT * FROM recurring_rule_members ORDER BY rule_uid, person_uid")
+    suspend fun getAllMembers(): List<RecurringRuleMemberEntity>
+
+    @Query("SELECT * FROM recurring_rule_members WHERE rule_uid = :ruleUid ORDER BY person_uid")
+    suspend fun getMembers(ruleUid: String): List<RecurringRuleMemberEntity>
+
+    /** Every rule membership of a person (Make inactive removes them all, History records each). */
+    @Query("SELECT * FROM recurring_rule_members WHERE person_uid = :personUid ORDER BY rule_uid")
+    suspend fun getMembersForPerson(personUid: String): List<RecurringRuleMemberEntity>
+
+    @Query("SELECT * FROM recurring_rule_members WHERE uid = :uid LIMIT 1")
+    suspend fun getMemberByUid(uid: String): RecurringRuleMemberEntity?
+
+    /** Live rules of [privateSpace] that have [personUid] among their people (row 223: the Make inactive dialog sentence). */
+    @Query(
+        "SELECT COUNT(DISTINCT r.id) FROM recurring_rules r JOIN recurring_rule_members m ON m.rule_uid = r.uid " +
+            "WHERE r.deleted_at IS NULL AND r.is_private = :privateSpace AND m.person_uid = :personUid"
+    )
+    suspend fun countLiveRulesForPersonInSpace(personUid: String, privateSpace: Boolean): Int
+
+    @Insert
+    suspend fun insertMember(entity: RecurringRuleMemberEntity): Long
+
+    @Insert
+    suspend fun insertMembers(entities: List<RecurringRuleMemberEntity>)
+
+    @Query("DELETE FROM recurring_rule_members WHERE id = :id")
+    suspend fun deleteMember(id: Long)
+
+    @Query("DELETE FROM recurring_rule_members")
+    suspend fun deleteAllMembers()
+
+    @Query("UPDATE recurring_rule_members SET is_private = 1 WHERE is_private = 0")
+    suspend fun makeMembersSharedPrivate()
 }
 
 @Dao

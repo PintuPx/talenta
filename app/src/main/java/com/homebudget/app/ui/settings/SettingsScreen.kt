@@ -1,37 +1,36 @@
 package com.homebudget.app.ui.settings
 
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.clickable
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.HelpOutline
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.BugReport
+import androidx.compose.material.icons.filled.CalendarToday
 import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.DarkMode
-import androidx.compose.material.icons.filled.DeleteForever
-import androidx.compose.material.icons.filled.FileDownload
-import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Paid
 import androidx.compose.material.icons.filled.PrivacyTip
-import androidx.compose.material.icons.filled.BugReport
-import com.homebudget.app.crash.BugReport
-import androidx.compose.material.icons.filled.CalendarToday
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.Savings
-import androidx.compose.material3.Checkbox
+import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
@@ -42,11 +41,15 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -54,18 +57,62 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.homebudget.app.BuildConfig
 import com.homebudget.app.FeatureFlags
-import com.homebudget.app.data.settings.ThemeMode
 import com.homebudget.app.data.settings.AppMode
+import com.homebudget.app.data.settings.ThemeMode
+import com.homebudget.app.domain.AppVersionLabel
 import com.homebudget.app.domain.money.MoneyFormatter
 import com.homebudget.app.ui.common.ChoiceDialog
 import com.homebudget.app.ui.common.ConfirmDialog
 import com.homebudget.app.ui.common.DeviceAuthResult
 import com.homebudget.app.ui.common.LoadingState
 import com.homebudget.app.ui.common.LocalDeviceAuthenticator
-import java.time.LocalDate
+import com.homebudget.app.ui.common.help.HelpIcon
+import com.homebudget.app.ui.common.help.HelpIds
+import com.homebudget.app.ui.common.help.HelpListSheet
 import java.util.Currency
 
-private enum class SettingsDialog { CURRENCY, THEME, EXPORT_WARNING, CLEAR, PRIVATE_MODE }
+private enum class SettingsDialog { CURRENCY, THEME, PRIVATE_MODE }
+
+internal const val PICKER_UNAVAILABLE = "No app was found to choose the file. Please try again."
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
+/**
+ * Returns a function that runs an action after the phone's lock check, when "Ask for device lock" is on
+ * (`withDeviceLock(askForDeviceLock, title) { action }`). A confirmation not used before the screen is left is
+ * dropped, but it is kept when the screen is only recreated (rotation) so a pending export still goes through (A9.1).
+ */
+@Composable
+internal fun rememberWithDeviceLock(vm: SettingsViewModel): (Boolean, String, () -> Unit) -> Unit {
+    val authenticator = LocalDeviceAuthenticator.current
+    val context = LocalContext.current
+    DisposableEffect(vm) {
+        onDispose { if (context.findActivity()?.isChangingConfigurations != true) vm.clearDeviceConfirmation() }
+    }
+    return remember(authenticator, vm) {
+        { askForDeviceLock, title, action ->
+            if (!askForDeviceLock) {
+                action()
+            } else {
+                authenticator.authenticate(title) { result ->
+                    when (result) {
+                        // No PIN or biometric on the phone: there is nothing to confirm with.
+                        DeviceAuthResult.Success, DeviceAuthResult.NoScreenLock -> {
+                            vm.onDeviceConfirmed()
+                            action()
+                        }
+                        DeviceAuthResult.Cancelled -> Unit
+                        is DeviceAuthResult.Failed -> vm.showMessage(result.message)
+                    }
+                }
+            }
+        }
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -81,41 +128,14 @@ fun SettingsScreen(
     onManageExpenseMembers: () -> Unit = {},
     onOpenMonthClose: () -> Unit = {},
     onOpenMode: () -> Unit = {},
+    onOpenBackupAndData: () -> Unit = {},
     onRequestPrivateMode: () -> Unit,
     vm: SettingsViewModel = hiltViewModel(),
 ) {
     val settings by vm.settings.collectAsStateWithLifecycle()
-    val busy by vm.busy.collectAsStateWithLifecycle()
-    val pending by vm.pendingRestore.collectAsStateWithLifecycle()
-    var dialog by remember { mutableStateOf<SettingsDialog?>(null) }
-
-    val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
-        if (uri == null) vm.clearDeviceConfirmation() else vm.export(uri.toString())
-    }
-    val authenticator = LocalDeviceAuthenticator.current
-    // A confirmation not used before the screen closes (rotation, navigating away) is dropped.
-    DisposableEffect(vm) { onDispose { vm.clearDeviceConfirmation() } }
-    /** Runs [action] after the phone's lock check, when "Ask for device lock" is on. */
-    fun withDeviceLock(askForDeviceLock: Boolean, title: String, action: () -> Unit) {
-        if (!askForDeviceLock) {
-            action()
-            return
-        }
-        authenticator.authenticate(title) { result ->
-            when (result) {
-                // No PIN or biometric on the phone: there is nothing to confirm with.
-                DeviceAuthResult.Success, DeviceAuthResult.NoScreenLock -> {
-                    vm.onDeviceConfirmed()
-                    action()
-                }
-                DeviceAuthResult.Cancelled -> Unit
-                is DeviceAuthResult.Failed -> vm.showMessage(result.message)
-            }
-        }
-    }
-    val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        uri?.let { vm.inspectBackup(it.toString()) }
-    }
+    var dialog by rememberSaveable { mutableStateOf<SettingsDialog?>(null) }
+    var showHelpList by rememberSaveable { mutableStateOf(false) }
+    val withDeviceLock = rememberWithDeviceLock(vm)
 
     Scaffold(topBar = { TopAppBar(title = { Text("Settings") }) }) { padding ->
         val s = settings
@@ -124,11 +144,36 @@ fun SettingsScreen(
             return@Scaffold
         }
         Column(Modifier.padding(padding).verticalScroll(rememberScrollState())) {
-            if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-            Section("General")
+            Section("Household and money")
+
+            SubSection("Financial setup")
             SettingRow(Icons.Filled.Paid, "Currency", currencyLabel(s.currencyCode)) { dialog = SettingsDialog.CURRENCY }
+            SettingRow(Icons.Filled.Category, "Categories", "Add, edit or deactivate categories", onClick = onManageCategories)
+            if (FeatureFlags.FAMILY_EXPENSES) {
+                SettingRow(Icons.Filled.Info, "Expense members and tags", "Assign income and expenses to people", onClick = onManageExpenseMembers)
+            }
+
+            // Hidden while it has no rows.
+            if (FeatureFlags.FAMILY_SHARING) {
+                SubSection("Household management")
+                if (s.appMode == AppMode.SHARED) {
+                    SettingRow(Icons.Filled.Info, "Family members", "Manage members and roles on this phone", onClick = onManageFamily)
+                }
+                SettingRow(Icons.Filled.Info, "Mode", s.appMode.label, onClick = onOpenMode)
+                SettingRow(Icons.Filled.Info, "Review changes", "Approve or reject pending household changes", onClick = onOpenAdminReview)
+            }
+
+            SubSection("Financial operations and data")
+            SettingRow(Icons.Filled.Savings, "Budgets", "Monthly limits for all spending or per category", onClick = onOpenBudgets)
+            SettingRow(Icons.Filled.Repeat, "Repeating transactions", "Rent, salary, subscriptions and EMIs", onClick = onOpenRecurring)
+            SettingRow(Icons.Filled.CalendarToday, "Month close", "Close or reopen the previous month", onClick = onOpenMonthClose)
+            SettingRow(Icons.Filled.Info, "History", "Review changes to saved entries", onClick = onOpenHistory)
+            SettingRow(Icons.Filled.Storage, "Backup and data", "Export, restore or clear data", chevron = true, onClick = onOpenBackupAndData)
+
+            Section("App")
+
+            SubSection("Preferences and security")
             SettingRow(Icons.Filled.DarkMode, "Theme", s.themeMode.label) { dialog = SettingsDialog.THEME }
-            SettingRow(Icons.Filled.Category, "Categories", "Add, edit or deactivate categories", onManageCategories)
             ListItem(
                 leadingContent = { Icon(Icons.Filled.Lock, contentDescription = null) },
                 supportingContent = {
@@ -142,7 +187,12 @@ fun SettingsScreen(
                         },
                     )
                 },
-            ) { Text("Private mode") }
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Private mode")
+                    HelpIcon(HelpIds.SETTINGS_PRIVATE_MODE)
+                }
+            }
             ListItem(
                 leadingContent = { Icon(Icons.Filled.Lock, contentDescription = null) },
                 supportingContent = {
@@ -161,47 +211,21 @@ fun SettingsScreen(
                     )
                 },
             ) { Text("Ask for device lock") }
-            if (FeatureFlags.FAMILY_SHARING) {
-                SettingRow(Icons.Filled.Info, "Mode", s.appMode.label, onOpenMode)
-            }
-            if (FeatureFlags.FAMILY_SHARING && s.appMode == AppMode.SHARED) {
-                SettingRow(Icons.Filled.Info, "Family members", "Manage members and roles on this phone", onManageFamily)
-            }
-            if (FeatureFlags.FAMILY_EXPENSES) {
-                SettingRow(Icons.Filled.Info, "Expense members and tags", "Assign income and expenses to people", onManageExpenseMembers)
-            }
 
-            Section("Planning")
-            SettingRow(Icons.Filled.Savings, "Budgets", "Monthly limits for all spending or per category", onOpenBudgets)
-            SettingRow(Icons.Filled.Repeat, "Repeating transactions", "Rent, salary, subscriptions and EMIs", onOpenRecurring)
-            SettingRow(Icons.Filled.CalendarToday, "Month close", "Close or reopen the previous month", onOpenMonthClose)
-
-            Section("Backup & restore")
-            SettingRow(Icons.Filled.FileUpload, "Export backup", "Save all data to a file you choose") {
-                withDeviceLock(s.askForDeviceLock, "Export backup") { dialog = SettingsDialog.EXPORT_WARNING }
-            }
-            SettingRow(Icons.Filled.FileDownload, "Restore from backup", "Replace current data with a backup file") {
-                importLauncher.launch(arrayOf("application/json", "application/octet-stream", "text/plain"))
-            }
-
-            Section("Privacy & about")
-            SettingRow(Icons.Filled.PrivacyTip, "Privacy", "How your data is handled", onOpenPrivacy)
-            SettingRow(Icons.Filled.Info, "History", "Review changes to saved entries", onOpenHistory)
-            if (FeatureFlags.FAMILY_SHARING) {
-                SettingRow(Icons.Filled.Info, "Review changes", "Approve or reject pending household changes", onOpenAdminReview)
-            }
-            ListItem(
-                leadingContent = { Icon(Icons.Filled.Info, contentDescription = null) },
-                supportingContent = { Text("${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})") },
-            ) { Text("Version") }
-            SettingRow(Icons.Filled.BugReport, "Report a bug", "Write, save and share a bug report", onOpenBugReports)
-
-            Section("Danger zone")
-            SettingRow(Icons.Filled.DeleteForever, "Clear all data", "Delete every transaction, account, category and bill") {
-                dialog = SettingsDialog.CLEAR
-            }
+            SubSection("Help and information")
+            HelpPreferencesRow(
+                enabled = s.enabledHelpCategories,
+                onToggleCategory = { vm.setHelpCategory(it, it !in s.enabledHelpCategories) },
+                onToggleAll = vm::toggleAllHelpCategories,
+            )
+            SettingRow(Icons.AutoMirrored.Filled.HelpOutline, "Help", "Understand features and settings") { showHelpList = true }
+            SettingRow(Icons.Filled.BugReport, "Report a bug", "Write, save and share a bug report", onClick = onOpenBugReports)
+            SettingRow(Icons.Filled.PrivacyTip, "Privacy", "How your data is handled", onClick = onOpenPrivacy)
+            VersionRow(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE.toLong())
         }
     }
+
+    if (showHelpList) HelpListSheet(onDismiss = { showHelpList = false })
 
     when (dialog) {
         SettingsDialog.CURRENCY -> ChoiceDialog(
@@ -222,68 +246,22 @@ fun SettingsScreen(
         )
         SettingsDialog.PRIVATE_MODE -> ConfirmDialog(
             title = "Turn on Private mode?",
-            message = "Private mode shows only this phone's private data, excludes it from shared totals and blocks screenshots. It turns off when the app goes to the background.",
+            message = "Private mode shows only this phone's private data, excludes it from shared totals and blocks screenshots. It turns off when you leave Talenta.",
             confirmLabel = "Turn on",
             destructive = false,
             onConfirm = { dialog = null; onRequestPrivateMode() },
             onDismiss = { dialog = null },
         )
-        SettingsDialog.EXPORT_WARNING -> ConfirmDialog(
-            title = "Export backup",
-            message = "The backup file contains all your financial records, including bill items, in readable (unencrypted) form. " +
-                "Store it somewhere private and only share it with people you trust.\n\n" +
-                "Bill photos are not included in the backup; they stay on this device.",
-            confirmLabel = "Choose location",
-            destructive = false,
-            onConfirm = {
-                dialog = null
-                exportLauncher.launch("talenta-backup-${LocalDate.now()}.json")
-            },
-            onDismiss = { dialog = null; vm.clearDeviceConfirmation() },
-        )
-        SettingsDialog.CLEAR -> {
-            var understood by remember { mutableStateOf(false) }
-            ConfirmDialog(
-                title = "Clear all data?",
-                message = "This permanently deletes all transactions, accounts, categories, budgets, repeating transactions, bills and bill photos on this device. " +
-                    "Default categories and a Cash account will be recreated. This cannot be undone. " +
-                    "Export a backup first if you may need this data.",
-                confirmLabel = "Delete everything",
-                confirmEnabled = understood,
-                onConfirm = { dialog = null; vm.clearAllData() },
-                onDismiss = { dialog = null },
-                extraContent = {
-                    Row(
-                        Modifier.fillMaxWidth().clickable(role = Role.Checkbox) { understood = !understood },
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Checkbox(checked = understood, onCheckedChange = null)
-                        Text("I understand this cannot be undone", modifier = Modifier.padding(start = 8.dp))
-                    }
-                },
-            )
-        }
         null -> Unit
-    }
-
-    pending?.let { p ->
-        ConfirmDialog(
-            title = "Restore this backup?",
-            message = "The backup is valid and contains ${p.file.transactions.size} transactions, " +
-                "${p.file.accounts.size} accounts and ${p.file.categories.size} categories (currency ${p.file.currencyCode}).\n\n" +
-                "Restoring REPLACES all current data on this device. Restoring the same file again will not create duplicates.",
-            confirmLabel = "Replace and restore",
-            onConfirm = vm::confirmRestore,
-            onDismiss = vm::cancelRestore,
-        )
     }
 }
 
 private fun currencyLabel(code: String): String =
     runCatching { "$code · ${Currency.getInstance(code).displayName}" }.getOrDefault(code)
 
+/** A main group heading (bold, with a thin divider above): "Household and money", "App". */
 @Composable
-private fun Section(title: String) {
+internal fun Section(title: String) {
     Column {
         HorizontalDivider(Modifier.padding(top = 8.dp))
         Text(
@@ -295,13 +273,48 @@ private fun Section(title: String) {
     }
 }
 
+/** A sub-group heading (small grey capitals, M050-27). */
 @Composable
-private fun SettingRow(icon: ImageVector, title: String, subtitle: String, onClick: () -> Unit) {
+private fun SubSection(title: String) {
+    Text(
+        title.uppercase(),
+        style = MaterialTheme.typography.labelMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 2.dp).semantics { heading() },
+    )
+}
+
+@Composable
+internal fun VersionRow(versionName: String, versionCode: Long) {
+    val spoken = AppVersionLabel.spoken(versionName, versionCode)
+    ListItem(
+        leadingContent = { Icon(Icons.Filled.Info, contentDescription = null) },
+        supportingContent = {
+            Text(AppVersionLabel.short(versionName, versionCode), Modifier.semantics { contentDescription = spoken })
+        },
+        // The spoken label above already starts with "Version".
+    ) { Text("Version", Modifier.clearAndSetSemantics {}) }
+}
+
+/** A tappable row. [chevron]: it opens another screen; [danger]: drawn in the warning colour (Clear all data). */
+@Composable
+internal fun SettingRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    chevron: Boolean = false,
+    danger: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val tint = if (danger) MaterialTheme.colorScheme.error else Color.Unspecified
     ListItem(
         modifier = Modifier.clickable(onClick = onClick),
-        leadingContent = { Icon(icon, contentDescription = null) },
-        supportingContent = { Text(subtitle) },
-    ) { Text(title) }
+        leadingContent = { Icon(icon, contentDescription = null, tint = if (danger) tint else LocalContentColor.current) },
+        supportingContent = { Text(subtitle, color = tint) },
+        trailingContent = if (chevron) {
+            { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null) }
+        } else null,
+    ) { Text(title, color = tint) }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

@@ -3,6 +3,7 @@ package com.homebudget.app.ui.settings
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.homebudget.app.data.backup.BackupRepository
+import com.homebudget.app.data.backup.ExportResult
 import com.homebudget.app.data.bugreport.BugReportStore
 import com.homebudget.app.data.repository.DataMaintenanceRepository
 import com.homebudget.app.data.repository.IntegrityException
@@ -12,8 +13,14 @@ import com.homebudget.app.data.settings.SettingsRepository
 import com.homebudget.app.data.settings.ThemeMode
 import com.homebudget.app.domain.backup.BackupDecodeResult
 import com.homebudget.app.domain.backup.BackupFile
+import com.homebudget.app.domain.help.HelpCategory
+import com.homebudget.app.domain.help.HelpSelection
+import com.homebudget.app.di.ApplicationScope
 import com.homebudget.app.ui.common.UserMessages
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -23,9 +30,27 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.io.IOException
 import javax.inject.Inject
+import javax.inject.Singleton
 
 /** A validated backup waiting for the user to confirm the restore. */
 data class PendingRestore(val file: BackupFile)
+
+/**
+ * The one "a backup job is running" flag for the whole app. Settings and Backup and data each have their own
+ * [SettingsViewModel], so the flag lives here and both see the same value.
+ */
+@Singleton
+class BackupJobState @Inject constructor() {
+    private val _busy = MutableStateFlow(false)
+    val busy: StateFlow<Boolean> = _busy.asStateFlow()
+
+    /** True when this caller got the slot; false when a job already holds it. */
+    fun tryStart(): Boolean = _busy.compareAndSet(expect = false, update = true)
+
+    fun finish() {
+        _busy.value = false
+    }
+}
 
 @HiltViewModel
 class SettingsViewModel @Inject constructor(
@@ -35,20 +60,48 @@ class SettingsViewModel @Inject constructor(
     private val messages: UserMessages,
     private val bugReportStore: BugReportStore,
     private val crashReports: CrashReportProvider,
+    private val jobState: BackupJobState,
+    /** Export, Restore and Clear all data run here, so leaving the page does not cancel them half way. */
+    @ApplicationScope private val appScope: CoroutineScope,
 ) : ViewModel() {
 
     val settings: StateFlow<AppSettings?> =
         settingsRepository.settings.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
-    private val _busy = MutableStateFlow(false)
-    val busy: StateFlow<Boolean> = _busy.asStateFlow()
+    val busy: StateFlow<Boolean> = jobState.busy
 
     private val _pendingRestore = MutableStateFlow<PendingRestore?>(null)
     val pendingRestore: StateFlow<PendingRestore?> = _pendingRestore.asStateFlow()
 
+    private val _exportEstimate = MutableStateFlow<Long?>(null)
+
+    /** Bytes the next backup is expected to take, or null while unknown or when it cannot be worked out (D4.4). */
+    val exportEstimate: StateFlow<Long?> = _exportEstimate.asStateFlow()
+    private var estimateJob: Job? = null
+
+    /** Works the size out in the background; it never blocks or changes an export. */
+    fun estimateExportSize() {
+        estimateJob?.cancel()
+        _exportEstimate.value = null
+        estimateJob = viewModelScope.launch { _exportEstimate.value = backupRepository.estimateExportSize()?.toLong() }
+    }
+
+    fun clearExportEstimate() {
+        estimateJob?.cancel()
+        _exportEstimate.value = null
+    }
+
     fun setCurrency(code: String) = viewModelScope.launch { settingsRepository.setCurrency(code) }
     fun setTheme(mode: ThemeMode) = viewModelScope.launch { settingsRepository.setThemeMode(mode) }
     fun setPrivateMode(enabled: Boolean) = viewModelScope.launch { settingsRepository.setPrivateMode(enabled) }
+    fun setHelpCategory(category: HelpCategory, enabled: Boolean) =
+        viewModelScope.launch { settingsRepository.setHelpCategory(category, enabled) }
+
+    /** Master checkbox: clears all five when all are on, otherwise turns all five on. */
+    fun toggleAllHelpCategories() = viewModelScope.launch {
+        val current = settingsRepository.settings.first().enabledHelpCategories
+        settingsRepository.setAllHelpCategories(HelpSelection.toggleAll(current).isNotEmpty())
+    }
 
     /**
      * Set by the screen after the phone's lock check passed (or the phone has no lock to check with).
@@ -77,26 +130,44 @@ class SettingsViewModel @Inject constructor(
         settingsRepository.setAskForDeviceLock(enabled)
     }
 
-    /** A backup contains private entries, so with "Ask for device lock" on it needs device confirmation first. */
+    /**
+     * A backup contains private entries, so with "Ask for device lock" on it needs device confirmation first.
+     * [uri] is the file the system picker already created: whenever no backup is written into it, it is deleted again.
+     */
     fun export(uri: String) {
-        if (_busy.value) {
+        if (jobState.busy.value) {
             clearDeviceConfirmation()
+            messages.show(BackupMessages.BUSY)
+            discardUnusedFile(uri)
             return
         }
         exportNow(uri)
     }
 
+    private fun discardUnusedFile(uri: String) {
+        appScope.launch { backupRepository.discardUnusedFile(uri) }
+    }
+
     private fun exportNow(uri: String) = runBusy {
         if (settingsRepository.settings.first().askForDeviceLock && !consumeDeviceConfirmation()) {
             messages.show("Backup not saved: confirm with your fingerprint or phone PIN first")
+            backupRepository.discardUnusedFile(uri)
             return@runBusy
         }
         try {
-            val count = backupRepository.exportTo(uri)
-            messages.show("Backup saved ($count transactions)")
+            when (val result = backupRepository.exportTo(uri)) {
+                is ExportResult.Saved -> messages.show(BackupMessages.saved(result))
+                is ExportResult.TooLarge -> {
+                    backupRepository.discardUnusedFile(uri)
+                    messages.show(BackupMessages.tooLarge())
+                }
+                is ExportResult.Failed -> messages.show("Backup failed: ${result.reason}")
+            }
         } catch (e: IOException) {
+            backupRepository.discardUnusedFile(uri)
             messages.show("Backup failed: ${e.message ?: "could not write the file"}")
         } catch (e: SecurityException) {
+            backupRepository.discardUnusedFile(uri)
             messages.show("Backup failed: permission denied")
         }
     }
@@ -113,11 +184,17 @@ class SettingsViewModel @Inject constructor(
 
     fun confirmRestore() {
         val pending = _pendingRestore.value ?: return
+        if (jobState.busy.value) {
+            // The confirmation stays open: the user can confirm again when the running job has finished.
+            messages.show(BackupMessages.BUSY)
+            return
+        }
         _pendingRestore.value = null
         runBusy {
             try {
-                val s = backupRepository.restore(pending.file)
-                messages.show("Restored ${s.transactions} transactions, ${s.accounts} accounts")
+                messages.show(BackupMessages.restored(backupRepository.restore(pending.file)))
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 messages.show("Restore failed: ${e.message ?: "your existing data was not changed"}")
             }
@@ -137,11 +214,17 @@ class SettingsViewModel @Inject constructor(
         messages.show("All data deleted")
     }
 
+    /**
+     * One job at a time, no queue (D4.2): a second Export, Restore or Clear all data says so instead of silently
+     * doing nothing. The job runs in the application scope and the flag is taken before it starts.
+     */
     private fun runBusy(block: suspend () -> Unit) {
-        if (_busy.value) return
-        viewModelScope.launch {
-            _busy.value = true
-            try { block() } finally { _busy.value = false }
+        if (!jobState.tryStart()) {
+            messages.show(BackupMessages.BUSY)
+            return
+        }
+        appScope.launch {
+            try { block() } finally { jobState.finish() }
         }
     }
 }

@@ -13,7 +13,7 @@ class CrashReportTest {
     @Test
     fun reportHasVersionDeviceAndFrames() {
         val r = report(IllegalStateException("x"))
-        assertTrue(r.contains("App: 0.1.2 (3)"))
+        assertTrue(r.contains("Version: 0.1.2 · build 3"))
         assertTrue(r.contains("Android SDK: 36"))
         assertTrue(r.contains("Device: Google Pixel"))
         assertTrue(r.contains("java.lang.IllegalStateException"))
@@ -83,8 +83,8 @@ class CrashReportTest {
 
     @Test
     fun bugBodyContainsVersionAndReport() {
-        val b = BugReport.body("0.1.2", "Talenta crash report")
-        assertTrue(b.contains("**App version:** 0.1.2"))
+        val b = BugReport.body("0.1.2 · build 3", "Talenta crash report")
+        assertTrue(b.contains("**Version:** 0.1.2 · build 3"))
         assertTrue(b.contains("Talenta crash report"))
         assertFalse(BugReport.body("0.1.2", null).contains("Crash report"))
     }

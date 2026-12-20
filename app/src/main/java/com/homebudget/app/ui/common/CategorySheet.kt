@@ -12,7 +12,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -53,10 +52,10 @@ fun CategorySheet(
             } else {
                 Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f).padding(start = 8.dp))
             }
-            if (onManage != null) TextButton(onClick = onManage) { Text("Manage") }
+            if (onManage != null) ManageCategoriesButton(onManage)
         }
         if (categories.isEmpty()) {
-            Text("No active categories of this type. Use Manage to add one.", modifier = Modifier.padding(16.dp))
+            Text(noCategoriesText(canManage = onManage != null), modifier = Modifier.padding(16.dp))
         }
         CategoryStepsGrid(
             steps = steps,

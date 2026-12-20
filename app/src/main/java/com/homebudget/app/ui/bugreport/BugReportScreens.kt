@@ -46,6 +46,7 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.homebudget.app.BuildConfig
 import com.homebudget.app.crash.BugReport
+import com.homebudget.app.domain.AppVersionLabel
 import com.homebudget.app.domain.bugreport.BugReportFormatter
 import com.homebudget.app.ui.common.ConfirmDialog
 import com.homebudget.app.ui.common.EmptyState
@@ -69,7 +70,8 @@ fun BugReportListScreen(
     val state by vm.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val issuesUrl = remember(BuildConfig.ISSUES_URL, BuildConfig.VERSION_NAME) {
-        BugReport.issueUrl(BuildConfig.ISSUES_URL, "Bug in ${BuildConfig.VERSION_NAME}", BugReport.body(BuildConfig.VERSION_NAME, null))
+        val version = AppVersionLabel.short(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE.toLong())
+        BugReport.issueUrl(BuildConfig.ISSUES_URL, "Bug in ${BuildConfig.VERSION_NAME}", BugReport.body(version, null))
     }
     Scaffold(
         topBar = {

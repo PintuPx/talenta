@@ -29,6 +29,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -47,6 +48,7 @@ import com.homebudget.app.domain.family.ExpensePersonTag
 import com.homebudget.app.domain.family.ExpenseTag
 import com.homebudget.app.data.repository.InactiveFamilyEntryException
 import com.homebudget.app.data.repository.IntegrityException
+import com.homebudget.app.data.repository.RecurringRepository
 import com.homebudget.app.ui.common.ConfirmDialog
 import com.homebudget.app.ui.common.UserMessages
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -83,6 +85,7 @@ data class ExpenseFamilyState(
 class ExpenseFamilyMembersViewModel @Inject constructor(
     private val repository: ExpenseFamilyRepository,
     private val userMessages: UserMessages,
+    private val recurring: RecurringRepository,
 ) : ViewModel() {
     private val _message = MutableStateFlow<String?>(null)
     val message = _message.asStateFlow()
@@ -178,6 +181,9 @@ class ExpenseFamilyMembersViewModel @Inject constructor(
         _offer.value = null
     }
 
+    /** How many live repeating transactions use this person; the Make inactive dialog adds its sentence when above 0 (row 223). */
+    suspend fun rulesForMember(personUid: String): Int = recurring.rulesForMember(personUid)
+
     fun deactivatePerson(uid: String) = runRepositoryAction { repository.deactivatePerson(uid) }
     fun deactivateTag(uid: String) = runRepositoryAction { repository.deactivateTag(uid) }
     fun activatePerson(uid: String, name: String) = runActivation(name) { repository.activatePerson(uid) }
@@ -229,6 +235,10 @@ fun ExpenseFamilyMembersScreen(
     var confirmTagUid by rememberSaveable { mutableStateOf<String?>(null) }
     val confirmPerson = confirmPersonUid?.let { uid -> state.people.firstOrNull { it.uid == uid } }
     val confirmTag = confirmTagUid?.let { uid -> state.tags.firstOrNull { it.uid == uid } }
+    var ruleCount by remember { mutableIntStateOf(0) }
+    LaunchedEffect(confirmPersonUid) {
+        ruleCount = confirmPersonUid?.let { viewModel.rulesForMember(it) } ?: 0
+    }
     val listState = rememberLazyListState()
     val keyboard = LocalSoftwareKeyboardController.current
     LaunchedEffect(viewModel) {
@@ -254,7 +264,7 @@ fun ExpenseFamilyMembersScreen(
     (confirmPerson ?: confirmTag?.let { ExpensePerson(it.uid, it.name, it.active) })?.let { target ->
         ConfirmDialog(
             title = "Make ${target.name} inactive?",
-            message = "${target.name} stays on past entries and in reports, but isn't offered for new entries.",
+            message = makeInactiveMessage(target.name, if (confirmPerson != null) ruleCount else 0),
             confirmLabel = "Make inactive",
             destructive = false,
             onConfirm = {
@@ -394,6 +404,18 @@ fun ExpenseFamilyMembersScreen(
             }
         }
     }
+}
+
+/** Neutral wording, no pronoun (Q15). The second paragraph is added only when repeating transactions use the person. */
+internal fun makeInactiveMessage(name: String, ruleCount: Int): String {
+    val base = "$name stays on past entries and in reports, but isn't offered for new entries."
+    if (ruleCount <= 0) return base
+    val extra = if (ruleCount == 1) {
+        "$name is also on 1 repeating transaction and will be removed from it. Entries already added keep $name."
+    } else {
+        "$name is also on $ruleCount repeating transactions and will be removed from them. Entries already added keep $name."
+    }
+    return base + "\n\n" + extra
 }
 
 @Preview(showBackground = true)

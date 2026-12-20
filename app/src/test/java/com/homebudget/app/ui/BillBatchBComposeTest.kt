@@ -183,7 +183,7 @@ class BillReviewKeepComposeTest : BillBatchBBase() {
 @Config(qualifiers = "w400dp-h2000dp")
 class BillsListKeptComposeTest : BillBatchBBase() {
 
-    private fun vm() = BillsViewModel(SavedStateHandle(), bills, repos.accounts(), BillImageStore(ApplicationProvider.getApplicationContext<Context>()), UserMessages())
+    private fun vm() = BillsViewModel(SavedStateHandle(), bills, repos.accounts(), BillImageStore(ApplicationProvider.getApplicationContext<Context>()), UserMessages(), settings)
 
     @Test
     fun rowsShowTheBillNumberAndLockLabelAndTheKeptFilterListsOnlyKeptBills() {

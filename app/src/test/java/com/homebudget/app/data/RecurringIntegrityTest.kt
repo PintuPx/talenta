@@ -13,7 +13,9 @@ import com.homebudget.app.data.repository.RecurringRepository
 import com.homebudget.app.domain.model.Account
 import com.homebudget.app.domain.model.AccountType
 import com.homebudget.app.domain.model.Frequency
-import com.homebudget.app.domain.model.RecurringRule
+import com.homebudget.app.domain.recurring.Change
+import com.homebudget.app.domain.recurring.RuleDraft
+import com.homebudget.app.domain.recurring.RuleEdit
 import com.homebudget.app.domain.model.TransactionType
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
@@ -26,10 +28,11 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.time.Clock
 import java.time.Instant
+import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneOffset
 
-/** Repeating rules may not start using archived accounts or categories that are no longer used. */
+/** Repeating rules may not start using archived accounts or categories that are no longer used (0.5.0 Batch A, A6.1). */
 @RunWith(AndroidJUnit4::class)
 class RecurringIntegrityTest {
 
@@ -64,15 +67,19 @@ class RecurringIntegrityTest {
     private suspend fun cashId() = accounts.observeAccounts().first().first().id
     private suspend fun newAccount(name: String) = accounts.save(Account(name = name, type = AccountType.SAVINGS))
 
-    private suspend fun expenseRule(accountId: Long, categoryId: Long) = RecurringRule(
+    private val today = LocalDate.of(2026, 11, 20)
+
+    private suspend fun expenseRule(accountId: Long, categoryId: Long) = RuleDraft(
         type = TransactionType.EXPENSE, amount = 1_000, accountId = accountId, categoryId = categoryId,
-        frequency = Frequency.MONTHLY, startAt = futureStart,
+        frequency = Frequency.MONTHLY, firstDue = futureStart,
     )
 
-    private fun transferRule(from: Long, to: Long) = RecurringRule(
+    private fun transferRule(from: Long, to: Long) = RuleDraft(
         type = TransactionType.TRANSFER, amount = 1_000, accountId = from, toAccountId = to,
-        frequency = Frequency.MONTHLY, startAt = futureStart,
+        frequency = Frequency.MONTHLY, firstDue = futureStart,
     )
+
+    private suspend fun latest(id: Long) = recurring.observeRule(id).first()!!.versions.last()
 
     private suspend fun expectIntegrity(message: String, block: suspend () -> Unit) {
         try {
@@ -87,35 +94,34 @@ class RecurringIntegrityTest {
     fun `new rule with an archived account is refused`() = runTest {
         val bank = newAccount("Bank")
         accounts.setArchived(bank, true)
-        expectIntegrity("This account is archived") { recurring.save(expenseRule(bank, cat("Groceries"))) }
+        expectIntegrity("This account is archived") { recurring.saveRule(expenseRule(bank, cat("Groceries"))) }
     }
 
     @Test
     fun `new transfer rule to an archived account is refused`() = runTest {
         val bank = newAccount("Bank")
         accounts.setArchived(bank, true)
-        expectIntegrity("This account is archived") { recurring.save(transferRule(cashId(), bank)) }
+        expectIntegrity("This account is archived") { recurring.saveRule(transferRule(cashId(), bank)) }
     }
 
     @Test
     fun `new rule with an inactive category is refused`() = runTest {
         val groceries = cat("Groceries")
         categories.setActive(groceries, false)
-        expectIntegrity("This category is no longer used") { recurring.save(expenseRule(cashId(), groceries)) }
+        expectIntegrity("This category is no longer used") { recurring.saveRule(expenseRule(cashId(), groceries)) }
     }
 
     @Test
     fun `editing a rule that keeps its archived account and inactive category is allowed`() = runTest {
         val bank = newAccount("Bank")
         val groceries = cat("Groceries")
-        val id = recurring.save(expenseRule(bank, groceries))
+        val id = recurring.saveRule(expenseRule(bank, groceries))
         accounts.setArchived(bank, true)
         categories.setActive(groceries, false)
 
-        val existing = recurring.get(id)!!
-        recurring.save(existing.copy(note = "Updated", amount = 2_000))
+        recurring.editRule(id, RuleEdit(note = "Updated", amount = Change(2_000L)), today)
 
-        val saved = recurring.get(id)!!
+        val saved = latest(id)
         assertEquals("Updated", saved.note)
         assertEquals(2_000L, saved.amount)
         assertEquals(bank, saved.accountId)
@@ -125,37 +131,47 @@ class RecurringIntegrityTest {
     @Test
     fun `editing a transfer rule that keeps its archived destination is allowed`() = runTest {
         val bank = newAccount("Bank")
-        val id = recurring.save(transferRule(cashId(), bank))
+        val id = recurring.saveRule(transferRule(cashId(), bank))
         accounts.setArchived(bank, true)
 
-        recurring.save(recurring.get(id)!!.copy(amount = 3_000))
+        recurring.editRule(id, RuleEdit(amount = Change(3_000L)), today)
 
-        assertEquals(3_000L, recurring.get(id)!!.amount)
+        assertEquals(3_000L, latest(id).amount)
     }
 
     @Test
     fun `editing a rule to switch to an archived account is refused`() = runTest {
         val bank = newAccount("Bank")
-        val id = recurring.save(expenseRule(cashId(), cat("Groceries")))
+        val id = recurring.saveRule(expenseRule(cashId(), cat("Groceries")))
         accounts.setArchived(bank, true)
 
-        expectIntegrity("This account is archived") { recurring.save(recurring.get(id)!!.copy(accountId = bank)) }
-        assertEquals(cashId(), recurring.get(id)!!.accountId)
+        expectIntegrity("This account is archived") { recurring.editRule(id, RuleEdit(accountId = bank), today) }
+        assertEquals(cashId(), latest(id).accountId)
     }
 
     @Test
     fun `editing a rule to switch to an inactive category is refused`() = runTest {
         val dining = cat("Dining")
-        val id = recurring.save(expenseRule(cashId(), cat("Groceries")))
+        val id = recurring.saveRule(expenseRule(cashId(), cat("Groceries")))
         categories.setActive(dining, false)
 
-        expectIntegrity("This category is no longer used") { recurring.save(recurring.get(id)!!.copy(categoryId = dining)) }
-        assertEquals(cat("Groceries"), recurring.get(id)!!.categoryId)
+        expectIntegrity("This category is no longer used") {
+            recurring.editRule(id, RuleEdit(categoryId = Change(dining)), today)
+        }
+        assertEquals(cat("Groceries"), latest(id).categoryId)
     }
 
     @Test
     fun `new rule with active account and category is saved`() = runTest {
-        val id = recurring.save(expenseRule(cashId(), cat("Groceries")))
-        assertNotNull(recurring.get(id))
+        val id = recurring.saveRule(expenseRule(cashId(), cat("Groceries")))
+        assertNotNull(recurring.observeRule(id).first())
+    }
+
+    @Test
+    fun `a rule never switches to an account of an investment type for income or expense`() = runTest {
+        val fund = accounts.save(Account(name = "Fund", type = AccountType.INVESTMENT))
+        expectIntegrity("Use a transfer to add or withdraw investment money.") {
+            recurring.saveRule(expenseRule(fund, cat("Groceries")))
+        }
     }
 }

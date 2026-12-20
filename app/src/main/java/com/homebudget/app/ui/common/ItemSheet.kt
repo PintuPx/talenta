@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -225,7 +226,8 @@ fun ItemSheet(
     val unitLabel = LineQuantity.unitOf(state.unit)?.label
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 16.dp).testTag("itemSheet"),
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp).padding(bottom = 16.dp).testTag("itemSheet"),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.testTag("itemSheetTitle"))
@@ -254,6 +256,7 @@ fun ItemSheet(
                 testTag = "itemSheetRate",
                 readOnly = readOnly,
             )
+            AmountOperatorRowUnderField(controller, "itemSheetRate")
             Text("Unit", style = MaterialTheme.typography.labelLarge)
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ItemSheetUnits.forEach { u ->
@@ -279,6 +282,7 @@ fun ItemSheet(
                 testTag = "itemSheetAmount",
                 readOnly = readOnly,
             )
+            AmountOperatorRowUnderField(controller, "itemSheetAmount")
             state.equation { formatter.format(it) }?.let {
                 Text(it, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.testTag("itemSheetEquation"))
             }

@@ -23,7 +23,6 @@ import org.robolectric.annotation.Config
 
 /** The Repeat field, its save label and the "added by a repeating transaction" chip. */
 @RunWith(AndroidJUnit4::class)
-// Taller than the default: the Add items row (or its reason line) under Group needs the room for the pinned bar to show at once.
 @Config(qualifiers = "w320dp-h720dp")
 class RepeatFieldTest {
 

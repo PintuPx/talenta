@@ -113,6 +113,28 @@ class BugReportEditViewModelTest {
     }
 
     @Test
+    fun emptySaveIsRefusedEvenWithCrashReportTicked() = runBlocking {
+        val received = mutableListOf<String>()
+        val job = CoroutineScope(Dispatchers.Unconfined).launch { messages.messages.collect { received.add(it.text) } }
+        val vm = vm(crash = "crash text")
+        vm.onIncludeCrash(true)
+        vm.save()
+        job.cancel()
+        assertEquals(listOf("Write something first: the report is empty"), received)
+        assertEquals(0, store.count())
+    }
+
+    @Test
+    fun editingSavedReportToEmptyIsRefused() = runBlocking {
+        val saved = store.save(BugReportDraft(whatHappened = "hello"))
+        val vm = vm(handle = SavedStateHandle(mapOf("id" to saved.id)))
+        awaitTrue("loaded") { vm.state.value.loaded }
+        vm.onWhatHappened("")
+        vm.save()
+        assertEquals("hello", store.get(saved.id)?.whatHappened)
+    }
+
+    @Test
     fun textSurvivesProcessDeath() {
         val handle = SavedStateHandle()
         val first = vm(crash = "c", handle = handle)

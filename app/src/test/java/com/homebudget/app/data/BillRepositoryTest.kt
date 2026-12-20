@@ -260,6 +260,7 @@ class BillRepositoryTest {
         val files = HashMap<String, ByteArray>()
         override suspend fun write(target: String, bytes: ByteArray) { files[target] = bytes }
         override suspend fun read(source: String): ByteArray = files[source] ?: throw java.io.IOException("missing")
+        override suspend fun delete(target: String) { files.remove(target) }
     }
 
     @Test

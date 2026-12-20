@@ -17,6 +17,8 @@ import java.util.UUID
         EntityVersionEntity::class, MonthLockEntity::class, MemberEntity::class, SyncStateEntity::class,
         FamilyPersonEntity::class, FamilyTagEntity::class, FamilyTagMemberEntity::class,
         TransactionMemberEntity::class, InvestmentValueEntity::class, ExpenseLineEntity::class,
+        RecurringRuleVersionEntity::class, RecurringCycleEntity::class, RecurringPauseEntity::class,
+        RecurringRuleMemberEntity::class,
     ],
     version = AppDatabase.VERSION,
     exportSchema = true,
@@ -38,7 +40,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun expenseLineDao(): ExpenseLineDao
 
     companion object {
-        const val VERSION = 6
+        const val VERSION = 7
         const val NAME = "homebudget.db"
 
         /**
@@ -262,6 +264,152 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v6 -> v7 (0.5.0): credit card columns on accounts, transactions.recurring_cycle (+ unique index), and repeating
+         * rules rebuilt as header + versions + cycles + pauses + members. Existing rows are kept: every v6 rule becomes a
+         * header (Ask me first, tracked from its posted count) with one version from cycle 0 at the old start (anchor 0),
+         * a paused rule gets an open pause from its next cycle, and transaction links to rules are kept (D3.3, G1;
+         * `LegacyRuleMapping` states the same mapping and MigrationTest compares them).
+         *
+         * Order matters whether foreign keys are on or off: the old rows and the links are copied to temp tables first,
+         * the old table is dropped (with foreign keys on, dropping it runs ON DELETE SET NULL on transactions and would
+         * cascade into rows that reference it), then versions and pauses are built from the copy and the links restored.
+         * One Room transaction: any failure rolls everything back.
+         */
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // accounts: card columns (all null; existing cards stay without settings, D2.4)
+                db.execSQL("ALTER TABLE `accounts` ADD COLUMN `credit_limit` INTEGER")
+                db.execSQL("ALTER TABLE `accounts` ADD COLUMN `balance_date` INTEGER")
+                db.execSQL("ALTER TABLE `accounts` ADD COLUMN `statement_day` INTEGER")
+                db.execSQL("ALTER TABLE `accounts` ADD COLUMN `payment_due_days` INTEGER")
+                db.execSQL("ALTER TABLE `accounts` ADD COLUMN `default_payment_account_uid` TEXT")
+
+                // transactions: cycle (NULL on every existing row, so the unique index never clashes)
+                db.execSQL("ALTER TABLE `transactions` ADD COLUMN `recurring_cycle` INTEGER")
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_transactions_recurring_id_recurring_cycle` " +
+                        "ON `transactions` (`recurring_id`, `recurring_cycle`)",
+                )
+
+                // Copies of what the rebuild would otherwise lose or cascade away.
+                db.execSQL("CREATE TEMP TABLE `m67_rules` AS SELECT * FROM `recurring_rules`")
+                db.execSQL(
+                    "CREATE TEMP TABLE `m67_links` AS SELECT `id`, `recurring_id` FROM `transactions` WHERE `recurring_id` IS NOT NULL",
+                )
+
+                // Header table: rebuilt, then replaces the old one.
+                db.execSQL(MIGRATION_6_7_CREATE_RULES_NEW)
+                db.execSQL(
+                    "INSERT INTO `recurring_rules_new` (`id`, `uid`, `is_private`, `created_at`, `updated_at`, " +
+                        "`execution_mode`, `tracked_from_cycle`) " +
+                        "SELECT `id`, `uid`, `is_private`, `created_at`, `updated_at`, 'ASK', `posted_count` FROM `m67_rules`",
+                )
+                db.execSQL("DROP TABLE `recurring_rules`")
+                db.execSQL("ALTER TABLE `recurring_rules_new` RENAME TO `recurring_rules`")
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_recurring_rules_uid` ON `recurring_rules` (`uid`)")
+
+                // Versions: one per old rule, from cycle 0 at the old start; anchor_cycle = 0 (G1); no bill date.
+                db.execSQL(MIGRATION_6_7_CREATE_VERSIONS)
+                db.execSQL(
+                    "INSERT INTO `recurring_rule_versions` (`uid`, `rule_id`, `effective_from_cycle`, `anchor_cycle`, `type`, " +
+                        "`amount_mode`, `amount`, `account_id`, `to_account_id`, `category_id`, `is_refund`, `note`, `payee`, " +
+                        "`frequency`, `repeat_interval`, `start_at`, `bill_offset_days`, `created_at`) " +
+                        "SELECT lower(hex(randomblob(16))), `id`, 0, 0, `type`, " +
+                        "CASE WHEN `amount_changes` = 1 THEN 'VARIABLE' ELSE 'FIXED' END, `amount`, `account_id`, " +
+                        "`to_account_id`, `category_id`, `is_refund`, `note`, `payee`, `frequency`, `repeat_interval`, " +
+                        "`start_at`, NULL, `updated_at` FROM `m67_rules`",
+                )
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_recurring_rule_versions_rule_id_effective_from_cycle` ON `recurring_rule_versions` (`rule_id`, `effective_from_cycle`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_recurring_rule_versions_account_id` ON `recurring_rule_versions` (`account_id`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_recurring_rule_versions_to_account_id` ON `recurring_rule_versions` (`to_account_id`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_recurring_rule_versions_category_id` ON `recurring_rule_versions` (`category_id`)")
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_recurring_rule_versions_uid` ON `recurring_rule_versions` (`uid`)")
+
+                // Pauses: a paused rule gets an open pause from its next cycle, so resuming never adds the missed dates.
+                db.execSQL(MIGRATION_6_7_CREATE_PAUSES)
+                db.execSQL(
+                    "INSERT INTO `recurring_pauses` (`uid`, `rule_id`, `from_cycle`, `to_cycle`, `paused_at`, `resumed_at`) " +
+                        "SELECT lower(hex(randomblob(16))), `id`, `posted_count`, NULL, `updated_at`, NULL " +
+                        "FROM `m67_rules` WHERE `active` = 0",
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_recurring_pauses_rule_id` ON `recurring_pauses` (`rule_id`)")
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_recurring_pauses_uid` ON `recurring_pauses` (`uid`)")
+
+                // Links: put back what a foreign-keys-on DROP set to NULL (a no-op when foreign keys are off).
+                db.execSQL(
+                    "UPDATE `transactions` SET `recurring_id` = " +
+                        "(SELECT l.`recurring_id` FROM `m67_links` l WHERE l.`id` = `transactions`.`id`) " +
+                        "WHERE `id` IN (SELECT `id` FROM `m67_links`)",
+                )
+                db.execSQL("DROP TABLE `m67_links`")
+                db.execSQL("DROP TABLE `m67_rules`")
+
+                // Cycle records and people start empty.
+                db.execSQL(MIGRATION_6_7_CREATE_CYCLES)
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_recurring_cycles_rule_id_cycle` ON `recurring_cycles` (`rule_id`, `cycle`)")
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_recurring_cycles_uid` ON `recurring_cycles` (`uid`)")
+                db.execSQL(MIGRATION_6_7_CREATE_MEMBERS)
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_recurring_rule_members_uid` ON `recurring_rule_members` (`uid`)")
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_recurring_rule_members_rule_uid_person_uid` ON `recurring_rule_members` (`rule_uid`, `person_uid`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_recurring_rule_members_person_uid` ON `recurring_rule_members` (`person_uid`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_recurring_rule_members_is_private` ON `recurring_rule_members` (`is_private`)")
+
+                // Any violation in what this migration wrote or re-linked fails the migration (rolled back, nothing lost).
+                // Only the tables it touched are checked, so an unrelated older defect cannot block the upgrade.
+                // The message carries no row data.
+                for (table in listOf("recurring_rule_versions", "recurring_pauses", "recurring_cycles", "recurring_rule_members")) {
+                    db.query("PRAGMA foreign_key_check($table)").use { rows ->
+                        check(!rows.moveToFirst()) { "Upgrade to schema 7 failed: a link between records is broken" }
+                    }
+                }
+                db.query(
+                    "SELECT 1 FROM `transactions` WHERE `recurring_id` IS NOT NULL " +
+                        "AND `recurring_id` NOT IN (SELECT `id` FROM `recurring_rules`) LIMIT 1",
+                ).use { rows ->
+                    check(!rows.moveToFirst()) { "Upgrade to schema 7 failed: a link between records is broken" }
+                }
+            }
+        }
+
+        // The CREATE TABLE texts below must match app/schemas/.../7.json (Room exports it on compile; MigrationTest validates).
+        private const val MIGRATION_6_7_CREATE_RULES_NEW =
+            "CREATE TABLE IF NOT EXISTS `recurring_rules_new` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                "`uid` TEXT NOT NULL DEFAULT '', `is_private` INTEGER NOT NULL DEFAULT 0, `created_at` INTEGER NOT NULL, " +
+                "`updated_at` INTEGER NOT NULL, `execution_mode` TEXT NOT NULL DEFAULT 'ASK', " +
+                "`tracked_from_cycle` INTEGER NOT NULL DEFAULT 0, `deleted_at` INTEGER, `end_cycle` INTEGER)"
+
+        private const val MIGRATION_6_7_CREATE_VERSIONS =
+            "CREATE TABLE IF NOT EXISTS `recurring_rule_versions` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                "`uid` TEXT NOT NULL DEFAULT '', `rule_id` INTEGER NOT NULL, `effective_from_cycle` INTEGER NOT NULL, " +
+                "`anchor_cycle` INTEGER NOT NULL, `type` TEXT NOT NULL, `amount_mode` TEXT NOT NULL, `amount` INTEGER, " +
+                "`account_id` INTEGER NOT NULL, `to_account_id` INTEGER, `category_id` INTEGER, `is_refund` INTEGER NOT NULL, " +
+                "`note` TEXT NOT NULL, `payee` TEXT NOT NULL, `frequency` TEXT NOT NULL, `repeat_interval` INTEGER NOT NULL, " +
+                "`start_at` INTEGER NOT NULL, `bill_offset_days` INTEGER, `created_at` INTEGER NOT NULL, " +
+                "FOREIGN KEY(`rule_id`) REFERENCES `recurring_rules`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE , " +
+                "FOREIGN KEY(`account_id`) REFERENCES `accounts`(`id`) ON UPDATE NO ACTION ON DELETE RESTRICT , " +
+                "FOREIGN KEY(`to_account_id`) REFERENCES `accounts`(`id`) ON UPDATE NO ACTION ON DELETE RESTRICT , " +
+                "FOREIGN KEY(`category_id`) REFERENCES `categories`(`id`) ON UPDATE NO ACTION ON DELETE RESTRICT )"
+
+        private const val MIGRATION_6_7_CREATE_CYCLES =
+            "CREATE TABLE IF NOT EXISTS `recurring_cycles` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                "`uid` TEXT NOT NULL DEFAULT '', `rule_id` INTEGER NOT NULL, `cycle` INTEGER NOT NULL, `state` TEXT NOT NULL, " +
+                "`created_at` INTEGER NOT NULL, `updated_at` INTEGER NOT NULL, " +
+                "FOREIGN KEY(`rule_id`) REFERENCES `recurring_rules`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )"
+
+        private const val MIGRATION_6_7_CREATE_PAUSES =
+            "CREATE TABLE IF NOT EXISTS `recurring_pauses` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                "`uid` TEXT NOT NULL DEFAULT '', `rule_id` INTEGER NOT NULL, `from_cycle` INTEGER NOT NULL, " +
+                "`to_cycle` INTEGER, `paused_at` INTEGER NOT NULL, `resumed_at` INTEGER, " +
+                "FOREIGN KEY(`rule_id`) REFERENCES `recurring_rules`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )"
+
+        private const val MIGRATION_6_7_CREATE_MEMBERS =
+            "CREATE TABLE IF NOT EXISTS `recurring_rule_members` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                "`uid` TEXT NOT NULL DEFAULT '', `rule_uid` TEXT NOT NULL, `person_uid` TEXT NOT NULL, " +
+                "`is_private` INTEGER NOT NULL DEFAULT 0, " +
+                "FOREIGN KEY(`rule_uid`) REFERENCES `recurring_rules`(`uid`) ON UPDATE NO ACTION ON DELETE CASCADE , " +
+                "FOREIGN KEY(`person_uid`) REFERENCES `family_people`(`uid`) ON UPDATE NO ACTION ON DELETE RESTRICT )"
+
         // Must match app/schemas/.../3.json exactly (MigrationTest validates it).
         private const val MIGRATION_2_3_CREATE_RULES =
             "CREATE TABLE IF NOT EXISTS `recurring_rules` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `type` TEXT NOT NULL, " +
@@ -468,7 +616,7 @@ abstract class AppDatabase : RoomDatabase() {
          * Explicit migrations, appended in order. Destructive migration is deliberately NOT enabled:
          * losing financial data on upgrade is never acceptable.
          */
-        val MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+        val MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
 
         internal fun insertCategories(
             db: SupportSQLiteDatabase,

@@ -31,6 +31,27 @@ class ItemNameKeyTest {
     }
 
     @Test
+    fun `a single consonant with a vowel sign is kept`() {
+        assertEquals("घी", ItemNameKey.of("घी 1 kg"))
+        assertEquals("चा", ItemNameKey.of("चा"))
+    }
+
+    @Test
+    fun `a single letter of a non latin script is kept`() {
+        assertEquals("米", ItemNameKey.of("米 5kg"))
+        assertEquals("酒", ItemNameKey.of("酒 x2"))
+        assertEquals("milk 卵", ItemNameKey.of("Milk 卵"))
+    }
+
+    @Test
+    fun `a single latin letter is dropped with or without an accent`() {
+        // Precomposed, then a plain letter followed by a combining accent.
+        assertEquals("", ItemNameKey.of("é É ñ"))
+        assertEquals("", ItemNameKey.of("é"))
+        assertEquals("thé", ItemNameKey.of("Thé à 2"))
+    }
+
+    @Test
     fun `zero width joiners stay inside a word`() {
         val word = "ന‍ന"
         assertEquals(word, ItemNameKey.of(word + " 1"))

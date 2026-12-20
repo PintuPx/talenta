@@ -73,7 +73,7 @@ class CategoryPanelComposeTest {
     @Test
     fun opensOnRecentWhenSomethingWasUsed() {
         show(used)
-        compose.onNodeWithText("Food › Groceries").assertExists()
+        compose.onNodeWithContentDescription("Groceries, in Food").assertExists()
         compose.onNodeWithText("Travel").assertDoesNotExist()
     }
 
@@ -82,7 +82,7 @@ class CategoryPanelComposeTest {
         show(emptyMap())
         compose.onNodeWithText("Travel").assertExists()
         compose.onNodeWithText("Food ›").assertExists()
-        compose.onNodeWithText("Food › Groceries").assertDoesNotExist()
+        compose.onNodeWithText("Groceries").assertDoesNotExist()
     }
 
     @Test
@@ -211,7 +211,7 @@ class CategoryPanelComposeTest {
     @Test
     fun tappingAGridCellSelectsIt() {
         show(used)
-        compose.onNodeWithText("Food › Groceries").performClick()
+        compose.onNodeWithText("Groceries").performClick()
         compose.runOnIdle { assertEquals(groceries, selected) }
     }
 

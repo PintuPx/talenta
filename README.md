@@ -2,7 +2,7 @@
 
 **A free, private household budget app for Android.** Track income, expenses and account balances, scan shop bills into grouped expenses, set budgets and see clear reports. It works **fully offline**: no ads, no account, no internet access. Your records stay on your phone.
 
-**[⬇ Download the latest APK](https://github.com/PintuPx/talenta/releases/latest)** · **[📖 User guide](docs/USER_GUIDE.md)** · Android 8.0 or newer · Current version 0.4.0 (pre-release, not on Google Play yet)
+**[⬇ Download the latest APK](https://github.com/PintuPx/talenta/releases/latest)** · **[📖 User guide](docs/USER_GUIDE.md)** · Android 8.0 or newer · Current version 0.5.0 (pre-release, not on Google Play yet)
 
 <p>
 <img src="docs/images/home.png" alt="Home screen with balance and budget" width="200">
@@ -90,21 +90,21 @@ A plan, not a promise; details and priorities are in [docs/FEATURES.md → Relea
 | **0.3.0** | Faster entry: sums in amount fields, a category panel with icons and typing (Recent and Default order), rearrange categories, default account, repeat every 2 months, in-app bug report you can share by email or WhatsApp |
 | **0.3.1** | Fixes: category panel steps, Save under the required fields, search boxes keep every letter, day totals in Transactions, family members made active or inactive, month close asks first; no database change |
 | **0.4.0** (current) | Add items to a new expense: one expense with many item lines (a blocking item), quantities like 5 × ₹30 with price per unit and the bill behind each price, a check for missed items, a clearer expense screen with Save always at hand, receipt numbers on bills, keep a bill for warranty so it can't be deleted, expenses from a scanned bill changed only through the bill, bill updates that keep each expense, a question before saving an unchanged copy of an entry; one database update; module step 1 |
-| **0.4.1** | Fixes, with a database update for member order and people on repeating entries; module steps 2 and 3 |
-| **0.4.2** | Fixes only, no database change; module step 4 |
-| **0.5.0** | Kept empty; planned after 0.4.0 ships |
-| **0.6.0** | Everyday entry and editing bills: quick drafts and planned entries you confirm, Review later, repeating entries that ask first, bill discounts and extra charges, photos of warranty bills kept in the backup, move an entry between private and shared |
-| **0.7.0** | Settings and app actions in History, a fixed Add button on Home, transactions grouped by shop, a better month close, link an expense to a tag, household stock items with units, pack sizes, quantities read from bill photos and item prices per 100 g or per litre |
-| **0.8.0** | Money planning: prepaid cards with reloads you confirm, expected spending, income and savings for the month, a mode badge with the app version, a page per shop, a What's new note after each update, password-protected backup, Home cards you choose (with upcoming bills); accessibility and code style checks in tests |
-| **0.9.0** | Family sharing between phones over local Wi-Fi, roles and approvals (swipe to approve or reject, an optional amount below which members' entries count straight away); "No income recorded" instead of a loss |
-| **0.10.0** | Optional encrypted Google Drive sync, inventory requests and buying list, "likely to buy tomorrow" suggestions, deleting bill photos after approval, an optional app lock |
-| **0.11.0** | Money tools: fuel mileage per vehicle, money lent and borrowed, more account types including your own, fixed deposits and loans, credit card statement and due day, a calculator in amount fields, balance corrections with a reason, tax paid on bills with a totals check before saving, reminders before bills are due |
-| **0.12.0** | Payments and item names: share a payment into the app, pay a bill in parts, item names in English and Malayalam |
-| **0.13.0** | Organise and tidy: archive old years, price checks, number and date format, export and import the category list |
-| **0.14.0** | People on entries: "For" starts with All, people on transfers, split by amount or percent, @name in notes, who paid and settling up, people on bill and expense lines, an emoji or your own picture as a category icon |
-| **0.15.0** | Performance: faster totals, lists and start-up, measured on large made-up data |
-| **0.16.0** | Fast search; bills with several pages, photos on any entry |
-| **0.17.0** | Budgets and goals: weekly and custom budgets, warning levels, carry forward, month comparison, savings goals |
+| **0.5.0** | Repeating entries that keep their history and ask before adding, a repeating calendar screen, move an entry between private and shared, a redesigned Accounts screen, a credit card setup screen and a card payment screen, a full-width Add line, short help on easy-to-misread fields, a regrouped Settings screen, and most open fixes; one database change |
+| **0.5.1** | Remaining fixes (member order, members and tags screen, sideways bill photos, History filters) and module steps; one database change |
+| **0.6.0** | Reminders before repeating entries are due, with snooze; payment methods (how a purchase was paid) linked to your accounts; credit card statement amount, amount left to pay and cycle spending, and a warning before a repeated card payment; one database change |
+| **0.7.0** | Everyday entry and editing bills: quick drafts and planned entries you confirm, Review later, bill discounts and extra charges, photos of warranty bills kept in the backup |
+| **0.8.0** | Settings and app actions in History, a fixed Add button on Home, transactions grouped by shop, a better month close, link an expense to a tag, household stock items with units, pack sizes, quantities read from bill photos and item prices per 100 g or per litre |
+| **0.9.0** | Money planning: prepaid cards with reloads you confirm, expected spending, income and savings for the month, a mode badge with the app version, a page per shop, a What's new note after each update, password-protected backup, Home cards you choose (with upcoming bills); accessibility and code style checks in tests |
+| **0.10.0** | Family sharing between phones over local Wi-Fi, roles and approvals (swipe to approve or reject, an optional amount below which members' entries count straight away); "No income recorded" instead of a loss |
+| **0.11.0** | Optional encrypted Google Drive sync, inventory requests and buying list, "likely to buy tomorrow" suggestions, deleting bill photos after approval, an optional app lock |
+| **0.12.0** | Money tools: fuel mileage per vehicle, money lent and borrowed, more account types including your own, fixed deposits and loans, a repeating card payment suggests the amount left to pay, a calculator in amount fields, balance corrections with a reason, tax paid on bills with a totals check before saving |
+| **0.13.0** | Payments and item names: share a payment into the app, pay a bill in parts, item names in English and Malayalam |
+| **0.14.0** | Organise and tidy: archive old years, price checks, number and date format, export and import the category list |
+| **0.15.0** | People on entries: "For" starts with All, people on transfers, split by amount or percent, @name in notes, who paid and settling up, people on bill and expense lines, an emoji or your own picture as a category icon |
+| **0.16.0** | Performance: faster totals, lists and start-up, measured on large made-up data |
+| **0.17.0** | Fast search; bills with several pages, photos on any entry |
+| **0.18.0** | Budgets and goals: weekly and custom budgets, warning levels, carry forward, month comparison, savings goals |
 | **Before 1.0** | App name decision, Google Play beta |
 
 Work order: **blocking (P0) items first, then features**; bugs ship in patches or with the feature that changes their code, and security issues in the earliest release. Want to help? See [CONTRIBUTING.md](CONTRIBUTING.md).
