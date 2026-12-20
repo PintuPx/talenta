@@ -321,6 +321,10 @@ class BillReviewMissedItemTest {
         assertTrue(line.systemAdded)
 
         vm.saveDraft(thenClose = false)
+        // The save runs in the background and Approve is ignored while it runs, so wait for it to finish.
+        val deadline = System.currentTimeMillis() + 10_000
+        while (vm.state.value.saving && System.currentTimeMillis() < deadline) Thread.sleep(10)
+        assertFalse(vm.state.value.saving)
         fun assertKept() {
             val item = runBlocking { bills.items(billId) }.single()
             assertEquals(2_500L, item.quantityMilli)
