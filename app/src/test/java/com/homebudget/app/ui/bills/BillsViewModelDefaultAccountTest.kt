@@ -28,6 +28,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import com.homebudget.app.data.settings.SettingsRepository
+import com.homebudget.app.ui.TestViewModels
 import java.io.File
 import java.time.Clock
 import java.time.Instant
@@ -36,6 +37,7 @@ import java.time.ZoneOffset
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(AndroidJUnit4::class)
 class BillsViewModelDefaultAccountTest {
+    private val viewModels = TestViewModels()
     private val clock = Clock.fixed(Instant.parse("2026-11-20T10:00:00Z"), ZoneOffset.UTC)
     private val recognizer = object : BillTextRecognizer {
         override suspend fun recognize(image: File): List<OcrLine> = emptyList()
@@ -58,7 +60,7 @@ class BillsViewModelDefaultAccountTest {
         val images = BillImageStore(context)
         val settings = SettingsRepository(PreferenceDataStoreFactory.create(scope = kotlinx.coroutines.CoroutineScope(Dispatchers.IO)) { File(context.cacheDir, "s${System.nanoTime()}.preferences_pb") })
         bills = BillRepository(db, clock, images, recognizer, repos.writer, repos.expenseFamily)
-        vm = BillsViewModel(androidx.lifecycle.SavedStateHandle(), bills, repos.accounts(), images, UserMessages(), settings)
+        vm = viewModels.track(BillsViewModel(androidx.lifecycle.SavedStateHandle(), bills, repos.accounts(), images, UserMessages(), settings))
         runBlocking {
             db.accountDao().deleteAll()
             repos.accounts().save(Account(name = "Fund", type = AccountType.INVESTMENT))
@@ -68,6 +70,7 @@ class BillsViewModelDefaultAccountTest {
 
     @After
     fun tearDown() {
+        viewModels.clear()
         db.close()
         Dispatchers.resetMain()
     }

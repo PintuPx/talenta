@@ -20,6 +20,7 @@ import com.homebudget.app.domain.model.CardDetails
 import com.homebudget.app.ui.accounts.AccountEditorHandoff
 import com.homebudget.app.ui.common.FakeSpaceProvider
 import com.homebudget.app.ui.common.UserMessages
+import com.homebudget.app.ui.TestViewModels
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -46,6 +47,7 @@ import java.time.ZoneOffset
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(AndroidJUnit4::class)
 class CardSetupViewModelTest {
+    private val viewModels = TestViewModels()
     private val clock = Clock.fixed(Instant.parse("2026-11-20T10:00:00Z"), ZoneOffset.UTC)
     private val today = LocalDate.of(2026, 11, 20)
     private lateinit var db: AppDatabase
@@ -61,6 +63,7 @@ class CardSetupViewModelTest {
 
     @After
     fun tearDown() {
+        viewModels.clear()
         db.close()
         Dispatchers.resetMain()
     }
@@ -75,7 +78,7 @@ class CardSetupViewModelTest {
         handle: SavedStateHandle = handle(),
         space: SpaceProvider = SharedSpaceProvider,
         currency: CurrencyProvider = DefaultCurrencyProvider,
-    ) = CardSetupViewModel(repos.accounts(space), UserMessages(), handle, TestTodayProvider(today), currency, space)
+    ) = viewModels.track(CardSetupViewModel(repos.accounts(space), UserMessages(), handle, TestTodayProvider(today), currency, space))
 
     private fun waitFor(condition: () -> Boolean) {
         val deadline = System.currentTimeMillis() + 10_000

@@ -29,6 +29,7 @@ import com.homebudget.app.domain.model.Transaction
 import com.homebudget.app.domain.model.TransactionType
 import com.homebudget.app.ui.common.FakeSpaceProvider
 import com.homebudget.app.ui.common.UserMessages
+import com.homebudget.app.ui.TestViewModels
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -61,6 +62,7 @@ import java.util.Collections
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(AndroidJUnit4::class)
 class ReportsCsvExportSpaceTest {
+    private val viewModels = TestViewModels()
     @get:Rule val tmp = TemporaryFolder()
 
     private val clock = Clock.fixed(Instant.parse("2026-11-20T10:00:00Z"), ZoneOffset.UTC)
@@ -114,6 +116,7 @@ class ReportsCsvExportSpaceTest {
 
     @After
     fun tearDown() {
+        viewModels.clear()
         collectors.forEach { it.cancel() }
         db.close()
         dsScope.cancel()
@@ -130,10 +133,10 @@ class ReportsCsvExportSpaceTest {
         )
         space.mirrorTo(settings)
         // The repositories follow the selected space, as in the app.
-        val vm = ReportsViewModel(
+        val vm = viewModels.track(ReportsViewModel(
             TransactionRepository(db, clock, repos.writer, repos.expenseFamily, space), repos.accounts(space), repos.categories(space),
             PurchaseRepository(db), settings, storage, messages, repos.expenseFamily, space, handle,
-        )
+        ))
         if (!waitUntilLoaded) return vm
         collectors += scope.launch { vm.state.collect { } }
         waitFor { !vm.state.value.loading }

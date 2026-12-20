@@ -17,6 +17,7 @@ import com.homebudget.app.domain.bill.OcrLine
 import com.homebudget.app.domain.model.Account
 import com.homebudget.app.domain.model.AccountType
 import com.homebudget.app.ui.common.UserMessages
+import com.homebudget.app.ui.TestViewModels
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -42,6 +43,7 @@ import java.time.ZoneOffset
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(AndroidJUnit4::class)
 class BillReviewCategoryPanelTest {
+    private val viewModels = TestViewModels()
     @get:Rule val tmp = TemporaryFolder()
 
     private val clock = Clock.fixed(Instant.parse("2026-11-20T10:00:00Z"), ZoneOffset.UTC)
@@ -73,6 +75,7 @@ class BillReviewCategoryPanelTest {
 
     @After
     fun tearDown() {
+        viewModels.clear()
         db.close()
         dsScope.cancel()
         Dispatchers.resetMain()
@@ -80,10 +83,10 @@ class BillReviewCategoryPanelTest {
 
     private fun open(handle: SavedStateHandle = SavedStateHandle(mapOf("id" to billId))): BillReviewViewModel {
         val settings = SettingsRepository(PreferenceDataStoreFactory.create(scope = dsScope) { File(tmp.root, "s.preferences_pb") })
-        val vm = BillReviewViewModel(
+        val vm = viewModels.track(BillReviewViewModel(
             handle, bills, repos.accounts(), repos.categories(), settings,
             BillImageStore(ApplicationProvider.getApplicationContext()), UserMessages(),
-        )
+        ))
         val deadline = System.currentTimeMillis() + 10_000
         while (System.currentTimeMillis() < deadline) {
             val s = vm.state.value

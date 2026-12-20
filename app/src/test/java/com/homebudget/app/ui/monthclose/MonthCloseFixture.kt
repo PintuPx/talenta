@@ -29,6 +29,7 @@ import com.homebudget.app.domain.model.CategoryKind
 import com.homebudget.app.domain.model.Transaction
 import com.homebudget.app.domain.model.TransactionType
 import com.homebudget.app.ui.common.UserMessages
+import com.homebudget.app.ui.TestViewModels
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -43,6 +44,7 @@ import java.time.ZoneOffset
 
 /** In-memory wiring for the month-close tests, with made-up data. The clock makes October 2026 the month to close. */
 class MonthCloseFixture(dir: File) {
+    private val viewModels = TestViewModels()
     val clock: Clock = Clock.fixed(Instant.parse("2026-11-20T10:00:00Z"), ZoneOffset.UTC)
     val october: YearMonth = YearMonth.of(2026, 10)
     val messages = UserMessages()
@@ -68,7 +70,7 @@ class MonthCloseFixture(dir: File) {
     val transactions = TransactionRepository(db, clock, writer, RoomExpenseFamilyRepository(db, clock, writer), space)
     val settings = SettingsRepository(PreferenceDataStoreFactory.create(scope = dsScope) { File(dir, "m.preferences_pb") })
 
-    fun viewModel() = MonthCloseViewModel(monthLocks, settings, transactions, clock, messages, today)
+    fun viewModel() = viewModels.track(MonthCloseViewModel(monthLocks, settings, transactions, clock, messages, today))
 
     /** Acts as [newRole] from now on (the writer reads it on every write). */
     fun actAs(newRole: FamilyRole) {
@@ -121,6 +123,7 @@ class MonthCloseFixture(dir: File) {
     }
 
     fun close() {
+        viewModels.clear()
         // DataStore applies writes in order: this returns after the ViewModel's own settings write is on disk.
         runBlocking { settings.setMonthCloseReminderUntil(0) }
         db.close()

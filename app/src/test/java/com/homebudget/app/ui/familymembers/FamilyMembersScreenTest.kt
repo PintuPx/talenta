@@ -18,6 +18,7 @@ import com.homebudget.app.domain.model.AccountType
 import com.homebudget.app.domain.model.Frequency
 import com.homebudget.app.domain.model.TransactionType
 import com.homebudget.app.domain.recurring.RuleDraft
+import com.homebudget.app.ui.TestViewModels
 import com.homebudget.app.ui.common.UserMessages
 import com.homebudget.app.ui.theme.AppTheme
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -49,6 +50,7 @@ class FamilyMembersScreenTest {
     private val clock = Clock.fixed(Instant.parse("2026-11-20T10:00:00Z"), ZoneOffset.UTC)
     private lateinit var db: AppDatabase
     private lateinit var repos: TestRepositories
+    private val viewModels = TestViewModels()
 
     @Before
     fun setUp() {
@@ -63,12 +65,13 @@ class FamilyMembersScreenTest {
 
     @After
     fun tearDown() {
+        viewModels.clear()
         db.close()
         Dispatchers.resetMain()
     }
 
     private fun show() {
-        val vm = ExpenseFamilyMembersViewModel(repos.expenseFamily, UserMessages(), repos.recurring())
+        val vm = viewModels.track(ExpenseFamilyMembersViewModel(repos.expenseFamily, UserMessages(), repos.recurring()))
         compose.setContent { AppTheme { ExpenseFamilyMembersScreen(onBack = {}, viewModel = vm) } }
         compose.waitUntil(5_000) {
             compose.onAllNodesWithTextCount("Members") > 0

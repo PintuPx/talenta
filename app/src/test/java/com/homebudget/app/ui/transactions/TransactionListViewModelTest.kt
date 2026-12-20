@@ -26,6 +26,7 @@ import com.homebudget.app.domain.model.AccountType
 import com.homebudget.app.domain.model.CategoryKind
 import com.homebudget.app.domain.model.Transaction
 import com.homebudget.app.domain.model.TransactionType
+import com.homebudget.app.ui.TestViewModels
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.CoroutineScope
@@ -54,6 +55,7 @@ import java.util.concurrent.atomic.AtomicInteger
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(AndroidJUnit4::class)
 class TransactionListViewModelTest {
+    private val viewModels = TestViewModels()
     private val clock = Clock.fixed(Instant.parse("2026-11-20T10:00:00Z"), ZoneOffset.UTC)
 
     /** Counts how often the transaction repository starts a search (it reads the space once per search). */
@@ -82,6 +84,7 @@ class TransactionListViewModelTest {
 
     @After
     fun tearDown() {
+        viewModels.clear()
         collectors.forEach { it.cancel() }
         db.close()
         Dispatchers.resetMain()
@@ -89,7 +92,7 @@ class TransactionListViewModelTest {
 
     private fun open(handle: SavedStateHandle = SavedStateHandle(mapOf("accountId" to 0L))): TransactionListViewModel {
         val transactions = TransactionRepository(db, clock, repos.writer, repos.expenseFamily, space)
-        val vm = TransactionListViewModel(handle, repos.accounts(), repos.categories(), transactions)
+        val vm = viewModels.track(TransactionListViewModel(handle, repos.accounts(), repos.categories(), transactions))
         collectors += scope.launch { vm.state.collect { } }
         waitFor { !vm.state.value.loading }
         return vm

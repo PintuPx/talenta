@@ -17,6 +17,7 @@ import com.homebudget.app.data.settings.SharedSpaceProvider
 import com.homebudget.app.domain.backup.BackupStorage
 import com.homebudget.app.ui.common.UserMessages
 import com.homebudget.app.ui.theme.AppTheme
+import com.homebudget.app.ui.TestViewModels
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -41,6 +42,7 @@ import java.time.ZoneOffset
 @RunWith(AndroidJUnit4::class)
 @Config(qualifiers = "w400dp-h2000dp")
 class ReportsTextsComposeTest {
+    private val viewModels = TestViewModels()
     @get:Rule val compose = createComposeRule()
     @get:Rule val tmp = TemporaryFolder()
 
@@ -58,6 +60,7 @@ class ReportsTextsComposeTest {
 
     @After
     fun tearDown() {
+        viewModels.clear()
         db.close()
         dsScope.cancel()
         Dispatchers.resetMain()
@@ -74,10 +77,10 @@ class ReportsTextsComposeTest {
             override suspend fun read(source: String): ByteArray = ByteArray(0)
             override suspend fun delete(target: String) {}
         }
-        val vm = ReportsViewModel(
+        val vm = viewModels.track(ReportsViewModel(
             repos.transactions(), repos.accounts(), repos.categories(), PurchaseRepository(db), settings,
             noStorage, UserMessages(), repos.expenseFamily, SharedSpaceProvider, SavedStateHandle(),
-        )
+        ))
         compose.setContent { AppTheme { ReportsScreen(onOpenBudgets = {}, vm = vm) } }
 
         val text = "Price history of items from approved bills and expense item lines. Search for an item such as sugar."

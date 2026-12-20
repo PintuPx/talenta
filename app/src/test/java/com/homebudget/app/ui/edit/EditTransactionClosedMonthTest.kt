@@ -23,6 +23,7 @@ import com.homebudget.app.domain.recurring.RuleDraft
 import com.homebudget.app.data.TestTodayProvider
 import com.homebudget.app.data.time.TodayProvider
 import com.homebudget.app.ui.common.UserMessages
+import com.homebudget.app.ui.TestViewModels
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -58,6 +59,7 @@ import java.time.ZoneOffset
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(AndroidJUnit4::class)
 class EditTransactionClosedMonthTest {
+    private val viewModels = TestViewModels()
     @get:Rule val tmp = TemporaryFolder()
 
     private val clock = Clock.fixed(Instant.parse("2026-11-20T10:00:00Z"), ZoneOffset.UTC)
@@ -86,6 +88,7 @@ class EditTransactionClosedMonthTest {
 
     @After
     fun tearDown() {
+        viewModels.clear()
         db.close()
         dsScope.cancel()
         Dispatchers.resetMain()
@@ -112,11 +115,11 @@ class EditTransactionClosedMonthTest {
         monthLocks: MonthLockRepository = repos.monthLocks,
         today: TodayProvider = TestTodayProvider(LocalDate.of(2026, 11, 20)),
     ): EditTransactionViewModel {
-        val vm = EditTransactionViewModel(
+        val vm = viewModels.track(EditTransactionViewModel(
             h, repos.transactions(), recurring, repos.accounts(), repos.categories(),
             settings, UserMessages(), monthLocks, repos.expenseFamily, repos.bills(), DiscardedEntryStore(),
             todayProvider = today,
-        )
+        ))
         assertTrue(waitUntil { vm.state.value.let { !it.loading && it.allAccounts.isNotEmpty() && it.allCategories.isNotEmpty() } })
         return vm
     }

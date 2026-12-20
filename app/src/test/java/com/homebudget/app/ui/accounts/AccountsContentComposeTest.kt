@@ -29,6 +29,7 @@ import com.homebudget.app.domain.model.Account
 import com.homebudget.app.domain.model.AccountType
 import com.homebudget.app.ui.common.UserMessages
 import com.homebudget.app.ui.theme.AppTheme
+import com.homebudget.app.ui.TestViewModels
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -47,6 +48,7 @@ import java.time.ZoneOffset
 // A tall window so every lazy row and the whole dialog are composed and on screen (the default 470 dp window cuts them off).
 @Config(qualifiers = "w400dp-h2000dp")
 class AccountsContentComposeTest {
+    private val viewModels = TestViewModels()
     @get:Rule val compose = createComposeRule()
 
     private var added = 0
@@ -231,20 +233,23 @@ class AccountsContentComposeTest {
     }
 
     @After
-    fun tearDown() = db.close()
+    fun tearDown() {
+        viewModels.clear()
+        db.close()
+    }
 
     @Test
     fun includeInTotalHasAHelpIconThatOpensTheSheetAndKeepsTypedValues() {
         val clock = Clock.fixed(Instant.parse("2026-11-20T10:00:00Z"), ZoneOffset.UTC)
         val repos = TestRepositories(db, clock)
-        val vm = AccountsViewModel(
+        val vm = viewModels.track(AccountsViewModel(
             repos.accounts(),
             RoomInvestmentRepository(db, clock, repos.writer, SharedSpaceProvider),
             UserMessages(),
             SavedStateHandle(),
             SharedSpaceProvider,
             TestTodayProvider(LocalDate.of(2026, 11, 20)),
-        )
+        ))
         vm.startCreate()
         vm.updateEditor { it.copy(name = "Fake half-typed", openingText = "12+3", includeInTotal = false) }
 

@@ -15,6 +15,7 @@ import com.homebudget.app.domain.model.Account
 import com.homebudget.app.domain.model.AccountType
 import com.homebudget.app.ui.common.FakeSpaceProvider
 import com.homebudget.app.ui.common.UserMessages
+import com.homebudget.app.ui.TestViewModels
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
@@ -36,6 +37,7 @@ import java.time.ZoneOffset
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(AndroidJUnit4::class)
 class AccountsEditorRestoreTest {
+    private val viewModels = TestViewModels()
     private val clock = Clock.fixed(Instant.parse("2026-11-20T10:00:00Z"), ZoneOffset.UTC)
     private lateinit var db: AppDatabase
     private lateinit var repos: TestRepositories
@@ -50,17 +52,18 @@ class AccountsEditorRestoreTest {
 
     @After
     fun tearDown() {
+        viewModels.clear()
         db.close()
         Dispatchers.resetMain()
     }
 
-    private fun vm(handle: SavedStateHandle, space: SpaceProvider = SharedSpaceProvider) = AccountsViewModel(
+    private fun vm(handle: SavedStateHandle, space: SpaceProvider = SharedSpaceProvider) = viewModels.track(AccountsViewModel(
         repos.accounts(space),
         RoomInvestmentRepository(db, clock, repos.writer, space),
         UserMessages(),
         handle,
         space,
-    )
+    ))
 
     private fun waitFor(condition: () -> Boolean) {
         val deadline = System.currentTimeMillis() + 10_000

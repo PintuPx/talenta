@@ -10,6 +10,7 @@ import com.homebudget.app.data.repository.RoomInvestmentRepository
 import com.homebudget.app.data.settings.SharedSpaceProvider
 import com.homebudget.app.domain.model.AccountType
 import com.homebudget.app.ui.common.UserMessages
+import com.homebudget.app.ui.TestViewModels
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
@@ -31,6 +32,7 @@ import java.time.ZoneOffset
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(AndroidJUnit4::class)
 class AccountOpeningSumTest {
+    private val viewModels = TestViewModels()
     private val clock = Clock.fixed(Instant.parse("2026-11-20T10:00:00Z"), ZoneOffset.UTC)
     private lateinit var db: AppDatabase
     private lateinit var repos: TestRepositories
@@ -42,15 +44,16 @@ class AccountOpeningSumTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).allowMainThreadQueries().build()
         repos = TestRepositories(db, clock)
-        vm = AccountsViewModel(
+        vm = viewModels.track(AccountsViewModel(
             repos.accounts(),
             RoomInvestmentRepository(db, clock, repos.writer, SharedSpaceProvider),
             UserMessages(),
-        )
+        ))
     }
 
     @After
     fun tearDown() {
+        viewModels.clear()
         db.close()
         Dispatchers.resetMain()
     }

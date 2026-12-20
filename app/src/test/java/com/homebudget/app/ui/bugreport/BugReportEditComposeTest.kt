@@ -12,6 +12,7 @@ import com.homebudget.app.domain.bugreport.BugReportFormatter
 import com.homebudget.app.domain.bugreport.DeviceInfo
 import com.homebudget.app.ui.common.UserMessages
 import com.homebudget.app.ui.theme.AppTheme
+import com.homebudget.app.ui.TestViewModels
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
@@ -34,6 +35,7 @@ import java.time.ZoneOffset
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(AndroidJUnit4::class)
 class BugReportEditComposeTest {
+    private val viewModels = TestViewModels()
 
     @get:Rule val compose = createComposeRule()
     @get:Rule val tmp = TemporaryFolder()
@@ -43,7 +45,11 @@ class BugReportEditComposeTest {
 
     @Before fun setUp() { Dispatchers.setMain(Dispatchers.Unconfined) }
 
-    @After fun tearDown() { Dispatchers.resetMain() }
+    @After
+    fun tearDown() {
+        viewModels.clear()
+        Dispatchers.resetMain()
+    }
 
     private var saved = 0
     private var shared = 0
@@ -105,13 +111,13 @@ class BugReportEditComposeTest {
 
     @Test
     fun shownPreviewEqualsFormatterAndSharedText() = runBlocking {
-        val vm = BugReportEditViewModel(
+        val vm = viewModels.track(BugReportEditViewModel(
             SavedStateHandle(),
             BugReportStore(File(tmp.root, "bug_reports"), clock),
             object : CrashReportProvider { override fun pending() = "crash text"; override fun clear() {} },
             object : DeviceInfoProvider { override fun info() = info },
             UserMessages(),
-        )
+        ))
         vm.onWhatHappened("It broke")
         vm.onSteps("Tap")
         vm.onIncludeCrash(true)

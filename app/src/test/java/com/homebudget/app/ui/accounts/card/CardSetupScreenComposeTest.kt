@@ -23,6 +23,7 @@ import com.homebudget.app.data.settings.SharedSpaceProvider
 import com.homebudget.app.ui.accounts.AccountEditorHandoff
 import com.homebudget.app.ui.common.UserMessages
 import com.homebudget.app.ui.theme.AppTheme
+import com.homebudget.app.ui.TestViewModels
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
@@ -48,6 +49,7 @@ import java.time.ZoneOffset
 @RunWith(AndroidJUnit4::class)
 @Config(qualifiers = "w360dp-h1600dp")
 class CardSetupScreenComposeTest {
+    private val viewModels = TestViewModels()
     @get:Rule val compose = createComposeRule()
 
     private val clock = Clock.fixed(Instant.parse("2026-11-20T10:00:00Z"), ZoneOffset.UTC)
@@ -66,15 +68,16 @@ class CardSetupScreenComposeTest {
 
     @After
     fun tearDown() {
+        viewModels.clear()
         db.close()
         Dispatchers.resetMain()
     }
 
     private fun show() {
-        vm = CardSetupViewModel(
+        vm = viewModels.track(CardSetupViewModel(
             repos.accounts(), UserMessages(), SavedStateHandle(mapOf("id" to 0L, "handoff" to "")),
             TestTodayProvider(LocalDate.of(2026, 11, 20)), DefaultCurrencyProvider, SharedSpaceProvider,
-        )
+        ))
         compose.setContent {
             AppTheme {
                 val state by vm.state.collectAsState()

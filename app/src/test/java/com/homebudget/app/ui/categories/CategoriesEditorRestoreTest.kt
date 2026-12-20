@@ -10,6 +10,7 @@ import com.homebudget.app.data.db.AppDatabase
 import com.homebudget.app.domain.model.Category
 import com.homebudget.app.domain.model.CategoryKind
 import com.homebudget.app.ui.common.UserMessages
+import com.homebudget.app.ui.TestViewModels
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.runBlocking
@@ -30,6 +31,7 @@ import java.time.ZoneOffset
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(AndroidJUnit4::class)
 class CategoriesEditorRestoreTest {
+    private val viewModels = TestViewModels()
     private val clock = Clock.fixed(Instant.parse("2026-11-20T10:00:00Z"), ZoneOffset.UTC)
     private lateinit var db: AppDatabase
     private lateinit var repos: TestRepositories
@@ -44,11 +46,12 @@ class CategoriesEditorRestoreTest {
 
     @After
     fun tearDown() {
+        viewModels.clear()
         db.close()
         Dispatchers.resetMain()
     }
 
-    private fun vm(handle: SavedStateHandle) = CategoriesViewModel(handle, repos.categories(), UserMessages())
+    private fun vm(handle: SavedStateHandle) = viewModels.track(CategoriesViewModel(handle, repos.categories(), UserMessages()))
 
     private fun waitFor(condition: () -> Boolean) {
         val deadline = System.currentTimeMillis() + 10_000

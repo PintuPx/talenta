@@ -7,6 +7,7 @@ import com.homebudget.app.domain.bugreport.BugReportDraft
 import com.homebudget.app.domain.bugreport.BugReportFormatter
 import com.homebudget.app.domain.bugreport.DeviceInfo
 import com.homebudget.app.ui.common.UserMessages
+import com.homebudget.app.ui.TestViewModels
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -33,6 +34,7 @@ import java.time.ZoneOffset
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(AndroidJUnit4::class)
 class BugReportEditViewModelTest {
+    private val viewModels = TestViewModels()
     @get:Rule val tmp = TemporaryFolder()
 
     private val clock = Clock.fixed(Instant.parse("2026-11-20T10:00:00Z"), ZoneOffset.UTC)
@@ -49,15 +51,16 @@ class BugReportEditViewModelTest {
 
     @After
     fun tearDown() {
+        viewModels.clear()
         Dispatchers.resetMain()
     }
 
-    private fun vm(crash: String? = null, handle: SavedStateHandle = SavedStateHandle()) = BugReportEditViewModel(
+    private fun vm(crash: String? = null, handle: SavedStateHandle = SavedStateHandle()) = viewModels.track(BugReportEditViewModel(
         handle, store,
         object : CrashReportProvider { override fun pending() = crash; override fun clear() {} },
         object : DeviceInfoProvider { override fun info() = info },
         messages,
-    )
+    ))
 
     private fun awaitTrue(what: String, condition: () -> Boolean) {
         val deadline = System.currentTimeMillis() + 10_000

@@ -10,8 +10,10 @@ import com.homebudget.app.domain.review.AdminReviewRepository
 import com.homebudget.app.domain.review.AdminReviewRequest
 import com.homebudget.app.domain.review.ApproveOutcome
 import com.homebudget.app.domain.review.SkippedBulkChangeNotice
+import com.homebudget.app.ui.TestViewModels
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -21,7 +23,13 @@ import org.junit.runner.RunWith
 @OptIn(ExperimentalTestApi::class)
 @RunWith(AndroidJUnit4::class)
 class AdminReviewKeptBillDialogComposeTest {
+    private val viewModels = TestViewModels()
     @get:Rule val compose = createComposeRule()
+
+    @After
+    fun clearViewModels() {
+        viewModels.clear()
+    }
 
     private class FakeReview : AdminReviewRepository {
         val requests = MutableStateFlow(
@@ -54,7 +62,7 @@ class AdminReviewKeptBillDialogComposeTest {
     }
 
     private fun shown(fake: FakeReview) {
-        val viewModel = AdminReviewViewModel(fake)
+        val viewModel = viewModels.track(AdminReviewViewModel(fake))
         compose.setContent { AdminReviewScreen(viewModel = viewModel) }
         compose.waitUntil(5_000) { compose.onAllNodesWithText("Approve deletion").fetchSemanticsNodes().isNotEmpty() }
     }
