@@ -61,6 +61,13 @@ android {
     testOptions {
         unitTests {
             isIncludeAndroidResources = true
+            // Full stack traces of failed tests in the build log, so a CI failure shows its cause.
+            all {
+                it.testLogging {
+                    events("failed")
+                    exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+                }
+            }
         }
     }
 }

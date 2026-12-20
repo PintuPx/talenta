@@ -2,6 +2,8 @@
 
 Every release, patches included, goes through these steps in order. Stop at the first failure and fix it; never mark a step done unless it was run for this release. Store steps (Play Console forms, listing) are in [RELEASE.md](RELEASE.md); version numbers follow [VERSIONING.md](VERSIONING.md).
 
+No step is skipped. GitHub code-scanning and dependency alerts (gate 4) are reviewed at the start of release preparation, not only before publishing. The final gates, the upgrade test and the performance numbers are taken on the final code and the final signed build; a test run that fails or stops and then passes on a rerun is reported as both runs.
+
 ## 0. Bug hunt
 - [ ] A read-only review of the areas changed since the last tag (entry, bills, reports and budgets, accounts and lists, backup and settings, family and sync; an area with no change is skipped and listed as such) for crashes, data loss, wrong totals, state lost on rotation or process death, missing validation and screens that slow down as data grows.
 - [ ] Each finding is checked in the code and placed in a release by the maintainer. An open P1 bug targeted at this release blocks it.
@@ -24,7 +26,7 @@ Every release, patches included, goes through these steps in order. Stop at the 
 4. [ ] `THIRD_PARTY_NOTICES.md` covers every dependency added since the last tag; GitHub code-scanning and dependency alerts are reviewed; the lockfiles and `gradle/verification-metadata.xml` changed only for intended dependency changes.
 5. [ ] `sh scripts/pii-check.sh` passes on the tree, the commits since the last tag, the signed APK and AAB, the release notes and the tag message; the signing certificate holds no personal data.
 6. [ ] Public-repo hygiene: no secrets, personal data, real financial data, AI or scratch files, debug screens or logging in the tree or its history; the release build is minified, not debuggable, `allowBackup` set on purpose, no cleartext traffic.
-7. [ ] The maintainer approves every screenshot of the release, taken with made-up data only.
+7. [ ] The maintainer tests a release-candidate build (a signed build that installs as an upgrade over the last release) on a phone and approves every changed screen; any screenshot for the release uses made-up data only.
 8. [ ] Performance: no change loads a whole table for an everyday screen; cold start and APK size are measured on an emulator and compared with the last release. A slowdown over 20% or APK growth over 10% blocks unless the maintainer accepts it with a reason.
 
 ## 4. Signed build
@@ -39,7 +41,8 @@ Every release, patches included, goes through these steps in order. Stop at the 
 ## 5. Docs
 - [ ] `docs/STATUS.md`: a section for this version with the real test counts, lint result, devices used and what is still unverified.
 - [ ] `docs/FEATURES.md`: this release's rows moved to the shipped tables with **Released in**, each naming its test classes; **Known issues** lists every open bug that affects this version.
-- [ ] Every doc that describes a changed screen, label, setting or rule is checked against the code (`USER_GUIDE.md`, `README.md`, `CONTRIBUTING.md`, `ACCOUNTING_RULES.md`, `ARCHITECTURE.md`, `DECISIONS.md`, `SYNC.md`, `privacy-policy.md`, `RELEASE.md`, `VERSIONING.md`). A stale doc blocks the release.
+- [ ] Every doc that describes a changed screen, label, setting or rule is checked against the code (`USER_GUIDE.md`, `README.md`, `CONTRIBUTING.md`, `ACCOUNTING_RULES.md`, `ARCHITECTURE.md`, `DECISIONS.md`, `SYNC.md`, `privacy-policy.md`, `RELEASE.md`, `VERSIONING.md`) and the in-app Help texts. A stale doc blocks the release.
+- [ ] The release ends with a short review of the time spent, kept with the release records.
 
 ## 6. Publish (each step needs the maintainer's OK)
 - [ ] Commits and tags use a GitHub noreply email and UTC times.
