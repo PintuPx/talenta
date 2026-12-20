@@ -13,13 +13,17 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.homebudget.app.domain.category.CategoryNames
 import com.homebudget.app.domain.category.CategorySteps
 import com.homebudget.app.domain.model.Category
 
@@ -47,18 +51,26 @@ fun CategoryStepsGrid(
         }
     }
     LazyVerticalGrid(
-        columns = GridCells.Adaptive(minSize = 88.dp),
+        columns = GridCells.Adaptive(minSize = categoryTileMinWidth()),
         contentPadding = PaddingValues(8.dp),
         modifier = modifier,
     ) {
         items(entries, key = { it.first.id }) { (c, label) ->
             val opensGroups = main == null && steps.hasGroups(c.id)
             val selected = c.id == selectedId || (main == null && c.id == selectedParent)
+            // A group inside its main group is read with that name; the tile itself shows only the group.
+            val spoken = main?.takeIf { c.parentId == it.id }?.let { CategoryNames(c.name, it.name).spoken }
             Column(
                 Modifier
                     .clickable(role = Role.Button, onClickLabel = if (opensGroups) "Show groups in ${c.name}" else "Select $label") {
                         if (opensGroups) onOpen(c.id) else onSelect(c)
                     }
+                    .then(
+                        if (spoken != null) Modifier.semantics {
+                            contentDescription = spoken
+                            if (selected) this.selected = true
+                        } else Modifier,
+                    )
                     .padding(8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
@@ -68,10 +80,12 @@ fun CategoryStepsGrid(
                     (if (selected) "✓ " else "") + label,
                     style = MaterialTheme.typography.labelMedium,
                     textAlign = TextAlign.Center,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
     }
 }
+
+/** Tiles widen with the font size, so a group name still shows in full at a large font. */
+@Composable
+internal fun categoryTileMinWidth() = 88.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)

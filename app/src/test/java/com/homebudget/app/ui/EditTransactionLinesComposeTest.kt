@@ -2,16 +2,24 @@ package com.homebudget.app.ui
 
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTouchInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.homebudget.app.domain.model.Account
 import com.homebudget.app.domain.model.AccountType
@@ -26,7 +34,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import java.time.LocalDate
 import java.time.LocalTime
 
@@ -108,7 +118,52 @@ class EditTransactionLinesComposeTest {
         compose.onNodeWithText("Amount").assertExists()
     }
 
+    @Test
+    fun addItemsIsAFullWidthButtonTappableUpToItsEdges() {
+        val h = mutableStateOf(expense())
+        show(h)
+        val button = compose.onNodeWithTag("addItems")
+        button.assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+        val width = button.fetchSemanticsNode().boundsInRoot.width
+        val field = compose.onNodeWithTag("category").fetchSemanticsNode().boundsInRoot.width
+        assertEquals("as wide as the fields", field, width, 1f)
+
+        button.performTouchInput { click(Offset(4f, centerY)) }
+        compose.runOnIdle { assertEquals(1, h.value.lines.size) }
+    }
+
+    @Test
+    fun addItemsIsTappableAtItsFarEdgeToo() {
+        val h = mutableStateOf(expense())
+        show(h)
+        compose.onNodeWithTag("addItems").performTouchInput { click(Offset(width - 4f, centerY)) }
+        compose.runOnIdle { assertEquals(1, h.value.lines.size) }
+    }
+
     // Lines
+
+    @Test
+    fun zeroLinesShowsAddItemsAndNoAddLine() {
+        val h = mutableStateOf(expense())
+        show(h)
+        compose.onNodeWithTag("addItems").assertExists()
+        compose.onNodeWithTag("addLine").assertDoesNotExist()
+    }
+
+    @Test
+    fun addLineIsAFullWidthButtonWithOneOrManyLines() {
+        val h = mutableStateOf(expense().copy(lines = lines("500")))
+        show(h)
+        for (count in listOf(1, 5)) {
+            h.value = h.value.copy(lines = lines(*Array(count) { "100" }))
+            compose.waitForIdle()
+            val button = compose.onNodeWithTag("addLine")
+            button.performScrollTo().assertIsEnabled().assertTextEquals("Add line")
+            val width = button.fetchSemanticsNode().boundsInRoot.width
+            val all = compose.onNodeWithTag("itemLines").fetchSemanticsNode().boundsInRoot.width
+            assertEquals("full width with $count lines", all, width, 1f)
+        }
+    }
 
     @Test
     fun linesHaveNumberedLabelsAndRemoveButtons() {
@@ -283,19 +338,45 @@ class EditTransactionLinesComposeTest {
     // Refund info icon
 
     @Test
+    fun aboutRefundsIconIsCentredOnTheTitleAndClearOfTheNote() {
+        show(mutableStateOf(expense().copy(lines = lines("500"))))
+        assertRefundIconOnTheTitleLine()
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h1600dp")
+    @GraphicsMode(GraphicsMode.Mode.NATIVE) // real text sizes, so a large font really is large
+    fun aboutRefundsIconStaysOnTheTitleLineAtALargeFont() {
+        RuntimeEnvironment.setFontScale(2f)
+        show(mutableStateOf(expense().copy(lines = lines("500"))))
+        compose.onNodeWithTag("refundRow").performScrollTo()
+        assertRefundIconOnTheTitleLine()
+    }
+
+    private fun assertRefundIconOnTheTitleLine() {
+        compose.waitForIdle()
+        val title = compose.onNodeWithText("This is a refund", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val note = compose.onNodeWithTag("refundBlockedNote", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val icon = compose.onNodeWithContentDescription("Help: Refunds").fetchSemanticsNode().boundsInRoot
+        assertEquals("icon centred on the title", title.center.y, icon.center.y, 1f)
+        assertTrue("icon clear of the note: icon=$icon note=$note", !icon.overlaps(note))
+        assertTrue("icon after the title", icon.left >= title.right - 1f)
+    }
+
+    @Test
     fun aboutRefundsIconSitsAfterTheTitleAndDoesNotToggleTheSwitch() {
         val h = mutableStateOf(expense())
         show(h)
         val title = compose.onNodeWithText("This is a refund", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
-        val icon = compose.onNodeWithContentDescription("About refunds").fetchSemanticsNode().boundsInRoot
+        val icon = compose.onNodeWithContentDescription("Help: Refunds").fetchSemanticsNode().boundsInRoot
         assertTrue("icon right after the title", icon.left >= title.right - 1f && icon.left - title.right < 24f)
         assertTrue("48 dp target", icon.width >= 47f && icon.height >= 47f)
 
-        compose.onNodeWithContentDescription("About refunds").performClick()
-        compose.onNodeWithTag("refundInfo").assertExists()
+        compose.onNodeWithContentDescription("Help: Refunds").performClick()
+        // The explanation is the shared help sheet now; its text is the old inline text, unchanged.
+        compose.onNodeWithTag("helpSheetBody").assertExists()
+        compose.onNodeWithText("Money returned to you for a purchase. It increases the account balance and reduces spending in this group.").assertExists()
         compose.onNodeWithTag("refundRow").assertIsOff()
         assertEquals(false, h.value.isRefund)
-        val live = compose.onNodeWithTag("refundInfo").fetchSemanticsNode().config
-        assertTrue(SemanticsProperties.LiveRegion in live)
     }
 }

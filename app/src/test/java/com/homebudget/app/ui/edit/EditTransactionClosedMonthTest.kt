@@ -16,16 +16,22 @@ import com.homebudget.app.domain.model.AccountType
 import com.homebudget.app.domain.model.Category
 import com.homebudget.app.domain.model.CategoryKind
 import com.homebudget.app.domain.model.Frequency
-import com.homebudget.app.domain.model.RecurringRule
 import com.homebudget.app.domain.model.Transaction
 import com.homebudget.app.domain.model.TransactionType
+import com.homebudget.app.domain.monthclose.MonthLockRepository
+import com.homebudget.app.domain.recurring.RuleDraft
+import com.homebudget.app.data.TestTodayProvider
+import com.homebudget.app.data.time.TodayProvider
 import com.homebudget.app.ui.common.UserMessages
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -101,10 +107,15 @@ class EditTransactionClosedMonthTest {
         return condition()
     }
 
-    private fun open(h: SavedStateHandle): EditTransactionViewModel {
+    private fun open(
+        h: SavedStateHandle,
+        monthLocks: MonthLockRepository = repos.monthLocks,
+        today: TodayProvider = TestTodayProvider(LocalDate.of(2026, 11, 20)),
+    ): EditTransactionViewModel {
         val vm = EditTransactionViewModel(
             h, repos.transactions(), recurring, repos.accounts(), repos.categories(),
-            settings, UserMessages(), repos.monthLocks, repos.expenseFamily, repos.bills(), DiscardedEntryStore(),
+            settings, UserMessages(), monthLocks, repos.expenseFamily, repos.bills(), DiscardedEntryStore(),
+            todayProvider = today,
         )
         assertTrue(waitUntil { vm.state.value.let { !it.loading && it.allAccounts.isNotEmpty() && it.allCategories.isNotEmpty() } })
         return vm
@@ -153,6 +164,27 @@ class EditTransactionClosedMonthTest {
     }
 
     @Test
+    fun saveDoesNotJudgeANewDateByTheAnswerForTheOldOne() {
+        val id = expenseOn(LocalDateTime.of(2026, 9, 1, 9, 30))
+        closeOctober()
+        // The lookup for November never answers, as when Save is pressed before it has returned.
+        val slow = object : MonthLockRepository by repos.monthLocks {
+            override fun observeClosed(month: YearMonth): Flow<Boolean> =
+                if (month == YearMonth.of(2026, 11)) flow { awaitCancellation() } else repos.monthLocks.observeClosed(month)
+        }
+        val vm = open(handle(id = id), slow)
+        vm.setDate(LocalDate.of(2026, 10, 5))
+        assertTrue(waitUntil { vm.state.value.dateMonthClosed })
+
+        vm.setDate(LocalDate.of(2026, 11, 2))
+        runBlocking {
+            vm.save()
+            withTimeout(10_000) { vm.done.first() }
+        }
+        assertEquals(LocalDate.of(2026, 11, 2), stored().single().occurredAt.toLocalDate())
+    }
+
+    @Test
     fun aSavedEntryStoredInAClosedMonthStaysReadOnly() {
         val id = expenseOn(LocalDateTime.of(2026, 10, 5, 9, 30))
         closeOctober()
@@ -166,14 +198,15 @@ class EditTransactionClosedMonthTest {
     fun aRuleWhoseNextDateIsInAClosedMonthCanBeEditedAndDeleted() {
         closeOctober()
         val ruleId = runBlocking {
-            recurring.save(
-                RecurringRule(
+            recurring.saveRule(
+                RuleDraft(
                     type = TransactionType.EXPENSE, amount = 500, accountId = accountId, categoryId = groceries,
-                    frequency = Frequency.MONTHLY, startAt = LocalDateTime.of(2026, 10, 5, 9, 0),
+                    frequency = Frequency.MONTHLY, firstDue = LocalDateTime.of(2026, 10, 5, 9, 0),
                 ),
             )
         }
-        val vm = open(handle(recurringId = ruleId))
+        val early = TestTodayProvider(LocalDate.of(2026, 10, 1))
+        val vm = open(handle(recurringId = ruleId), today = early)
         assertEquals(LocalDate.of(2026, 10, 5), vm.state.value.date)
         vm.setNote("Changed")
         // The closed-month lookup is asynchronous: give a wrong lock time to arrive.
@@ -184,13 +217,13 @@ class EditTransactionClosedMonthTest {
             vm.save()
             withTimeout(10_000) { vm.done.first() }
         }
-        assertEquals("Changed", runBlocking { recurring.get(ruleId) }?.note)
+        assertEquals("Changed", runBlocking { recurring.observeRule(ruleId).first() }?.versions?.last()?.note)
 
-        val again = open(handle(recurringId = ruleId))
+        val again = open(handle(recurringId = ruleId), today = early)
         runBlocking {
             again.delete()
             withTimeout(10_000) { again.done.first() }
         }
-        assertNull(runBlocking { recurring.get(ruleId) })
+        assertEquals(true, runBlocking { recurring.observeRule(ruleId).first() }?.deleted)
     }
 }

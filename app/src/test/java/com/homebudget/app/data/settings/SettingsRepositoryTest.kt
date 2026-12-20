@@ -4,6 +4,7 @@ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import org.junit.Assert.assertNull
+import com.homebudget.app.domain.help.HelpCategory
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -112,5 +113,48 @@ class SettingsRepositoryTest {
 
         assertEquals(AppMode.SHARED, settings.settings.first().appMode)
         assertEquals(true, settings.settings.first().privateMode)
+    }
+
+    @Test
+    fun helpCategoriesDefaultToAllFive() = runTest {
+        val settings = repository("help-default.preferences_pb")
+        assertEquals(HelpCategory.entries.toSet(), settings.settings.first().enabledHelpCategories)
+    }
+
+    @Test
+    fun eachHelpCategoryPersistsOnItsOwn() = runTest {
+        val settings = repository("help-each.preferences_pb")
+        HelpCategory.entries.forEach { category ->
+            settings.setAllHelpCategories(true)
+            settings.setHelpCategory(category, false)
+            assertEquals(HelpCategory.entries.toSet() - category, settings.settings.first().enabledHelpCategories)
+        }
+        settings.setAllHelpCategories(false)
+        settings.setHelpCategory(HelpCategory.PRIVACY, true)
+        assertEquals(setOf(HelpCategory.PRIVACY), settings.settings.first().enabledHelpCategories)
+    }
+
+    @Test
+    fun setAllHelpCategoriesWritesAllFive() = runTest {
+        val settings = repository("help-all.preferences_pb")
+        settings.setAllHelpCategories(false)
+        assertEquals(emptySet<HelpCategory>(), settings.settings.first().enabledHelpCategories)
+        settings.setAllHelpCategories(true)
+        assertEquals(HelpCategory.entries.toSet(), settings.settings.first().enabledHelpCategories)
+    }
+
+    @Test
+    fun helpCategoriesAreRestoredByANewRepositoryOnTheSameStore() = runTest {
+        val store = PreferenceDataStoreFactory.create(scope = dataStoreScope) {
+            File(temporaryFolder.root, "help-restore.preferences_pb")
+        }
+        SettingsRepository(store).apply {
+            setHelpCategory(HelpCategory.STATUSES, false)
+            setHelpCategory(HelpCategory.PROCESSES, false)
+        }
+        assertEquals(
+            setOf(HelpCategory.FINANCIAL_CONCEPTS, HelpCategory.FIELDS, HelpCategory.PRIVACY),
+            SettingsRepository(store).settings.first().enabledHelpCategories,
+        )
     }
 }

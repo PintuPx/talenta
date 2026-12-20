@@ -21,7 +21,11 @@ import com.homebudget.app.data.db.InvestmentValueSnapshot
 import com.homebudget.app.data.db.LocalEntityReferences
 import com.homebudget.app.data.db.MemberSnapshot
 import com.homebudget.app.data.db.MonthLockSnapshot
+import com.homebudget.app.data.db.RecurringCycleSnapshot
+import com.homebudget.app.data.db.RecurringPauseSnapshot
+import com.homebudget.app.data.db.RecurringRuleMemberSnapshot
 import com.homebudget.app.data.db.RecurringRuleSnapshot
+import com.homebudget.app.data.db.RecurringRuleVersionSnapshot
 import com.homebudget.app.data.db.TransactionSnapshot
 import com.homebudget.app.data.db.TransactionMemberSnapshot
 import com.homebudget.app.data.db.TransactionMemberEntity
@@ -33,6 +37,8 @@ import com.homebudget.app.domain.money.MoneyFormatter
 import com.homebudget.app.domain.model.AccountType
 import com.homebudget.app.domain.model.CategoryKind
 import com.homebudget.app.domain.model.TransactionType
+import com.homebudget.app.domain.money.Money
+import com.homebudget.app.domain.recurring.RepeatingHistoryTypes
 import com.homebudget.app.domain.review.AdminReviewRepository as AdminReviewRepositoryContract
 import com.homebudget.app.domain.review.AdminReviewRequest
 import com.homebudget.app.domain.review.ApproveOutcome
@@ -86,10 +92,10 @@ class RoomAdminReviewRepository @Inject constructor(
                     .labelled(optionLabels.getValue(request.entityType to request.entityUid))
                 val displayedChanges = changes.map {
                     ProposedChange(it.field.asFieldLabel(), it.oldValue, it.newValue, it.field)
-                } + if (request.kind == "MAKE_PRIVATE") {
-                    listOf(ProposedChange("Space", "Shared", "Private", "isPrivate"))
-                } else {
-                    emptyList()
+                } + when (request.kind) {
+                    "MAKE_PRIVATE" -> listOf(ProposedChange("Space", "Shared", "Private", "isPrivate"))
+                    "MAKE_SHARED" -> listOf(ProposedChange("Space", "Private", "Shared", "isPrivate"))
+                    else -> emptyList()
                 }
                 AdminReviewRequest(
                     id = request.id,
@@ -207,9 +213,13 @@ class RoomAdminReviewRepository @Inject constructor(
         val pending = versions.getPendingForEntity(entityType, entityUid)
         if (pending.isEmpty()) return null
         val makePrivate = pending.all { it.kind == "MAKE_PRIVATE" }
-        if (pending.any { (it.kind == "MAKE_PRIVATE") != makePrivate }) {
+        val makeShared = pending.all { it.kind == "MAKE_SHARED" }
+        if (pending.any { (it.kind == "MAKE_PRIVATE") != makePrivate } ||
+            pending.any { (it.kind == "MAKE_SHARED") != makeShared }
+        ) {
             throw IntegrityException("Review these space changes separately.")
         }
+        if (makeShared) return approveMakeShared(entityType, entityUid, pending)
         val latest = versions.latestApproved(entityType, entityUid)
         val pendingBases = pending.associateWith { request ->
             if (request.baseVersion == 0) JsonObject(emptyMap())
@@ -290,7 +300,7 @@ class RoomAdminReviewRepository @Inject constructor(
                         kind = "MAKE_PRIVATE",
                         deleted = true,
                         snapshot = tombstone(entityUid),
-                        snapshotFormat = 1,
+                        snapshotFormat = historySnapshotFormat(entityType),
                         authorId = identity.memberId,
                         authorName = identity.displayName,
                         createdAt = decisionTime,
@@ -312,7 +322,7 @@ class RoomAdminReviewRepository @Inject constructor(
                         kind = "MAKE_PRIVATE",
                         deleted = false,
                         snapshot = approvedSnapshot,
-                        snapshotFormat = 1,
+                        snapshotFormat = historySnapshotFormat(entityType),
                         authorId = identity.memberId,
                         authorName = identity.displayName,
                         createdAt = decisionTime,
@@ -339,7 +349,7 @@ class RoomAdminReviewRepository @Inject constructor(
                         },
                         deleted = onlyDeletes,
                         snapshot = approvedSnapshot,
-                        snapshotFormat = 1,
+                        snapshotFormat = historySnapshotFormat(entityType),
                         authorId = identity.memberId,
                         authorName = identity.displayName,
                         createdAt = decisionTime,
@@ -353,6 +363,81 @@ class RoomAdminReviewRepository @Inject constructor(
             }
         }
         return photo
+    }
+
+    /**
+     * A Reviewer's move of a private entry to the shared space (D3.13). The row becomes shared as the request
+     * says; History gets the shared version and a tombstone in the private space, as an Admin's own move writes.
+     */
+    private suspend fun approveMakeShared(
+        entityType: String,
+        entityUid: String,
+        pending: List<EntityVersionEntity>,
+    ): String? {
+        val identity = writer.currentIdentity()
+        val request = pending.maxByOrNull { it.id } ?: return null
+        val sharedBase = versions.maxApprovedVersion(entityType, entityUid)
+        val privateBase = versions.latestApprovedForSpace(entityType, entityUid, true)?.version ?: 0
+        val decisionTime = clock.millis()
+        writer.applySystem {
+            val approvedSnapshot = applySnapshot(
+                entityType, entityUid, request.snapshot, deleted = false, fromPrivate = true,
+            )
+            pending.forEach { moved ->
+                versions.update(
+                    moved.copy(
+                        status = "APPROVED",
+                        kind = "MERGED_REQUEST",
+                        decidedBy = identity.memberId,
+                        decidedAt = decisionTime,
+                        decisionNote = "Moved to shared",
+                    ),
+                )
+            }
+            versions.insert(
+                EntityVersionEntity(
+                    entityType = entityType,
+                    entityUid = entityUid,
+                    version = sharedBase + 1,
+                    status = "APPROVED",
+                    baseVersion = sharedBase,
+                    kind = "MAKE_SHARED",
+                    deleted = false,
+                    snapshot = approvedSnapshot,
+                    snapshotFormat = historySnapshotFormat(entityType),
+                    authorId = request.authorId,
+                    authorName = request.authorName,
+                    createdAt = decisionTime,
+                    decidedBy = identity.memberId,
+                    decidedAt = decisionTime,
+                    decisionNote = "Moved to shared",
+                    isPrivate = false,
+                    eventUid = UUID.randomUUID().toString(),
+                ),
+            )
+            versions.insert(
+                EntityVersionEntity(
+                    entityType = entityType,
+                    entityUid = entityUid,
+                    version = privateBase + 1,
+                    status = "APPROVED",
+                    baseVersion = privateBase,
+                    kind = "MAKE_SHARED",
+                    deleted = true,
+                    snapshot = tombstone(entityUid),
+                    snapshotFormat = historySnapshotFormat(entityType),
+                    authorId = request.authorId,
+                    authorName = request.authorName,
+                    createdAt = decisionTime,
+                    decidedBy = identity.memberId,
+                    decidedAt = decisionTime,
+                    decisionNote = "Moved to shared",
+                    isPrivate = true,
+                    eventUid = UUID.randomUUID().toString(),
+                ),
+            )
+        }
+        return null
     }
 
     /**
@@ -483,6 +568,8 @@ class RoomAdminReviewRepository @Inject constructor(
         snapshotJson: String,
         deleted: Boolean,
         allowPrivate: Boolean = false,
+        /** The row is private now and the snapshot moves it to the shared space (an approved MAKE_SHARED). */
+        fromPrivate: Boolean = false,
     ): String {
         val accounts = db.accountDao().getAll()
         val categories = db.categoryDao().getAll()
@@ -499,7 +586,7 @@ class RoomAdminReviewRepository @Inject constructor(
                 val snapshot = snapshotCodec.decodeFromString<AccountSnapshot>(snapshotJson)
                 requireSpaceChangeUid(snapshot.uid, entityUid, snapshot.isPrivate, allowPrivate)
                 val old = accounts.firstOrNull { it.uid == entityUid }
-                old?.let { requireSharedRow(it.isPrivate) }
+                old?.let { requireSharedRow(it.isPrivate && !fromPrivate) }
                 val oldInvestment = old?.takeIf { it.type == AccountType.INVESTMENT }
                 if (
                     allowPrivate &&
@@ -523,6 +610,7 @@ class RoomAdminReviewRepository @Inject constructor(
                         throw IntegrityException("An account with income or expense history cannot become an investment account.")
                     }
                 }
+                if (!deleted) requireCardFields(snapshot, accounts.map { it.uid to it.isPrivate })
                 if (deleted) old?.let { db.accountDao().delete(it.id) }
                 else if (old == null) {
                     val id = db.accountDao().insert(snapshot.toEntity())
@@ -549,7 +637,7 @@ class RoomAdminReviewRepository @Inject constructor(
                 val snapshot = snapshotCodec.decodeFromString<TransactionSnapshot>(snapshotJson)
                 requireSpaceChangeUid(snapshot.uid, entityUid, snapshot.isPrivate, allowPrivate)
                 val old = db.transactionDao().getAll().firstOrNull { it.uid == entityUid }
-                old?.let { requireSharedRow(it.isPrivate) }
+                old?.let { requireSharedRow(it.isPrivate && !fromPrivate) }
                 // Lines (v6) are deleted with their transaction (CASCADE) and written with it here.
                 if (deleted) old?.let {
                     db.transactionDao().delete(it.id)
@@ -577,7 +665,7 @@ class RoomAdminReviewRepository @Inject constructor(
                 }
                 requireSpaceChangeUid(snapshot.uid, entityUid, snapshot.isPrivate, allowPrivate)
                 val old = bills.firstOrNull { it.uid == entityUid }
-                old?.let { requireSharedRow(it.isPrivate) }
+                old?.let { requireSharedRow(it.isPrivate && !fromPrivate) }
                 if (!deleted) {
                     // The same checks as saving a bill (BillRepository.writeBill), since a member's own
                     // checks don't run again here.
@@ -607,12 +695,12 @@ class RoomAdminReviewRepository @Inject constructor(
                 requireEntityUid(snapshot.uid, entityUid)
                 val old = db.billDao().getAllItems().firstOrNull { it.uid == entityUid }
                 old?.let { item ->
-                    bills.firstOrNull { it.id == item.billId }?.let { requireSharedRow(it.isPrivate) }
+                    bills.firstOrNull { it.id == item.billId }?.let { requireSharedRow(it.isPrivate && !fromPrivate) }
                 }
                 if (!deleted) {
                     val targetBillId = localRefs.billIdsByUid[snapshot.billUid]
                         ?: throw IntegrityException("The bill for this line is unavailable")
-                    bills.firstOrNull { it.id == targetBillId }?.let { requireSharedRow(it.isPrivate) }
+                    bills.firstOrNull { it.id == targetBillId }?.let { requireSharedRow(it.isPrivate && !fromPrivate) }
                 }
                 if (deleted) old?.let { db.billDao().deleteItem(it.id) }
                 else if (old == null) {
@@ -627,7 +715,7 @@ class RoomAdminReviewRepository @Inject constructor(
                 val snapshot = snapshotCodec.decodeFromString<BudgetSnapshot>(snapshotJson)
                 requireSpaceChangeUid(snapshot.uid, entityUid, snapshot.isPrivate, allowPrivate)
                 val old = db.budgetDao().getAll().firstOrNull { it.uid == entityUid }
-                old?.let { requireSharedRow(it.isPrivate) }
+                old?.let { requireSharedRow(it.isPrivate && !fromPrivate) }
                 if (deleted) old?.let { db.budgetDao().delete(it.id) }
                 else if (old == null) {
                     val id = db.budgetDao().insert(snapshot.toEntity(localRefs))
@@ -637,18 +725,106 @@ class RoomAdminReviewRepository @Inject constructor(
                     return snapshotCodec.encodeToString(snapshot.copy(id = old.id))
                 }
             }
-            "recurring_rule" -> {
+            RepeatingHistoryTypes.RULE -> {
+                val old = recurring.firstOrNull { it.uid == entityUid }
+                old?.let { requireSharedRow(it.isPrivate && !fromPrivate) }
+                val isHeader = (Json.parseToJsonElement(snapshotJson) as? JsonObject)?.containsKey("executionMode") == true
+                if (!isHeader) {
+                    // A request written before the repeating rule was rebuilt (format 1): it can still be deleted,
+                    // but not applied as a change to the new rule.
+                    if (!deleted) {
+                        throw IntegrityException("This request was made before repeating transactions changed. Reject it and ask for it again.")
+                    }
+                    old?.let { db.recurringDao().delete(it.id) }
+                    return snapshotJson
+                }
                 val snapshot = snapshotCodec.decodeFromString<RecurringRuleSnapshot>(snapshotJson)
                 requireSpaceChangeUid(snapshot.uid, entityUid, snapshot.isPrivate, allowPrivate)
-                val old = recurring.firstOrNull { it.uid == entityUid }
-                old?.let { requireSharedRow(it.isPrivate) }
-                if (deleted) old?.let { db.recurringDao().delete(it.id) }
+                // A rule is deleted by setting deletedAt and endCycle (cycles and entries stay); only a snapshot
+                // without them is a real removal.
+                if (deleted && snapshot.deletedAt == null) old?.let { db.recurringDao().delete(it.id) }
                 else if (old == null) {
-                    val id = db.recurringDao().insert(snapshot.toEntity(localRefs))
+                    val id = db.recurringDao().insert(snapshot.toEntity(id = 0))
                     return snapshotCodec.encodeToString(snapshot.copy(id = id))
                 } else {
-                    db.recurringDao().update(snapshot.toEntity(localRefs, old.id))
+                    db.recurringDao().update(snapshot.toEntity(old.id))
                     return snapshotCodec.encodeToString(snapshot.copy(id = old.id))
+                }
+            }
+            RepeatingHistoryTypes.VERSION -> {
+                val snapshot = snapshotCodec.decodeFromString<RecurringRuleVersionSnapshot>(snapshotJson)
+                requireEntityUid(snapshot.uid, entityUid)
+                val old = db.recurringDao().getVersionByUid(entityUid)
+                val rule = recurring.firstOrNull { it.uid == snapshot.ruleUid }
+                    ?: if (deleted) null else throw IntegrityException("Approve the repeating transaction first.")
+                rule?.let { requireSharedRow(it.isPrivate && !fromPrivate) }
+                if (!deleted) {
+                    // A shared rule never uses a private account (checked again here: the member's checks don't rerun).
+                    listOfNotNull(snapshot.accountUid, snapshot.toAccountUid).forEach { uid ->
+                        val account = accounts.firstOrNull { it.uid == uid }
+                            ?: throw IntegrityException("An account of this repeating transaction is missing.")
+                        if (account.isPrivate && !fromPrivate && rule?.isPrivate != true) {
+                            throw IntegrityException("A shared repeating transaction can't use a private account.")
+                        }
+                    }
+                }
+                if (deleted) old?.let { db.recurringDao().deleteVersion(it.id) }
+                else if (old == null) {
+                    val id = db.recurringDao().insertVersion(snapshot.toEntity(localRefs, id = 0))
+                    return snapshotCodec.encodeToString(snapshot.copy(id = id))
+                } else {
+                    db.recurringDao().updateVersion(snapshot.toEntity(localRefs, old.id))
+                    return snapshotCodec.encodeToString(snapshot.copy(id = old.id))
+                }
+            }
+            RepeatingHistoryTypes.CYCLE -> {
+                val snapshot = snapshotCodec.decodeFromString<RecurringCycleSnapshot>(snapshotJson)
+                requireEntityUid(snapshot.uid, entityUid)
+                val old = db.recurringDao().getCycleByUid(entityUid)
+                val rule = recurring.firstOrNull { it.uid == snapshot.ruleUid }
+                    ?: if (deleted) null else throw IntegrityException("Approve the repeating transaction first.")
+                rule?.let { requireSharedRow(it.isPrivate && !fromPrivate) }
+                if (deleted) old?.let { db.recurringDao().deleteCycle(it.id) }
+                else if (old == null) {
+                    val id = db.recurringDao().insertCycle(snapshot.toEntity(localRefs, id = 0))
+                    return snapshotCodec.encodeToString(snapshot.copy(id = id))
+                } else {
+                    db.recurringDao().updateCycle(snapshot.toEntity(localRefs, old.id))
+                    return snapshotCodec.encodeToString(snapshot.copy(id = old.id))
+                }
+            }
+            RepeatingHistoryTypes.PAUSE -> {
+                val snapshot = snapshotCodec.decodeFromString<RecurringPauseSnapshot>(snapshotJson)
+                requireEntityUid(snapshot.uid, entityUid)
+                val old = db.recurringDao().getPauseByUid(entityUid)
+                val rule = recurring.firstOrNull { it.uid == snapshot.ruleUid }
+                    ?: if (deleted) null else throw IntegrityException("Approve the repeating transaction first.")
+                rule?.let { requireSharedRow(it.isPrivate && !fromPrivate) }
+                if (deleted) old?.let { db.recurringDao().deletePause(it.id) }
+                else if (old == null) {
+                    val id = db.recurringDao().insertPause(snapshot.toEntity(localRefs, id = 0))
+                    return snapshotCodec.encodeToString(snapshot.copy(id = id))
+                } else {
+                    db.recurringDao().updatePause(snapshot.toEntity(localRefs, old.id))
+                    return snapshotCodec.encodeToString(snapshot.copy(id = old.id))
+                }
+            }
+            RepeatingHistoryTypes.MEMBER -> {
+                val snapshot = snapshotCodec.decodeFromString<RecurringRuleMemberSnapshot>(snapshotJson)
+                requireSpaceChangeUid(snapshot.uid, entityUid, snapshot.isPrivate, allowPrivate)
+                val old = db.recurringDao().getMemberByUid(entityUid)
+                old?.let { requireSharedRow(it.isPrivate && !fromPrivate) }
+                if (deleted) old?.let { db.recurringDao().deleteMember(it.id) }
+                else {
+                    if (recurring.none { it.uid == snapshot.ruleUid }) {
+                        throw IntegrityException("Approve the repeating transaction first.")
+                    }
+                    if (db.familyAllocationDao().getPerson(snapshot.personUid) == null) {
+                        throw IntegrityException("This person is no longer available.")
+                    }
+                    // The DAO has no update: replace the row, keeping its uid.
+                    old?.let { db.recurringDao().deleteMember(it.id) }
+                    db.recurringDao().insertMember(snapshot.toEntity())
                 }
             }
             "item_rule" -> {
@@ -716,7 +892,7 @@ class RoomAdminReviewRepository @Inject constructor(
                 val snapshot = snapshotCodec.decodeFromString<TransactionMemberSnapshot>(snapshotJson)
                 requireSpaceChangeUid(snapshot.uid, entityUid, snapshot.isPrivate, allowPrivate)
                 val old = db.familyAllocationDao().getTransactionMember(entityUid)
-                old?.let { requireSharedRow(it.isPrivate) }
+                old?.let { requireSharedRow(it.isPrivate && !fromPrivate) }
                 if (deleted) old?.let { db.familyAllocationDao().deleteTransactionMember(it.id) }
                 else if (old == null) {
                     // A share whose expense is not there (yet) would be an orphan row.
@@ -732,7 +908,7 @@ class RoomAdminReviewRepository @Inject constructor(
                 val snapshot = snapshotCodec.decodeFromString<InvestmentValueSnapshot>(snapshotJson)
                 requireSpaceChangeUid(snapshot.uid, entityUid, snapshot.isPrivate, allowPrivate)
                 val old = db.investmentValueDao().getAll().firstOrNull { it.uid == entityUid }
-                old?.let { requireSharedRow(it.isPrivate) }
+                old?.let { requireSharedRow(it.isPrivate && !fromPrivate) }
                 if (deleted) old?.let { db.investmentValueDao().delete(it.id) }
                 else if (old == null) {
                     val id = db.investmentValueDao().insert(snapshot.toEntity(localRefs))
@@ -756,8 +932,13 @@ class RoomAdminReviewRepository @Inject constructor(
         db.billDao().getAll().forEach { labels[it.uid] = it.merchant.ifBlank { "Bill ${it.id}" } }
         db.billDao().getAllItems().forEach { labels[it.uid] = it.description }
         db.budgetDao().getAll().forEach { labels[it.uid] = "Budget ${it.month}" }
+        // A repeating transaction is named after its latest version's payee or note.
+        val latestVersions = db.recurringDao().getAllVersions().groupBy { it.ruleId }
+            .mapValues { (_, list) -> list.maxByOrNull { it.effectiveFromCycle } }
         db.recurringDao().getAll().forEach {
-            labels[it.uid] = it.payee.ifBlank { it.note.ifBlank { "Repeating transaction ${it.id}" } }
+            val latest = latestVersions[it.id]
+            labels[it.uid] = latest?.payee?.ifBlank { latest.note }?.takeIf(String::isNotBlank)
+                ?: "Repeating transaction ${it.id}"
         }
         db.itemRuleDao().getAll().forEach { labels[it.uid] = it.key }
         db.memberDao().getAll().forEach { labels[it.memberId] = it.name }
@@ -854,7 +1035,7 @@ class RoomAdminReviewRepository @Inject constructor(
 
     private fun label(version: EntityVersionEntity, uidLabels: Map<String, String>): String {
         val snapshot = parseObject(version.snapshot)
-        val value = listOf("name", "merchant", "payee", "description", "note", "key", "month", "memberId", "accountUid")
+        val value = listOf("name", "merchant", "payee", "description", "note", "key", "month", "memberId", "accountUid", "ruleUid", "personUid")
             .firstNotNullOfOrNull {
                 snapshot[it]?.display(it, uidLabels)?.takeIf(String::isNotBlank)
             }
@@ -874,6 +1055,10 @@ class RoomAdminReviewRepository @Inject constructor(
         "parentUid" -> "Parent category"
         "billUid" -> "Bill"
         "recurringUid" -> "Repeating transaction"
+        "defaultPaymentAccountUid" -> "Default payment account"
+        "paymentDueDays" -> "Payment due after"
+        "ruleUid" -> "Repeating transaction"
+        "personUid" -> "Person"
         "memberId" -> "Member"
         ExpenseLinesText.FIELD -> ExpenseLinesText.LABEL
         else -> replace(Regex("([a-z])([A-Z])"), "$1 $2")
@@ -960,6 +1145,36 @@ class RoomAdminReviewRepository @Inject constructor(
                 amount = stored.amount, quantityMilli = stored.quantityMilli, unit = stored.unit,
                 systemAdded = stored.systemAdded,
             )
+        }
+    }
+
+    /**
+     * The card rules of saving an account, checked again at approval: card fields only on a credit card, a limit
+     * of 1..MAX, a statement day of 1..31 with a due period of 0..60 days (both or none), and a default payment
+     * account that exists, is another account and is shared.
+     */
+    private fun requireCardFields(snapshot: AccountSnapshot, accounts: List<Pair<String, Boolean>>) {
+        val hasCardFields = snapshot.creditLimit != null || snapshot.balanceDate != null ||
+            snapshot.statementDay != null || snapshot.paymentDueDays != null || snapshot.defaultPaymentAccountUid != null
+        if (snapshot.type != AccountType.CREDIT_CARD.name) {
+            if (hasCardFields) throw IntegrityException("Only a credit card has card settings.")
+            return
+        }
+        snapshot.creditLimit?.let {
+            if (it !in 1..Money.MAX_AMOUNT) throw IntegrityException("The credit limit is out of range.")
+        }
+        if ((snapshot.statementDay == null) != (snapshot.paymentDueDays == null)) {
+            throw IntegrityException("Set both the statement day and the payment due days, or neither.")
+        }
+        snapshot.statementDay?.let { if (it !in 1..31) throw IntegrityException("The statement day must be 1 to 31.") }
+        snapshot.paymentDueDays?.let { if (it !in 0..60) throw IntegrityException("The payment due days must be 0 to 60.") }
+        snapshot.defaultPaymentAccountUid?.let { uid ->
+            val target = accounts.firstOrNull { it.first == uid }
+                ?: throw IntegrityException("The default payment account is missing.")
+            if (uid == snapshot.uid) throw IntegrityException("A card can't be its own default payment account.")
+            if (target.second && !snapshot.isPrivate) {
+                throw IntegrityException("A shared card can't use a private default payment account.")
+            }
         }
     }
 

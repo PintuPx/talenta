@@ -1,5 +1,6 @@
 package com.homebudget.app.domain.bugreport
 
+import com.homebudget.app.domain.AppVersionLabel
 import kotlinx.serialization.Serializable
 
 /** A bug report the user is writing or has saved. Only text the user typed; never app data. */
@@ -46,7 +47,7 @@ object BugReportFormatter {
         section("What happened", draft.whatHappened)
         section("Steps", draft.steps)
         section("Expected", draft.expected)
-        appendLine("App: ${info.appVersionName} (${info.appVersionCode})")
+        appendLine("Version: ${AppVersionLabel.short(info.appVersionName, info.appVersionCode)}")
         appendLine("Android: ${info.androidRelease} (SDK ${info.sdk})")
         append("Phone: ${info.manufacturer} ${info.model}")
         if (draft.includeCrashReport && crashText != null) {

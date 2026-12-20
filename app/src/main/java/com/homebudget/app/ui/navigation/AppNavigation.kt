@@ -41,12 +41,16 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.homebudget.app.FeatureFlags
 import com.homebudget.app.domain.model.TransactionType
+import com.homebudget.app.ui.accounts.ACCOUNT_HANDOFF
+import com.homebudget.app.ui.accounts.AccountEditorHandoff
+import com.homebudget.app.ui.accounts.AccountGroup
 import com.homebudget.app.ui.accounts.AccountsScreen
+import com.homebudget.app.ui.accounts.card.CardSetupScreen
 import com.homebudget.app.ui.adminreview.AdminReviewScreen
 import com.homebudget.app.ui.bills.BillReviewScreen
 import com.homebudget.app.ui.bills.BillsScreen
 import com.homebudget.app.ui.budgets.BudgetsScreen
-import com.homebudget.app.ui.recurring.RecurringScreen
+import com.homebudget.app.ui.recurring.RepeatingCalendarScreen
 import com.homebudget.app.ui.reports.ReportsScreen
 import com.homebudget.app.ui.categories.CategoriesScreen
 import com.homebudget.app.ui.common.UserMessages
@@ -64,6 +68,7 @@ import com.homebudget.app.ui.history.EntryHistoryScreen
 import com.homebudget.app.ui.monthclose.MonthCloseScreen
 import com.homebudget.app.ui.bugreport.BugReportEditScreen
 import com.homebudget.app.ui.bugreport.BugReportListScreen
+import com.homebudget.app.ui.settings.BackupAndDataScreen
 import com.homebudget.app.ui.settings.PrivacyScreen
 import com.homebudget.app.ui.settings.SettingsScreen
 import com.homebudget.app.ui.transactions.TransactionListScreen
@@ -84,6 +89,8 @@ const val CREATED_CATEGORY_KEY = "createdCategoryId"
 /** Set on the screen below the bill review when the review closes, so a bill expense reloads from the database. */
 const val BILL_CHANGED_KEY = "billChanged"
 @Serializable object PrivacyRoute
+/** The Backup and data page under Settings (M050-27); its rows come with the Settings regroup (A9.4). */
+@Serializable object BackupAndDataRoute
 @Serializable object BugReportsRoute
 @Serializable data class BugReportEditRoute(val id: String = "")
 @Serializable object ReportsRoute
@@ -119,7 +126,27 @@ const val BILL_CHANGED_KEY = "billChanged"
     val repeat: Boolean = false,
     /** > 0 opens a new transaction with the entry kept by "Entry discarded - Restore" (see DiscardedEntryStore). */
     val restoreToken: Long = 0,
+    /** > 0 opens Record payment for that credit card (a transfer to it; 0.5.0 row 227). */
+    val cardPaymentFor: Long = 0,
+    /**
+     * > 0 opens Raise transaction for cycle [raiseCycle] of that repeating transaction (row 236, M050-20): prefilled
+     * from the cycle's version and the rule's active people, type locked, Repeat hidden, saved with
+     * `RecurringRepository.saveForCycle`. A transfer to a credit card opens in Record payment mode with the rule's
+     * source account (D2.7); the date is the due date when it is today or past and its month is open, else today (Q5, D3.11).
+     */
+    val raiseRuleId: Long = 0,
+    /** The cycle to raise; read only when [raiseRuleId] > 0 (cycle 0 is a real cycle). */
+    val raiseCycle: Int = 0,
 )
+
+/** Drill-in list of one Accounts group ([com.homebudget.app.ui.accounts.AccountGroup] name; M050-14). */
+@Serializable data class AccountGroupRoute(val group: String)
+
+/**
+ * Credit card setup (row 226, M050-09). [id] > 0 edits that card; [handoff] is an
+ * [com.homebudget.app.ui.accounts.AccountEditorHandoff] JSON carried from the account dialog ("" = none).
+ */
+@Serializable data class CardSetupRoute(val id: Long = 0, val handoff: String = "")
 
 private data class TopLevel(val label: String, val icon: ImageVector, val route: Any, val routeClass: KClass<*>)
 
@@ -135,6 +162,7 @@ private val topLevels = listOf(
 fun AppRoot(
     userMessages: UserMessages,
     discardedEntries: DiscardedEntryStore,
+    navigationRequests: NavigationRequests,
     privateMode: Boolean,
     onTurnOffPrivateMode: () -> Unit,
     onRequestPrivateMode: () -> Unit,
@@ -143,10 +171,22 @@ fun AppRoot(
     val snackbar = remember { SnackbarHostState() }
     val backStack by nav.currentBackStackEntryAsState()
     val destination = backStack?.destination
-    val showBottomBar = topLevels.any { tl -> destination?.hierarchy?.any { it.hasRoute(tl.routeClass) } == true }
+    // One account's transactions (opened from Accounts, M050-14) is a drill-in screen with its own Back: no bottom bar.
+    val isAccountDrillIn = backStack != null && destination?.hasRoute(TransactionsRoute::class) == true &&
+        backStack?.toRoute<TransactionsRoute>()?.accountId.let { it != null && it != 0L }
+    val showBottomBar = !isAccountDrillIn &&
+        topLevels.any { tl -> destination?.hierarchy?.any { it.hasRoute(tl.routeClass) } == true }
 
     LaunchedEffect(discardedEntries) {
         discardedEntries.restoreRequests.collect { token -> nav.navigate(EditTransactionRoute(restoreToken = token)) }
+    }
+
+    LaunchedEffect(navigationRequests) {
+        navigationRequests.requests.collect { request ->
+            when (request) {
+                NavigationRequest.RepeatingCalendar -> nav.navigate(RecurringRoute) { launchSingleTop = true }
+            }
+        }
     }
 
     LaunchedEffect(userMessages) {
@@ -237,8 +277,39 @@ fun AppRoot(
                     } else null,
                 )
             }
-            composable<AccountsRoute> {
-                AccountsScreen(onOpenAccount = { id -> nav.navigate(TransactionsRoute(accountId = id)) })
+            composable<AccountsRoute> { entry ->
+                val handoff by entry.savedStateHandle.getStateFlow<String?>(ACCOUNT_HANDOFF, null).collectAsStateWithLifecycle()
+                AccountsScreen(
+                    onOpenAccount = { id -> nav.navigate(TransactionsRoute(accountId = id)) },
+                    onOpenGroup = { g -> nav.navigate(AccountGroupRoute(g.name)) },
+                    onOpenCard = { id -> nav.navigate(CardSetupRoute(id = id)) },
+                    onNewCard = { json -> nav.navigate(CardSetupRoute(id = AccountEditorHandoff.decode(json)?.id ?: 0, handoff = json)) },
+                    onRecordPayment = { id -> nav.navigate(EditTransactionRoute(type = TransactionType.TRANSFER.name, cardPaymentFor = id)) },
+                    accountHandoff = handoff,
+                    onAccountHandoffHandled = { entry.savedStateHandle.remove<String>(ACCOUNT_HANDOFF) },
+                )
+            }
+            composable<AccountGroupRoute> { entry ->
+                val handoff by entry.savedStateHandle.getStateFlow<String?>(ACCOUNT_HANDOFF, null).collectAsStateWithLifecycle()
+                AccountsScreen(
+                    onOpenAccount = { id -> nav.navigate(TransactionsRoute(accountId = id)) },
+                    group = AccountGroup.fromRoute(entry.toRoute<AccountGroupRoute>().group),
+                    onBack = { nav.popBackStack() },
+                    onOpenCard = { id -> nav.navigate(CardSetupRoute(id = id)) },
+                    onNewCard = { json -> nav.navigate(CardSetupRoute(id = AccountEditorHandoff.decode(json)?.id ?: 0, handoff = json)) },
+                    onRecordPayment = { id -> nav.navigate(EditTransactionRoute(type = TransactionType.TRANSFER.name, cardPaymentFor = id)) },
+                    accountHandoff = handoff,
+                    onAccountHandoffHandled = { entry.savedStateHandle.remove<String>(ACCOUNT_HANDOFF) },
+                )
+            }
+            composable<CardSetupRoute> {
+                CardSetupScreen(
+                    onDone = { nav.popBackStack() },
+                    onTypeChanged = { json ->
+                        nav.previousBackStackEntry?.savedStateHandle?.set(ACCOUNT_HANDOFF, json)
+                        nav.popBackStack()
+                    },
+                )
             }
             composable<SettingsRoute> {
                 SettingsScreen(
@@ -252,6 +323,7 @@ fun AppRoot(
                     onManageFamily = { if (FeatureFlags.FAMILY_SHARING) nav.navigate(FamilySetupRoute) },
                     onManageExpenseMembers = { if (FeatureFlags.FAMILY_EXPENSES) nav.navigate(ExpenseFamilyRoute) },
                     onOpenMonthClose = { nav.navigate(MonthCloseRoute) },
+                    onOpenBackupAndData = { nav.navigate(BackupAndDataRoute) },
                     onOpenMode = { if (FeatureFlags.FAMILY_SHARING) nav.navigate(ModeSettingsRoute) },
                     onRequestPrivateMode = onRequestPrivateMode,
                 )
@@ -297,11 +369,12 @@ fun AppRoot(
             }
             composable<BudgetsRoute> { BudgetsScreen(onBack = { nav.popBackStack() }) }
             composable<RecurringRoute> {
-                RecurringScreen(
+                RepeatingCalendarScreen(
                     onBack = { nav.popBackStack() },
                     onAdd = { nav.navigate(EditTransactionRoute(repeat = true)) },
-                    onOpen = { id -> nav.navigate(EditTransactionRoute(recurringId = id)) },
-                    onScanBill = { nav.navigate(BillsRoute(startWithAdd = true)) },
+                    onEditRule = { id -> nav.navigate(EditTransactionRoute(recurringId = id)) },
+                    onRaise = { ruleId, cycle -> nav.navigate(EditTransactionRoute(raiseRuleId = ruleId, raiseCycle = cycle)) },
+                    onOpenTransaction = { id -> nav.navigate(EditTransactionRoute(id = id)) },
                 )
             }
             composable<CategoriesRoute> {
@@ -313,6 +386,7 @@ fun AppRoot(
                     },
                 )
             }
+            composable<BackupAndDataRoute> { BackupAndDataScreen(onBack = { nav.popBackStack() }) }
             composable<PrivacyRoute> { PrivacyScreen(onBack = { nav.popBackStack() }) }
             composable<BugReportsRoute> {
                 BugReportListScreen(

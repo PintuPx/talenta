@@ -289,6 +289,29 @@ class TransactionListViewModelTest {
     }
 
     @Test
+    fun switchingTheTypeClearsACategoryOfTheOtherKind() {
+        val vm = open()
+        waitFor { vm.state.value.categories.isNotEmpty() }
+        val expense = vm.state.value.categories.first { it.kind == CategoryKind.EXPENSE }.id
+        val income = vm.state.value.categories.first { it.kind == CategoryKind.INCOME }.id
+        fun categoryAfter(category: Long, type: TransactionType?): Long? {
+            vm.setType(null)
+            vm.setCategory(category)
+            waitFor { vm.state.value.filters.categoryId == category && vm.state.value.filters.type == null }
+            vm.setType(type)
+            waitFor { vm.state.value.filters.type == type }
+            return vm.state.value.filters.categoryId
+        }
+
+        assertEquals(expense, categoryAfter(expense, TransactionType.EXPENSE))
+        assertEquals(null, categoryAfter(expense, TransactionType.INCOME))
+        assertEquals(income, categoryAfter(income, TransactionType.INCOME))
+        assertEquals(null, categoryAfter(income, TransactionType.EXPENSE))
+        assertEquals(null, categoryAfter(expense, TransactionType.TRANSFER))
+        assertEquals(income, categoryAfter(income, null))
+    }
+
+    @Test
     fun amountSortingUnderAGroupFilterUsesTheMatchingAmount() {
         val (vegetables, mixed, plain) = seedMixedGroups()
         val vm = open()

@@ -105,7 +105,7 @@ fun TransactionListScreen(
             OutlinedTextField(
                 value = searchText,
                 onValueChange = vm::setQuery,
-                placeholder = { Text("Search notes, payee or category") },
+                placeholder = { Text("Search notes, payee, category or items") },
                 leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
                 trailingIcon = {
                     if (searchText.isNotEmpty()) IconButton(onClick = { vm.setQuery("") }) {

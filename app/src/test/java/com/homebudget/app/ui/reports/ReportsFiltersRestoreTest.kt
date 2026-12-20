@@ -60,6 +60,7 @@ class ReportsFiltersRestoreTest {
     private val noStorage = object : BackupStorage {
         override suspend fun write(target: String, bytes: ByteArray) {}
         override suspend fun read(source: String): ByteArray = ByteArray(0)
+        override suspend fun delete(target: String) {}
     }
 
     @Before

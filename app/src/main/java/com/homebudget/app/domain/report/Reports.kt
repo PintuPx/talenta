@@ -40,11 +40,4 @@ object Reports {
         rollUp: (Long?) -> Long?,
     ): List<CategorySpend> =
         FinanceRules.spendingByCategoryWhere(transactions, range, includePart = { rollUp(it) == mainGroupId })
-
-    /**
-     * Savings rate in whole percent (savings ÷ income), or null when there is no income.
-     * Integer arithmetic, rounded toward zero.
-     */
-    fun savingsRatePercent(income: Long, netExpense: Long): Int? =
-        if (income <= 0) null else ((income - netExpense) * 100 / income).toInt()
 }

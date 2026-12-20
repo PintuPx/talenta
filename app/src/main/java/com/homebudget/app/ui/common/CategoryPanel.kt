@@ -25,6 +25,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Keyboard
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -35,7 +36,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -47,6 +47,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -55,12 +56,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.homebudget.app.domain.category.CategorySearch
 import com.homebudget.app.domain.category.CategorySteps
 import com.homebudget.app.domain.category.CategoryUsage
+import com.homebudget.app.domain.category.categoryNames
 import com.homebudget.app.domain.model.Category
 import com.homebudget.app.domain.model.CategoryKind
 import kotlinx.coroutines.launch
@@ -162,7 +167,7 @@ fun CategoryPanel(
                     IconButton(onClick = { typing = true }, modifier = Modifier.size(48.dp)) {
                         Icon(Icons.Filled.Keyboard, contentDescription = "Type to search")
                     }
-                    if (onManage != null) TextButton(onClick = onManage) { Text("Manage") }
+                    if (onManage != null) ManageCategoriesButton(onManage)
                 }
                 PrimaryTabRow(selectedTabIndex = tab) {
                     Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("Recent") })
@@ -171,33 +176,49 @@ fun CategoryPanel(
                 val empty = if (tab == 0) recent.isEmpty() else defaults.isEmpty()
                 if (empty) {
                     Text(
-                        if (tab == 0) "Nothing used yet in this space" else "No active categories of this type. Use Manage to add one.",
+                        if (tab == 0) "Nothing used yet in this space" else noCategoriesText(canManage = onManage != null),
                         modifier = Modifier.padding(16.dp),
                     )
                 }
                 if (tab == 0) {
                     LazyVerticalGrid(
-                        columns = GridCells.Adaptive(minSize = 88.dp),
+                        columns = GridCells.Adaptive(minSize = categoryTileMinWidth()),
                         contentPadding = PaddingValues(8.dp),
                     ) {
                         gridItems(recent, key = { it.id }) { c ->
                             val selected = c.id == selectedId
-                            val label = panelLabel(c, byId)
+                            val names = categoryNames(c, byId)
                             Column(
                                 Modifier
-                                    .clickable(role = Role.Button, onClickLabel = "Select $label") { onSelect(c) }
+                                    .clickable(role = Role.Button, onClickLabel = "Select ${names.name}") { onSelect(c) }
+                                    .then(
+                                        if (names.main != null) Modifier.semantics {
+                                            contentDescription = names.spoken
+                                            if (selected) this.selected = true
+                                        } else Modifier,
+                                    )
                                     .padding(8.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                             ) {
                                 CategoryBadge(CategoryIcons.of(c.iconKey), Color(c.colorArgb), null, size = if (selected) 52 else 44)
                                 Spacer(Modifier.size(4.dp))
                                 Text(
-                                    (if (selected) "✓ " else "") + label,
+                                    (if (selected) "✓ " else "") + names.name,
                                     style = MaterialTheme.typography.labelMedium,
                                     textAlign = TextAlign.Center,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                 )
+                                names.main?.let { main ->
+                                    Text(
+                                        main,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             }
                         }
                     }
@@ -278,6 +299,17 @@ private fun SearchResults(
         }
     }
 }
+
+/** The header button to the Categories screen, shared by the panel and the sheet. */
+@Composable
+internal fun ManageCategoriesButton(onClick: () -> Unit) {
+    IconButton(onClick = onClick, modifier = Modifier.size(48.dp)) {
+        Icon(Icons.Filled.Settings, contentDescription = "Manage categories")
+    }
+}
+
+internal fun noCategoriesText(canManage: Boolean): String =
+    "No active categories of this type." + if (canManage) " Tap Manage categories to add one." else ""
 
 /** "Main › Group" for a group, just the name for a main group. */
 private fun panelLabel(c: Category, byId: Map<Long, Category>): String {

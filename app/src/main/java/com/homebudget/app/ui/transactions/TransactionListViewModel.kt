@@ -23,6 +23,7 @@ import com.homebudget.app.domain.finance.FinanceRules
 import com.homebudget.app.domain.finance.PeriodSummary
 import com.homebudget.app.domain.model.Account
 import com.homebudget.app.domain.model.Category
+import com.homebudget.app.domain.model.CategoryKind
 import com.homebudget.app.domain.model.Transaction
 import com.homebudget.app.domain.model.TransactionType
 import com.homebudget.app.domain.model.mainGroupId
@@ -258,8 +259,14 @@ class TransactionListViewModel @Inject constructor(
         savedStateHandle[QUERY_SPACE_KEY] = openedInPrivateSpace
     }
     fun setType(t: TransactionType?) = updateFilters {
-        // Clearing type-incompatible category filter avoids an impossible empty combination.
-        val keepCategory = t == null || t != TransactionType.TRANSFER
+        // A category of the other kind would leave the list empty, so switching the type clears it.
+        val kind = state.value.categories.firstOrNull { c -> c.id == it.categoryId }?.kind
+        val keepCategory = when (t) {
+            null -> true
+            TransactionType.EXPENSE -> kind != CategoryKind.INCOME
+            TransactionType.INCOME -> kind != CategoryKind.EXPENSE
+            TransactionType.TRANSFER -> false
+        }
         it.copy(type = t, categoryId = if (keepCategory) it.categoryId else null)
     }
     fun setAccount(id: Long?) = updateFilters { it.copy(accountId = id) }

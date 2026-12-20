@@ -147,6 +147,26 @@ class BugReportStoreTest {
     }
 
     @Test
+    fun refusesEmptyReportAlsoWhenEditing() = runBlocking {
+        val saved = store.save(draft("kept"))
+        val empty = listOf(
+            draft("  "),
+            BugReportDraft(includeCrashReport = true),
+            saved.copy(whatHappened = "\n", includeCrashReport = true),
+        )
+        for (report in empty) {
+            try {
+                store.save(report)
+                fail("expected IntegrityException")
+            } catch (e: IntegrityException) {
+                // expected
+            }
+        }
+        assertEquals(1, store.count())
+        assertEquals("kept", store.get(saved.id)?.whatHappened)
+    }
+
+    @Test
     fun rejectsUnsafeIdAndTooLongField() = runBlocking {
         for (bad in listOf(draft("x", id = "../evil"), draft("x".repeat(BugReportFormatter.MAX_FIELD + 1)))) {
             try {

@@ -20,7 +20,11 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.compose.runtime.CompositionLocalProvider
 import com.homebudget.app.domain.family.ExpensePerson
+import com.homebudget.app.domain.help.HelpCategory
+import com.homebudget.app.domain.help.HelpSelection
+import com.homebudget.app.ui.common.help.LocalEnabledHelpCategories
 import com.homebudget.app.domain.family.ExpensePersonTag
 import com.homebudget.app.domain.family.ExpenseTag
 import com.homebudget.app.domain.model.Account
@@ -58,6 +62,14 @@ class EditTransactionOptionalFieldsTest {
         compose.setContent { HarnessForm(get = { holder.value }, set = { holder.value = it }) }
     }
 
+    private fun showWithHelp(holder: androidx.compose.runtime.MutableState<EditFormState>, enabled: Set<HelpCategory>) {
+        compose.setContent {
+            CompositionLocalProvider(LocalEnabledHelpCategories provides enabled) {
+                HarnessForm(get = { holder.value }, set = { holder.value = it })
+            }
+        }
+    }
+
     private fun bounds(tag: String) = compose.onNodeWithTag(tag).fetchSemanticsNode().boundsInRoot
 
     // Refund row
@@ -88,18 +100,35 @@ class EditTransactionOptionalFieldsTest {
     }
 
     @Test
-    fun infoButtonShowsAndHidesTheExplanationWithoutTurningTheRefundOn() {
+    fun infoButtonOpensAndClosesTheHelpSheetWithoutTurningTheRefundOn() {
         val h = mutableStateOf(expense())
         show(h)
-        compose.onNodeWithTag("refundInfo").assertDoesNotExist()
-        compose.onNodeWithContentDescription("About refunds").performClick()
-        compose.onNodeWithTag("refundInfo").assertExists()
-        compose.onNodeWithText("Money returned to you for a purchase", substring = true).assertExists()
+        compose.onNodeWithTag("helpSheetBody").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Help: Refunds").performClick()
+        compose.onNodeWithTag("helpSheetBody").assertExists()
+        compose.onNodeWithText("Money returned to you for a purchase. It increases the account balance and reduces spending in this group.").assertExists()
         compose.onNodeWithTag("refundRow").assertIsOff()
         assertEquals(false, h.value.isRefund)
 
-        compose.onNodeWithContentDescription("About refunds").performClick()
-        compose.onNodeWithTag("refundInfo").assertDoesNotExist()
+        compose.onNodeWithTag("helpSheetClose").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("helpSheetBody").assertDoesNotExist()
+        assertEquals(false, h.value.isRefund)
+    }
+
+    @Test
+    fun refundHelpIconIsHiddenWhenFinancialConceptsHelpIsOff() {
+        val h = mutableStateOf(expense())
+        showWithHelp(h, HelpSelection.ALL - HelpCategory.FINANCIAL_CONCEPTS)
+        compose.onNodeWithTag("refundRow").assertExists()
+        compose.onNodeWithContentDescription("Help: Refunds").assertDoesNotExist()
+    }
+
+    @Test
+    fun refundHelpIconIsShownWhenFinancialConceptsHelpIsOn() {
+        val h = mutableStateOf(expense())
+        showWithHelp(h, setOf(HelpCategory.FINANCIAL_CONCEPTS))
+        compose.onNodeWithContentDescription("Help: Refunds").assertExists()
     }
 
     @Test
@@ -107,7 +136,7 @@ class EditTransactionOptionalFieldsTest {
         val h = mutableStateOf(expense().copy(isRefund = true, amountText = "250", categoryId = 10))
         show(h)
         compose.onNodeWithTag("refundRow").assertIsOn()
-        compose.onNodeWithContentDescription("About refunds").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Help: Refunds").assertDoesNotExist()
         compose.onNodeWithText("back to Cash and reduces spending in Groceries.", substring = true).assertExists()
         compose.onNodeWithText("Adds ", substring = true).assertExists()
     }
@@ -244,6 +273,8 @@ class EditTransactionOptionalFieldsTest {
         compose.waitForIdle()
         val amountBefore = bounds("amount")
         val categoryBefore = bounds("category")
+        // Without a docked keyboard the operator row sits under the field while it has focus.
+        val rowTop = bounds("operatorRowUnderField").top
         compose.onNodeWithTag("amount").performTextInput("300+50")
         compose.waitForIdle()
 
@@ -255,12 +286,13 @@ class EditTransactionOptionalFieldsTest {
         assertEquals("field height while typing", amountBefore.height, during.height, 0.5f)
         assertEquals("Category position while typing", categoryBefore.top, bounds("category").top, 0.5f)
 
-        // Leaving the field commits the sum; the field is still the same size and Category has not moved.
+        // Leaving the field commits the sum; the field is still the same size and Category takes the row's place.
         compose.onNodeWithTag("payee").performClick()
         compose.waitForIdle()
         compose.runOnIdle { assertEquals("350", h.value.amountText) }
         assertEquals("field height after leaving", amountBefore.height, bounds("amount").height, 0.5f)
-        assertEquals("Category position after leaving", categoryBefore.top, bounds("category").top, 0.5f)
+        compose.onNodeWithTag("operatorRowUnderField").assertDoesNotExist()
+        assertEquals("Category position after leaving", rowTop, bounds("category").top, 0.5f)
     }
 
     // Surviving recreation

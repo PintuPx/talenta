@@ -5,6 +5,11 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.homebudget.app.data.repository.AccountRepository
 import com.homebudget.app.data.repository.IntegrityException
+import com.homebudget.app.data.repository.RuleUse
+import com.homebudget.app.data.repository.RulesUseAccountException
+import com.homebudget.app.data.settings.CurrencyProvider
+import com.homebudget.app.data.settings.DefaultCurrencyProvider
+import com.homebudget.app.data.time.TodayProvider
 import com.homebudget.app.data.settings.SharedSpaceProvider
 import com.homebudget.app.data.settings.Space
 import com.homebudget.app.data.settings.SpaceProvider
@@ -15,12 +20,14 @@ import kotlinx.serialization.Serializable
 import com.homebudget.app.domain.investment.InvestmentRepository
 import com.homebudget.app.domain.finance.FinanceRules
 import com.homebudget.app.domain.model.Account
+import com.homebudget.app.domain.finance.OpeningSign
 import com.homebudget.app.domain.model.AccountType
 import com.homebudget.app.domain.money.AmountExpression
 import com.homebudget.app.domain.money.AmountParseResult
 import com.homebudget.app.domain.money.AmountParser
 import com.homebudget.app.domain.money.ExpressionResult
 import com.homebudget.app.domain.money.Money
+import com.homebudget.app.domain.money.MoneyFormatter
 import com.homebudget.app.ui.common.UserMessages
 import com.homebudget.app.ui.common.amountWarning
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -31,17 +38,62 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.time.LocalDate
 import javax.inject.Inject
 
+/**
+ * One account row. [owed] is set for credit cards only (D2.1: [FinanceRules.cardOwed] of the balance, 0 when nothing is
+ * owed); a positive card balance is "in credit" ([inCredit]). [nextDue] is the forecast payment due date of an
+ * ACTIVE card with a billing cycle (D2.6); [canRecordPayment] is true only for an active card (D2.9).
+ */
 data class AccountWithBalance(
     val account: Account,
     val balance: Long,
     val currentValueMinor: Long? = null,
     val contributionsBalance: Long = balance,
-)
+    val owed: Long? = null,
+    val nextDue: LocalDate? = null,
+    val canRecordPayment: Boolean = false,
+) {
+    /** The amount a card is in credit (positive balance); null for other accounts and for a card that owes or is at 0. */
+    val inCredit: Long? get() = if (owed != null && balance > 0) balance else null
+
+    /**
+     * Investment gain (positive) or loss on the adjusted value (D2.3, D2.5): the balance, which is the saved value
+     * plus the transfers dated after it, minus the ledger ([contributionsBalance]). Null without a saved value.
+     */
+    val gainLoss: Long? get() =
+        if (account.type == AccountType.INVESTMENT && currentValueMinor != null) {
+            FinanceRules.investmentGain(balance, contributionsBalance)
+        } else {
+            null
+        }
+}
+
+/** "3 accounts" / "1 account" for Bank Accounts; "2 cards" / "1 card" for Credit Cards (active accounts only). */
+fun AccountGroup.countText(count: Int): String = when (this) {
+    AccountGroup.BANK -> if (count == 1) "1 account" else "$count accounts"
+    AccountGroup.CARDS -> if (count == 1) "1 card" else "$count cards"
+}
+
+/** Subtitle of a group row with no active account. */
+fun AccountGroup.emptySubtitle(): String = when (this) {
+    AccountGroup.BANK -> "No accounts yet"
+    AccountGroup.CARDS -> "No cards yet"
+}
+
+/** The main screen row of a group: names of its active accounts joined " · " and their count (archived are not counted). */
+data class AccountGroupSummary(val group: AccountGroup, val names: List<String>, val count: Int) {
+    val subtitle: String get() = if (names.isEmpty()) group.emptySubtitle() else names.joinToString(" · ")
+    val countText: String get() = group.countText(count)
+
+    /** What TalkBack reads for the row: "Bank Accounts, 3 accounts". */
+    val spoken: String get() = "${group.title}, $countText"
+}
 
 data class AccountsUiState(
     val loading: Boolean = true,
@@ -51,6 +103,27 @@ data class AccountsUiState(
     val total: Long = 0,
     /** The account chosen with "Set as default"; null while the first-active-account fallback applies. */
     val defaultAccountId: Long? = null,
+) {
+    fun activeIn(group: AccountGroup): List<AccountWithBalance> = active.filter { AccountGroup.of(it.account.type) == group }
+    fun archivedIn(group: AccountGroup): List<AccountWithBalance> = archived.filter { AccountGroup.of(it.account.type) == group }
+
+    /** The group rows of the main screen: always every group, also with no accounts. */
+    val groups: List<AccountGroupSummary>
+        get() = AccountGroup.entries.map { g ->
+            val rows = activeIn(g)
+            AccountGroupSummary(g, rows.map { it.account.name }, rows.size)
+        }
+}
+
+/**
+ * "Move repeating entries?" (M031-04): shown when the type is changed to Investment while [rules] use the account.
+ * [targets] are the accounts they can move to (empty: "Add another account first"); [targetId] is the one picked.
+ */
+data class MoveRulesPrompt(
+    val accountName: String,
+    val rules: List<RuleUse>,
+    val targets: List<Account>,
+    val targetId: Long?,
 )
 
 /**
@@ -85,6 +158,12 @@ internal data class AccountEditorDraft(
     val privateSpace: Boolean = false,
 )
 
+/** The date used when a caller passes no [TodayProvider] (older tests): the system date, read once. The app always injects the real one. */
+private object SystemToday : TodayProvider {
+    override val today: StateFlow<LocalDate> = MutableStateFlow(LocalDate.now()).asStateFlow()
+    override fun tick() = Unit
+}
+
 @HiltViewModel
 class AccountsViewModel @Inject constructor(
     private val repository: AccountRepository,
@@ -92,30 +171,58 @@ class AccountsViewModel @Inject constructor(
     private val userMessages: UserMessages,
     private val savedStateHandle: SavedStateHandle = SavedStateHandle(),
     private val spaceProvider: SpaceProvider = SharedSpaceProvider,
+    private val todayProvider: TodayProvider = SystemToday,
+    private val currencyProvider: CurrencyProvider = DefaultCurrencyProvider,
 ) : ViewModel() {
 
+    /** Today's date for due dates and the value dialog ("Value on <date>"); moves on after midnight. */
+    val today: StateFlow<LocalDate> = todayProvider.today
+
+    /** Decimals the current currency allows in an opening balance (0 or 2, D2.2). */
+    private val fractionDigits: StateFlow<Int> = currencyProvider.currencyCode
+        .map { MoneyFormatter(it).fractionDigits }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, MoneyFormatter(MoneyFormatter.DEFAULT_CURRENCY).fractionDigits)
+
+    private class Loaded(
+        val accounts: List<Account>,
+        val balances: Map<Long, Long>,
+        val ledgerBalances: Map<Long, Long>,
+        val values: Map<Long, Long>,
+        val defaultId: Long?,
+    )
+
     val state: StateFlow<AccountsUiState> = combine(
-        repository.observeAccounts(),
-        repository.observeBalances(),
-        repository.observeLedgerBalances(),
-        investments.observeLatestValues(),
-        repository.storedDefaultAccountId(),
-    ) { accounts, balances, ledgerBalances, values, defaultId ->
-        val latestValues = values.associateBy { it.accountId }
-        val rows = accounts.map { account ->
+        combine(
+            repository.observeAccounts(),
+            repository.observeBalances(),
+            repository.observeLedgerBalances(),
+            investments.observeLatestValues(),
+            repository.storedDefaultAccountId(),
+        ) { accounts, balances, ledgerBalances, values, defaultId ->
+            Loaded(accounts, balances, ledgerBalances, values.associate { it.accountId to it.valueMinor }, defaultId)
+        },
+        todayProvider.today,
+    ) { loaded, day ->
+        val rows = loaded.accounts.map { account ->
+            val balance = loaded.balances[account.id] ?: account.openingBalance
+            val card = account.type == AccountType.CREDIT_CARD
+            val active = !account.archived
             AccountWithBalance(
-                account,
-                balances[account.id] ?: account.openingBalance,
-                latestValues[account.id]?.valueMinor,
-                ledgerBalances[account.id] ?: account.openingBalance,
+                account = account,
+                balance = balance,
+                currentValueMinor = loaded.values[account.id],
+                contributionsBalance = loaded.ledgerBalances[account.id] ?: account.openingBalance,
+                owed = if (card) FinanceRules.cardOwed(balance) else null,
+                nextDue = if (card && active) account.card?.cycle?.let { FinanceRules.nextDueDate(it, day) } else null,
+                canRecordPayment = card && active,
             )
         }
         AccountsUiState(
             loading = false,
             active = rows.filter { !it.account.archived },
             archived = rows.filter { it.account.archived },
-            total = FinanceRules.totalBalance(accounts, balances),
-            defaultAccountId = defaultId,
+            total = FinanceRules.totalBalance(loaded.accounts, loaded.balances),
+            defaultAccountId = loaded.defaultId,
         )
     }
         .catch { emit(AccountsUiState(loading = false, error = "Could not load accounts")) }
@@ -123,6 +230,10 @@ class AccountsViewModel @Inject constructor(
 
     private val _editor = MutableStateFlow<AccountEditorState?>(null)
     val editor: StateFlow<AccountEditorState?> = _editor.asStateFlow()
+
+    /** "Move repeating entries?" (M031-04) while it is showing over the editor; not kept over a rotation (Save shows it again). */
+    private val _movePrompt = MutableStateFlow<MoveRulesPrompt?>(null)
+    val movePrompt: StateFlow<MoveRulesPrompt?> = _movePrompt.asStateFlow()
 
     private fun inPrivateSpace() = spaceProvider.current.value == Space.PRIVATE
 
@@ -143,6 +254,7 @@ class AccountsViewModel @Inject constructor(
 
     private fun setEditor(e: AccountEditorState?) {
         _editor.value = e
+        if (e == null) _movePrompt.value = null
         persistEditor()
     }
 
@@ -218,7 +330,7 @@ class AccountsViewModel @Inject constructor(
     fun startCreate() { openEditor(AccountEditorState()) }
 
     fun startEdit(a: Account) {
-        val shown = if (a.type == AccountType.CREDIT_CARD) -a.openingBalance else a.openingBalance
+        val shown = OpeningSign.shown(a.openingBalance, a.type)
         openEditor(
             AccountEditorState(
                 id = a.id, name = a.name, type = a.type,
@@ -231,15 +343,68 @@ class AccountsViewModel @Inject constructor(
     fun dismissEditor() { setEditor(null) }
     fun updateEditor(transform: (AccountEditorState) -> AccountEditorState) = editEditor(transform)
 
-    /** The opening text as a sum result; empty means 0, as before. */
+    /**
+     * The card screen's Type field picked another type (D2.10): opens the dialog with the typed values. [json] is the
+     * [AccountEditorHandoff] (its opening text is already in the dialog's sign); the caller then calls
+     * `onAccountHandoffHandled`. Unreadable text changes nothing.
+     */
+    fun applyHandoff(json: String?) {
+        val handoff = AccountEditorHandoff.decode(json) ?: return
+        val type = AccountType.entries.firstOrNull { it.name == handoff.type }?.takeIf { it != AccountType.CREDIT_CARD }
+            ?: AccountType.SAVINGS
+        openEditor(
+            AccountEditorState(
+                id = handoff.id, name = handoff.name, type = type, openingText = handoff.openingText,
+                includeInTotal = handoff.includeInTotal, archived = handoff.archived,
+            ),
+        )
+    }
+
+    /**
+     * The Type choice of the dialog. Picking Credit card closes the dialog and returns the [AccountEditorHandoff] JSON
+     * for the card screen (name and typed opening value, re-signed with [resignOpeningText]); while the opening field
+     * holds an invalid or unfinished amount the type stays and the field shows its error. Any other pick sets the type;
+     * leaving a card (an old draft) re-signs the shown value the same way (D2.1). Null = nothing to open.
+     */
+    fun chooseType(type: AccountType): String? {
+        if (closeEditorFromOtherSpace()) return null
+        val e = _editor.value ?: return null
+        if (type == e.type) return null
+        val flipsSign = (type == AccountType.CREDIT_CARD) != (e.type == AccountType.CREDIT_CARD)
+        val openingText = if (flipsSign) {
+            resignOpeningText(e.openingText) ?: run {
+                val message = openingMessage(openingResult(e.openingText)) ?: "Enter a valid amount"
+                setEditor(e.copy(openingError = message))
+                return null
+            }
+        } else {
+            e.openingText
+        }
+        if (type == AccountType.CREDIT_CARD) {
+            val json = AccountEditorHandoff(
+                id = e.id, name = e.name, type = AccountType.CREDIT_CARD.name, openingText = openingText,
+                includeInTotal = e.includeInTotal, archived = e.archived,
+            ).encode()
+            setEditor(null)
+            return json
+        }
+        editEditor { it.copy(type = type, openingText = openingText, openingError = null) }
+        return null
+    }
+
+    /** The opening text as a sum result with the currency's decimals; empty means 0, as before. */
     private fun openingResult(text: String): ExpressionResult =
-        AmountExpression.evaluate(text, allowNegative = true, maxFractionDigits = 2).let {
+        AmountExpression.evaluate(text, allowNegative = true, maxFractionDigits = fractionDigits.value).let {
             if (it is ExpressionResult.Empty) ExpressionResult.Valid(0, rounded = false, wasExpression = false) else it
         }
 
+    /** The message for a refused opening amount; a fraction in a 0-decimal currency has its own wording (D2.2). */
+    private fun openingMessage(result: ExpressionResult): String? =
+        if (result is ExpressionResult.TooManyDecimals && fractionDigits.value == 0) NO_DECIMALS else amountWarning(result, fractionDigits.value)
+
     /** Live warning under the opening balance field; null while a sum is simply unfinished. */
     fun openingTypingWarning(text: String): String? =
-        openingResult(text).let { if (it is ExpressionResult.Unfinished) null else amountWarning(it, 2) }
+        openingResult(text).let { if (it is ExpressionResult.Unfinished) null else openingMessage(it) }
 
     /** Called when the opening balance field is left: a typed sum is replaced by its result. */
     fun commitOpening() = editEditor { e ->
@@ -247,14 +412,31 @@ class AccountsViewModel @Inject constructor(
         if (r is ExpressionResult.Valid && r.wasExpression) e.copy(openingText = Money.toEditableSignedText(r.minor)) else e
     }
 
-    fun saveEditor() {
+    fun saveEditor() = submitEditor(moveRulesTo = null)
+
+    /** Move and change type: saves with the repeating entries moved to the account picked in the prompt. */
+    fun confirmMove() {
+        val target = _movePrompt.value?.targetId ?: return
+        submitEditor(moveRulesTo = target)
+    }
+
+    fun chooseMoveTarget(accountId: Long) { _movePrompt.update { p -> p?.copy(targetId = accountId) } }
+
+    /** Cancel (or OK when there is no other account): the dialog stays open with its typed values and the old type. */
+    fun dismissMovePrompt() { _movePrompt.value = null }
+
+    /** A save (or Move and change type) is running; a second tap is ignored until it ends. */
+    private var submitting = false
+
+    private fun submitEditor(moveRulesTo: Long?) {
+        if (submitting) return
         if (closeEditorFromOtherSpace()) return
         val e = _editor.value ?: return
         val nameError = if (e.name.isBlank()) "Enter a name" else null
         val result = openingResult(e.openingText)
         val entered = (result as? ExpressionResult.Valid)?.minor
         val openingError = when {
-            entered == null -> amountWarning(result, 2)
+            entered == null -> openingMessage(result)
             e.type == AccountType.INVESTMENT && entered < 0 -> "Investment contributions cannot start below zero."
             else -> null
         }
@@ -262,18 +444,39 @@ class AccountsViewModel @Inject constructor(
             setEditor(e.copy(nameError = nameError, openingError = openingError))
             return
         }
-        val opening = if (e.type == AccountType.CREDIT_CARD) -entered else entered
+        val opening = OpeningSign.stored(entered, e.type)
         val archivingDefault = e.archived && !e.isNew && state.value.defaultAccountId == e.id
+        submitting = true
         viewModelScope.launch {
             try {
-                repository.save(Account(e.id, e.name, e.type, opening, e.includeInTotal, e.archived))
+                repository.save(Account(e.id, e.name, e.type, opening, e.includeInTotal, e.archived), moveRulesTo)
                 setEditor(null)
                 userMessages.show(if (e.isNew) "Account added" else "Account updated")
                 if (archivingDefault) _choosingNewDefault.value = true
+            } catch (ex: RulesUseAccountException) {
+                showMovePrompt(e, ex.rules)
             } catch (ex: IntegrityException) {
-                editEditor { it.copy(nameError = ex.message) }
+                _movePrompt.value = null
+                val message = ex.message
+                val aboutOpening = message != null && (
+                    message.startsWith("This currency has no decimals") ||
+                        message.startsWith("Investment contributions") ||
+                        message.startsWith("Opening balance")
+                    )
+                editEditor { if (aboutOpening) it.copy(openingError = message) else it.copy(nameError = message) }
+            } finally {
+                // After a success the editor is already closed, so a late second tap finds nothing to submit.
+                submitting = false
             }
         }
+    }
+
+    /** Lists the entries and the accounts they can move to: active, not Investment, not this account (M031-04). */
+    private suspend fun showMovePrompt(e: AccountEditorState, rules: List<RuleUse>) {
+        val targets = runCatching { repository.observeAccounts().first() }.getOrDefault(emptyList())
+            .filter { !it.archived && it.type != AccountType.INVESTMENT && it.id != e.id }
+        val preferred = state.value.defaultAccountId?.takeIf { id -> targets.any { it.id == id } } ?: targets.firstOrNull()?.id
+        _movePrompt.value = MoveRulesPrompt(e.name.trim(), rules, targets, preferred)
     }
 
     fun deleteEditing() {
@@ -294,7 +497,9 @@ class AccountsViewModel @Inject constructor(
         val valid = (parsed as? AmountParseResult.Valid)?.minor
             ?.takeIf { it in 0L..Money.MAX_AMOUNT }
         if (valid == null) {
-            userMessages.show("Enter a valid investment value.")
+            userMessages.show(
+                if (parsed is AmountParseResult.TooManyDecimals && fractionDigits == 0) NO_DECIMALS else "Enter a valid investment value.",
+            )
             return false
         }
         viewModelScope.launch {
@@ -310,5 +515,6 @@ class AccountsViewModel @Inject constructor(
 
     private companion object {
         const val EDITOR_KEY = "accounts_editor"
+        const val NO_DECIMALS = "This currency has no decimals"
     }
 }

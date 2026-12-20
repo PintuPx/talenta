@@ -10,6 +10,5 @@ class FeatureFlagsTest {
         assertFalse(FeatureFlags.FAMILY_SHARING)
         assertTrue(FeatureFlags.FAMILY_EXPENSES)
         assertTrue(FeatureFlags.INVESTMENTS)
-        assertFalse(FeatureFlags.CHANGING_BILL_AMOUNTS)
     }
 }

@@ -1,7 +1,9 @@
 package com.homebudget.app
 
 import android.content.Context
+import android.content.BroadcastReceiver
 import android.content.Intent
+import android.content.IntentFilter
 import androidx.activity.compose.LocalActivity
 import android.os.Bundle
 import android.view.WindowManager
@@ -33,6 +35,17 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import com.homebudget.app.data.repository.RecurringRepository
+import com.homebudget.app.data.backup.BackupRepository
+import com.homebudget.app.data.time.TodayProvider
+import com.homebudget.app.di.ApplicationScope
+import com.homebudget.app.domain.AppVersionLabel
+import com.homebudget.app.domain.recurring.PostResult
+import com.homebudget.app.ui.common.UserMessage
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CoroutineScope
+import java.time.LocalDate
+import com.homebudget.app.ui.wallet.WalletSnapshot
+import com.homebudget.app.ui.navigation.NavigationRequest
 import com.homebudget.app.data.settings.AppSettings
 import com.homebudget.app.data.settings.AppMode
 import kotlinx.coroutines.flow.drop
@@ -44,7 +57,10 @@ import com.homebudget.app.ui.common.BiometricDeviceAuthenticator
 import com.homebudget.app.ui.common.DeviceAuthResult
 import com.homebudget.app.ui.common.DeviceAuthenticator
 import com.homebudget.app.ui.common.LocalDeviceAuthenticator
+import com.homebudget.app.ui.common.help.LocalEnabledHelpCategories
 import com.homebudget.app.ui.common.LocalMoneyFormatter
+import com.homebudget.app.ui.common.LocalOwnPickerMarker
+import com.homebudget.app.ui.common.OwnPickerMarker
 import com.homebudget.app.ui.common.LoadingState
 import com.homebudget.app.ui.family.AppModeScreen
 import com.homebudget.app.ui.family.FamilyHandOverScreen
@@ -53,6 +69,7 @@ import com.homebudget.app.ui.family.FamilySetupScreen
 import com.homebudget.app.ui.common.UserMessages
 import com.homebudget.app.ui.edit.DiscardedEntryStore
 import com.homebudget.app.ui.navigation.AppRoot
+import com.homebudget.app.ui.navigation.NavigationRequests
 import com.homebudget.app.ui.theme.AppTheme
 import dagger.hilt.android.AndroidEntryPoint
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -71,12 +88,17 @@ import javax.inject.Inject
 
 @AndroidEntryPoint
 class MainActivity : FragmentActivity() {
+    @Inject lateinit var ownPickerMarker: OwnPickerMarker
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val authenticator = BiometricDeviceAuthenticator(this)
         setContent {
-            CompositionLocalProvider(LocalDeviceAuthenticator provides authenticator) {
+            CompositionLocalProvider(
+                LocalDeviceAuthenticator provides authenticator,
+                LocalOwnPickerMarker provides ownPickerMarker,
+            ) {
                 MainContent(authenticator = authenticator)
             }
         }
@@ -90,30 +112,59 @@ class MainViewModel @Inject constructor(
     private val settingsRepository: SettingsRepository,
     val userMessages: UserMessages,
     val discardedEntries: DiscardedEntryStore,
+    val navigationRequests: NavigationRequests,
     private val recurring: RecurringRepository,
+    private val backup: BackupRepository,
+    private val todayProvider: TodayProvider,
+    @ApplicationScope private val appScope: CoroutineScope,
     private val walletLoader: WalletSnapshotLoader,
     private val iconSwitcher: LauncherIconSwitcher,
     private val spaceProvider: SpaceProvider,
+    private val ownPickerMarker: OwnPickerMarker,
     maintenance: DataMaintenanceRepository,
     @ApplicationContext private val appContext: Context,
 ) : ViewModel() {
     val settings: StateFlow<AppSettings?> =
         settingsRepository.settings.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
-    private var posting = false
+    /** Posting runs one at a time; a request during a run queues exactly one follow-up (row 248). */
+    private val postingRun = QueuedRun(viewModelScope) { postDueOnce() }
 
     init {
         viewModelScope.launch { clearDiscardedEntryOnReplacement(maintenance.dataReplacements, discardedEntries) }
+        // An interrupted restore (D4.1, row 240) is finished at start; the app scope lets it end even if this screen goes.
+        appScope.launch {
+            try {
+                backup.resumePendingRestore()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Nothing is logged; the marker stays and the next start tries again.
+            }
+        }
     }
 
-    /** When the app goes to the background: shows the launcher icon and widget for this month's wallet level. */
+    /**
+     * When the app goes to the background: Private mode turns off, and the launcher icon and widget show this month's
+     * wallet level. Both run in the application scope: the screen's own scope is cancelled when the activity finishes,
+     * which used to drop the update (row 247).
+     */
     fun onBackground() {
-        viewModelScope.launch { settingsRepository.setPrivateMode(false) }
-        viewModelScope.launch {
-            val snapshot = runCatching { walletLoader.load() }.getOrNull() ?: return@launch
-            runCatching { iconSwitcher.apply(snapshot.level) }
-            runCatching { WalletWidget.update(appContext, snapshot) }
-        }
+        appScope.launch { applyBackgroundPrivateRule(ownPickerMarker) { settingsRepository.setPrivateMode(false) } }
+        launchWalletUpdate(
+            scope = appScope,
+            load = { walletLoader.load() },
+            applyIcon = { iconSwitcher.apply(it.level) },
+            updateWidget = { WalletWidget.update(appContext, it) },
+        )
+    }
+
+    /** Reads the clock again (app in the foreground, time or time-zone change; row 233). */
+    fun tickToday() = todayProvider.tick()
+
+    /** When the app comes to the foreground: Private mode stays on only if it returns from the app's own picker in time. */
+    fun onForeground() {
+        viewModelScope.launch { applyForegroundPrivateRule(ownPickerMarker) { settingsRepository.setPrivateMode(false) } }
     }
 
     fun turnOffPrivateMode() {
@@ -135,23 +186,110 @@ class MainViewModel @Inject constructor(
     }
 
     /** Adds repeating transactions that have become due. Called whenever the app comes to the foreground. */
-    fun postDueRecurring() {
-        if (posting) return
-        posting = true
-        viewModelScope.launch {
+    fun postDueRecurring() = postingRun.request()
+
+    private suspend fun postDueOnce() {
+        val today = todayProvider.today.value
+        val result = recurring.postDue(today)
+        showPostResult(result, today, settingsRepository, userMessages, navigationRequests)
+    }
+}
+
+/**
+ * Runs [body] one at a time. A [request] during a run does not start a second run at once and is not lost: the
+ * running one loops once more when it ends (row 248: Private mode turned on during the shared run still gets its
+ * own run). Call [request] from one thread (the main thread). A failing run is skipped; the next request runs again.
+ */
+internal class QueuedRun(private val scope: CoroutineScope, private val body: suspend () -> Unit) {
+    private var running = false
+    private var again = false
+
+    fun request() {
+        if (running) {
+            again = true
+            return
+        }
+        running = true
+        scope.launch {
             try {
-                val n = recurring.postDue()
-                if (n > 0) userMessages.show("Added $n repeating transaction${if (n == 1) "" else "s"}")
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                // E.g. the space changed mid-run (app sent to the background); that rule's database
-                // transaction rolled back and it is posted on the next run. Nothing is logged.
+                do {
+                    again = false
+                    try {
+                        body()
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        // E.g. the space changed mid-run (app sent to the background); that rule's database
+                        // transaction rolled back and it is posted on the next run. Nothing is logged.
+                    }
+                } while (again)
             } finally {
-                posting = false
+                running = false
+                again = false
             }
         }
     }
+}
+
+/** Exactly one is singular, every other count (including 0) is plural. */
+internal fun repeatingAddedText(count: Int): String =
+    if (count == 1) "1 repeating transaction added" else "$count repeating transactions added"
+
+/** Exactly one is singular, every other count (including 0) is plural. */
+internal fun repeatingDueText(count: Int): String =
+    if (count == 1) "1 repeating entry is due" else "$count repeating entries are due"
+
+/**
+ * Tells the person what a posting run did: "1 repeating transaction added" / "N repeating transactions added" for Automatically add, and, once per
+ * day, "N repeating entries are due" with **Review** (opens the calendar on today; D3.7, Q4).
+ */
+internal suspend fun showPostResult(
+    result: PostResult,
+    today: LocalDate,
+    settings: SettingsRepository,
+    messages: UserMessages,
+    navigation: NavigationRequests,
+) {
+    if (result.posted > 0) {
+        messages.show(repeatingAddedText(result.posted))
+    }
+    if (result.due > 0 && settings.repeatingDueShownOn() != today) {
+        settings.setRepeatingDueShownOn(today)
+        messages.show(UserMessage(repeatingDueText(result.due), actionLabel = "Review") { navigation.open(NavigationRequest.RepeatingCalendar) })
+    }
+}
+
+/** Loads the wallet snapshot and applies it to the launcher icon and the widget, in [scope]; a failing step is skipped. */
+internal fun launchWalletUpdate(
+    scope: CoroutineScope,
+    load: suspend () -> WalletSnapshot,
+    applyIcon: (WalletSnapshot) -> Unit,
+    updateWidget: (WalletSnapshot) -> Unit,
+): kotlinx.coroutines.Job = scope.launch {
+    val snapshot = try {
+        load()
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        return@launch
+    }
+    runCatching { applyIcon(snapshot) }
+    runCatching { updateWidget(snapshot) }
+}
+
+/** The activity stopped: Private mode turns off unless an app-owned picker is open (see [OwnPickerMarker]). */
+internal suspend fun applyBackgroundPrivateRule(marker: OwnPickerMarker, turnOff: suspend () -> Unit) {
+    if (!marker.isActive()) turnOff()
+}
+
+/**
+ * The activity started: a picker mark that is still valid is kept for the result that follows; any other
+ * start (limit passed, screen went off, normal launch) turns Private mode off. The mark is cleared either way.
+ */
+internal suspend fun applyForegroundPrivateRule(marker: OwnPickerMarker, turnOff: suspend () -> Unit) {
+    val returnedInTime = marker.isActive()
+    marker.clear()
+    if (!returnedInTime) turnOff()
 }
 
 /** After a backup restore or Clear all data, the discarded entry's ids are stale, so it is dropped. */
@@ -182,9 +320,26 @@ private fun MainContent(
         }
         onDispose { activityWindow?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE) }
     }
+    val context = LocalContext.current
     LifecycleStartEffect(vm) {
+        // Time, time zone or date set while the app is started: today may have changed (row 233). The actions are
+        // documented on android.content.Intent (developer.android.com/reference/android/content/Intent).
+        val clockChanged = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) = vm.tickToday()
+        }
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_TIME_CHANGED)
+            addAction(Intent.ACTION_TIMEZONE_CHANGED)
+            addAction(Intent.ACTION_DATE_CHANGED)
+        }
+        ContextCompat.registerReceiver(context, clockChanged, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        vm.onForeground()
+        vm.tickToday()
         vm.postDueRecurring()
-        onStopOrDispose { vm.onBackground() }
+        onStopOrDispose {
+            runCatching { context.unregisterReceiver(clockChanged) }
+            vm.onBackground()
+        }
     }
     val dark = when (currentSettings.themeMode) {
         ThemeMode.SYSTEM -> isSystemInDarkTheme()
@@ -224,7 +379,10 @@ private fun MainContent(
         return
     }
     AppTheme(darkTheme = dark) {
-        CompositionLocalProvider(LocalMoneyFormatter provides formatter) {
+        CompositionLocalProvider(
+            LocalMoneyFormatter provides formatter,
+            LocalEnabledHelpCategories provides currentSettings.enabledHelpCategories,
+        ) {
             when (firstLaunchFamilyScreen) {
                 FirstLaunchFamilyScreen.SETUP -> FamilySetupScreen(
                     onBack = { firstLaunchFamilyScreen = null },
@@ -240,6 +398,7 @@ private fun MainContent(
                 null -> AppRoot(
                     userMessages = vm.userMessages,
                     discardedEntries = vm.discardedEntries,
+                    navigationRequests = vm.navigationRequests,
                     privateMode = currentSettings.privateMode,
                     onTurnOffPrivateMode = vm::turnOffPrivateMode,
                     onRequestPrivateMode = requestPrivateMode,
@@ -303,7 +462,7 @@ private fun CrashReportPrompt() {
         },
         dismissButton = {
             Row {
-                val issue = BugReport.issueUrl(BuildConfig.ISSUES_URL, "Crash in ${BuildConfig.VERSION_NAME}", BugReport.body(BuildConfig.VERSION_NAME, text))
+                val issue = BugReport.issueUrl(BuildConfig.ISSUES_URL, "Crash in ${BuildConfig.VERSION_NAME}", BugReport.body(AppVersionLabel.short(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE.toLong()), text))
                 if (issue != null) {
                     TextButton(onClick = {
                         runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, issue.toUri())) }

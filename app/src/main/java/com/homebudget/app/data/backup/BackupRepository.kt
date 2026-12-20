@@ -1,6 +1,7 @@
 package com.homebudget.app.data.backup
 
 import android.content.Context
+import android.provider.DocumentsContract
 import androidx.core.net.toUri
 import androidx.room.withTransaction
 import com.homebudget.app.data.bill.BillImageStore
@@ -16,11 +17,25 @@ import com.homebudget.app.data.db.ItemRuleEntity
 import com.homebudget.app.data.db.InvestmentValueEntity
 import com.homebudget.app.data.db.MemberEntity
 import com.homebudget.app.data.db.MonthLockEntity
+import com.homebudget.app.data.db.RecurringCycleEntity
+import com.homebudget.app.data.db.RecurringPauseEntity
 import com.homebudget.app.data.db.RecurringRuleEntity
+import com.homebudget.app.data.db.RecurringRuleMemberEntity
+import com.homebudget.app.data.db.RecurringRuleVersionEntity
 import com.homebudget.app.data.db.SnapshotReferences
 import com.homebudget.app.data.db.TransactionMemberEntity
 import com.homebudget.app.data.db.toSnapshot
 import com.homebudget.app.domain.backup.BackupRecurringRule
+import com.homebudget.app.domain.backup.BackupRecurringRuleMember
+import com.homebudget.app.domain.backup.BackupRuleCycle
+import com.homebudget.app.domain.backup.BackupRulePause
+import com.homebudget.app.domain.backup.BackupRuleVersion
+import com.homebudget.app.domain.recurring.AmountMode
+import com.homebudget.app.domain.recurring.CycleState
+import com.homebudget.app.domain.recurring.ExecutionMode
+import com.homebudget.app.domain.recurring.LegacyRule
+import com.homebudget.app.domain.recurring.LegacyRuleMapping
+import com.homebudget.app.domain.recurring.RepeatingHistoryTypes
 import com.homebudget.app.domain.model.Frequency
 import com.homebudget.app.data.repository.DataMaintenanceRepository
 import com.homebudget.app.data.repository.VersionedWriter
@@ -56,14 +71,21 @@ import com.homebudget.app.domain.backup.BackupValidator
 import com.homebudget.app.domain.model.AccountType
 import com.homebudget.app.domain.model.CategoryKind
 import com.homebudget.app.domain.model.TransactionType
+import com.homebudget.app.domain.money.MoneyFormatter
+import com.homebudget.app.di.IoDispatcher
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
+import java.io.FileNotFoundException
 import java.io.IOException
+import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.temporal.ChronoUnit
 import java.time.Clock
@@ -96,9 +118,48 @@ class SafBackupStorage @Inject constructor(
             buffer.toByteArray()
         }
     }
+
+    /** Deletes the document; a document that no longer exists is not an error. */
+    override suspend fun delete(target: String) {
+        withContext(Dispatchers.IO) {
+            val uri = target.toUri()
+            try {
+                DocumentsContract.deleteDocument(context.contentResolver, uri)
+            } catch (e: FileNotFoundException) {
+                // Already gone.
+            } catch (e: IllegalArgumentException) {
+                // Not a document URI: delete it through the provider's own delete.
+                context.contentResolver.delete(uri, null, null)
+            }
+        }
+    }
 }
 
-data class ImportSummary(val accounts: Int, val categories: Int, val transactions: Int)
+/**
+ * What a restore did. [legacyRules]: the file was format 9 or older and had repeating transactions, which now ask
+ * first (Q13: the success message adds "Repeating transactions now ask first.").
+ */
+data class ImportSummary(
+    val accounts: Int,
+    val categories: Int,
+    val transactions: Int,
+    val legacyRules: Boolean = false,
+)
+
+/** Result of [BackupRepository.exportTo] (rows 229, 234; D4.4). */
+sealed interface ExportResult {
+    /** The backup was written: [transactions] entries, [sizeBytes] bytes. */
+    data class Saved(val transactions: Int, val sizeBytes: Int) : ExportResult {
+        /** Above 80 % of [BackupCodec.MAX_BYTES]: the success message also gives the size (D4.4). */
+        val nearLimit: Boolean get() = sizeBytes.toLong() * 5 > BackupCodec.MAX_BYTES.toLong() * 4
+    }
+
+    /** Larger than [BackupCodec.MAX_BYTES] ([sizeBytes]); nothing was written. */
+    data class TooLarge(val sizeBytes: Int) : ExportResult
+
+    /** Writing failed; any half-written file was deleted. [reason] is user-presentable. */
+    data class Failed(val reason: String) : ExportResult
+}
 
 @Singleton
 class BackupRepository @Inject constructor(
@@ -108,6 +169,8 @@ class BackupRepository @Inject constructor(
     private val clock: Clock,
     private val billImages: BillImageStore,
     private val writer: VersionedWriter,
+    /** 0.5.0 rows 234, 240: encode, decode, validation and image checks run here (A4.3). */
+    @IoDispatcher private val io: CoroutineDispatcher = Dispatchers.IO,
 ) {
     private val snapshotJson = Json { encodeDefaults = true }
 
@@ -117,11 +180,20 @@ class BackupRepository @Inject constructor(
         return db.withTransaction {
             val accountUids = db.accountDao().getAll().associate { it.id to it.uid }
             val linesByTransaction = db.expenseLineDao().getAll().groupBy { it.transactionId }
+            val versionsByRule = db.recurringDao().getAllVersions().groupBy { it.ruleId }
+            val cyclesByRule = db.recurringDao().getAllCycles().groupBy { it.ruleId }
+            val pausesByRule = db.recurringDao().getAllPauses().groupBy { it.ruleId }
             BackupFile(
                 exportedAtEpochMillis = clock.millis(),
                 currencyCode = currency,
                 accounts = db.accountDao().getAll().map {
-                    BackupAccount(it.id, it.name, it.type.name, it.openingBalance, it.includeInTotal, it.archived, it.sortOrder, it.createdAt, it.updatedAt, it.uid, it.isPrivate)
+                    BackupAccount(
+                        it.id, it.name, it.type.name, it.openingBalance, it.includeInTotal, it.archived, it.sortOrder, it.createdAt, it.updatedAt, it.uid, it.isPrivate,
+                        creditLimit = it.creditLimit,
+                        balanceDate = it.balanceDate?.let { at -> FloatingTime.fromStored(at).toLocalDate().toString() },
+                        statementDay = it.statementDay, paymentDueDays = it.paymentDueDays,
+                        defaultPaymentAccountUid = it.defaultPaymentAccountUid,
+                    )
                 },
                 categories = db.categoryDao().getAll().map {
                     BackupCategory(it.id, it.name, it.kind.name, it.iconKey, it.colorArgb, it.sortOrder, it.active, it.createdAt, it.updatedAt, it.parentId, it.uid)
@@ -134,6 +206,7 @@ class BackupRepository @Inject constructor(
                         note = it.note, payee = it.payee, createdAt = it.createdAt, updatedAt = it.updatedAt,
                         billId = it.billId, recurringId = it.recurringId,
                         uid = it.uid, isPrivate = it.isPrivate,
+                        recurringCycle = it.recurringCycle,
                         lines = linesByTransaction[it.id].orEmpty().map { line ->
                             BackupExpenseLine(
                                 id = line.id, uid = line.uid, position = line.position, item = line.item,
@@ -143,16 +216,19 @@ class BackupRepository @Inject constructor(
                         },
                     )
                 },
-                recurringRules = db.recurringDao().getAll().map {
+                recurringRules = db.recurringDao().getAll().map { rule ->
                     BackupRecurringRule(
-                        id = it.id, type = it.type.name, amount = it.amount, accountId = it.accountId,
-                        toAccountId = it.toAccountId, categoryId = it.categoryId, isRefund = it.isRefund,
-                        note = it.note, payee = it.payee, frequency = it.frequency.name, interval = it.interval,
-                        startAt = FloatingTime.fromStored(it.startAt).truncatedTo(ChronoUnit.SECONDS).toString(),
-                        postedCount = it.postedCount, active = it.active, createdAt = it.createdAt, updatedAt = it.updatedAt,
-                        uid = it.uid, isPrivate = it.isPrivate,
-                        amountChanges = it.amountChanges,
+                        id = rule.id, createdAt = rule.createdAt, updatedAt = rule.updatedAt,
+                        uid = rule.uid, isPrivate = rule.isPrivate,
+                        executionMode = rule.executionMode.name, trackedFromCycle = rule.trackedFromCycle,
+                        deletedAt = rule.deletedAt, endCycle = rule.endCycle,
+                        versions = versionsByRule[rule.id].orEmpty().map { it.toBackup() },
+                        cycles = cyclesByRule[rule.id].orEmpty().map { it.toBackup() },
+                        pauses = pausesByRule[rule.id].orEmpty().map { it.toBackup() },
                     )
+                },
+                recurringRuleMembers = db.recurringDao().getAllMembers().map {
+                    BackupRecurringRuleMember(it.id, it.uid, it.ruleUid, it.personUid, it.isPrivate)
                 },
                 budgets = db.budgetDao().getAll().map { BackupBudget(it.id, it.month, it.categoryId, it.limitAmount, it.uid, it.isPrivate) },
                 bills = db.billDao().getAll().map {
@@ -195,22 +271,99 @@ class BackupRepository @Inject constructor(
         }
     }
 
-    suspend fun exportTo(target: String): Int {
+    /**
+     * Writes a backup of all data to [target]. The size is checked before writing (over [BackupCodec.MAX_BYTES] ->
+     * [ExportResult.TooLarge], nothing written, so a restore of the same file can never be refused for size); every
+     * write error becomes [ExportResult.Failed] after the half-written file is deleted (rows 229, 234).
+     */
+    suspend fun exportTo(target: String): ExportResult {
         val snapshot = createSnapshot()
-        storage.write(target, BackupCodec.encode(snapshot))
-        return snapshot.transactions.size
+        // The validator is the restore contract: a snapshot it refuses would make an unrestorable backup, so nothing is written.
+        withContext(io) { BackupValidator.validate(snapshot) }?.let {
+            return ExportResult.Failed("The backup was not created because it could not be restored: $it")
+        }
+        val bytes = withContext(io) { BackupCodec.encode(snapshot) }
+        return writeBackup(bytes, snapshot.transactions.size, target)
     }
 
-    /** Reads and fully validates a backup. The database is not modified. */
+    /**
+     * The size in bytes of the backup [exportTo] would write now (the same snapshot, encoded the same way, on the IO
+     * dispatcher), or null when it cannot be worked out. Nothing is written; never a guess (D4.4).
+     */
+    suspend fun estimateExportSize(): Int? =
+        try {
+            val snapshot = createSnapshot()
+            withContext(io) { BackupCodec.encode(snapshot) }.size
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
+
+    /** Deletes the empty file the system picker created for an export that did not run (row 249). Best effort. */
+    suspend fun discardUnusedFile(target: String) = deleteQuietly(target)
+
+    /** The size check and the write of an encoded backup; separate from [exportTo] so both can be tested without a 50 MB database. */
+    internal suspend fun writeBackup(bytes: ByteArray, transactions: Int, target: String): ExportResult {
+        if (bytes.size > BackupCodec.MAX_BYTES) return ExportResult.TooLarge(bytes.size)
+        try {
+            storage.write(target, bytes)
+        } catch (e: CancellationException) {
+            withContext(NonCancellable) { deleteQuietly(target) }
+            throw e
+        } catch (e: Exception) {
+            deleteQuietly(target)
+            val reason = if (e is SecurityException) {
+                "Permission to write the file was denied"
+            } else {
+                "The backup could not be written. Choose another location and try again."
+            }
+            return ExportResult.Failed(reason)
+        }
+        return ExportResult.Saved(transactions, bytes.size)
+    }
+
+    /** Best effort: the half-written file is only a leftover; a failing delete must not hide the write error. */
+    private suspend fun deleteQuietly(target: String) {
+        try {
+            storage.delete(target)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Nothing more can be done for this file.
+        }
+    }
+
+    /**
+     * At start-up (D4.1, row 240): when [SettingsRepository.pendingRestoreCurrency] is still set, a restore replaced
+     * the data but was interrupted before the currency was set; sets that currency, then clears the marker.
+     */
+    suspend fun resumePendingRestore() {
+        val code = settings.pendingRestoreCurrency() ?: return
+        if (code in MoneyFormatter.SUPPORTED) settings.setCurrency(code)
+        settings.setPendingRestoreCurrency(null)
+    }
+
+    /** Reads and fully validates a backup. The database is not modified; any failure is an [BackupDecodeResult.Invalid]. */
     suspend fun inspect(source: String): BackupDecodeResult {
         val bytes = try {
             storage.read(source)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: IOException) {
             return BackupDecodeResult.Invalid(e.message ?: "The file could not be read")
         } catch (e: SecurityException) {
             return BackupDecodeResult.Invalid("Permission to read the file was denied")
+        } catch (e: Exception) {
+            return BackupDecodeResult.Invalid("Cannot restore from this file")
         }
-        return BackupCodec.decode(bytes, BackupValidator::validate)
+        return try {
+            withContext(io) { BackupCodec.decode(bytes, BackupValidator::validate) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            BackupDecodeResult.Invalid("Cannot restore from this file")
+        }
     }
 
     /**
@@ -220,7 +373,7 @@ class BackupRepository @Inject constructor(
      */
     // REVIEW: backups include private data and Family restores replace both current rows and history.
     suspend fun restore(file: BackupFile): ImportSummary {
-        BackupValidator.validate(file)?.let { throw IllegalArgumentException(it) }
+        withContext(io) { BackupValidator.validate(file) }?.let { throw IllegalArgumentException(it) }
         val settingsAtRestore = settings.settings.first()
         val existingMembers = db.memberDao().getAll()
         val familyAdmin = if (settingsAtRestore.appMode == AppMode.SHARED) {
@@ -237,22 +390,30 @@ class BackupRepository @Inject constructor(
             throw IllegalArgumentException("This backup does not belong to this Family")
         }
 
+        val legacyRules = file.formatVersion < 10
         val withUids = file.withRestorableUids()
         // Photos are not in the backup; keep a bill's photo reference only if that file exists here.
         // Before v9 a photo was the only sign of a scan (as in the v6 migration); decided before the
         // photo reference may be dropped, so the bill stays scanned without its photo.
-        val bills = withUids.bills.map {
-            it.copy(
-                scanned = if (file.formatVersion >= 9) it.scanned else it.imageFile != null,
-                imageFile = it.imageFile?.takeIf { name -> billImages.file(name) != null },
-            )
+        val bills = withContext(io) {
+            withUids.bills.map {
+                it.copy(
+                    scanned = if (file.formatVersion >= 9) it.scanned else it.imageFile != null,
+                    imageFile = it.imageFile?.takeIf { name -> billImages.file(name) != null },
+                )
+            }
         }
+        val ruleRows = restoredRuleRows(withUids.recurringRules, legacyRules)
+        val accountIdsByUid = withUids.accounts.associate { it.uid to it.id }
         val members = if (file.formatVersion >= 5) {
             withUids.members.map { it.toEntity() }
         } else {
             existingMembers
         }
-        writer.applySystem {
+        // D4.1: the marker goes first, so a restore interrupted after the commit still gets its currency at start-up.
+        settings.setPendingRestoreCurrency(file.currencyCode)
+        try {
+          writer.applySystem {
             db.withTransaction {
                 DataMaintenanceRepository.deleteAllRows(db)
                 db.accountDao().insertAll(withUids.accounts.map {
@@ -261,6 +422,10 @@ class BackupRepository @Inject constructor(
                         openingBalance = it.openingBalance, includeInTotal = it.includeInTotal,
                         archived = it.archived, sortOrder = it.sortOrder, createdAt = it.createdAt,
                         updatedAt = it.updatedAt, uid = it.uid, isPrivate = it.isPrivate,
+                        creditLimit = it.creditLimit,
+                        balanceDate = it.balanceDate?.let { d -> FloatingTime.toStored(LocalDate.parse(d).atStartOfDay()) },
+                        statementDay = it.statementDay, paymentDueDays = it.paymentDueDays,
+                        defaultPaymentAccountUid = it.defaultPaymentAccountUid,
                     )
                 })
                 // Main groups before groups so the parent foreign key is satisfied.
@@ -282,23 +447,17 @@ class BackupRepository @Inject constructor(
                         keepUntil = it.keepUntil?.let { at -> FloatingTime.toStored(LocalDateTime.parse(at)) },
                     )
                 })
-                db.recurringDao().insertAll(withUids.recurringRules.map {
-                    RecurringRuleEntity(
-                        id = it.id, type = TransactionType.valueOf(it.type), amount = it.amount, accountId = it.accountId,
-                        toAccountId = it.toAccountId, categoryId = it.categoryId, isRefund = it.isRefund,
-                        note = it.note, payee = it.payee, frequency = Frequency.valueOf(it.frequency), interval = it.interval,
-                        startAt = FloatingTime.toStored(LocalDateTime.parse(it.startAt)), postedCount = it.postedCount,
-                        active = it.active, createdAt = it.createdAt, updatedAt = it.updatedAt,
-                        uid = it.uid, isPrivate = it.isPrivate, amountChanges = it.amountChanges,
-                    )
-                })
+                db.recurringDao().insertAll(ruleRows.rules)
+                db.recurringDao().insertVersions(ruleRows.versions)
+                db.recurringDao().insertCycles(ruleRows.cycles)
+                db.recurringDao().insertPauses(ruleRows.pauses)
                 db.transactionDao().insertAll(withUids.transactions.map {
                     TransactionEntity(
                         id = it.id, type = TransactionType.valueOf(it.type), amount = it.amount, accountId = it.accountId,
                         toAccountId = it.toAccountId, categoryId = it.categoryId, isRefund = it.isRefund,
                         occurredAt = FloatingTime.toStored(LocalDateTime.parse(it.occurredAtIso)),
                         note = it.note, payee = it.payee, createdAt = it.createdAt, updatedAt = it.updatedAt,
-                        billId = it.billId, recurringId = it.recurringId,
+                        billId = it.billId, recurringId = it.recurringId, recurringCycle = it.recurringCycle,
                         uid = it.uid, isPrivate = it.isPrivate,
                     )
                 })
@@ -345,8 +504,12 @@ class BackupRepository @Inject constructor(
                         )
                     })
                 }
+                if (file.formatVersion >= 10) {
+                    db.recurringDao().insertMembers(withUids.recurringRuleMembers.map {
+                        RecurringRuleMemberEntity(it.id, it.uid, it.ruleUid, it.personUid, it.isPrivate)
+                    })
+                }
                 if (file.formatVersion >= 7) {
-                    val accountIdsByUid = withUids.accounts.associate { it.uid to it.id }
                     db.investmentValueDao().insertAll(withUids.investmentValues.map { value ->
                         InvestmentValueEntity(
                             id = value.id,
@@ -385,12 +548,21 @@ class BackupRepository @Inject constructor(
                     db.entityVersionDao().insertAll(buildInitialVersions())
                 }
             }
+          }
+        } catch (e: Throwable) {
+            // Rolled back: nothing was replaced, so no currency is pending.
+            withContext(NonCancellable) { settings.setPendingRestoreCurrency(null) }
+            throw e
         }
         // Every row was replaced (and committed): pending Undo and the discarded entry hold ids of the old data.
         DataMaintenanceRepository.markDataReplaced(db)
-        billImages.deleteAllExcept(bills.mapNotNullTo(HashSet()) { it.imageFile })
+        withContext(io) { billImages.deleteAllExcept(bills.mapNotNullTo(HashSet()) { it.imageFile }) }
         settings.setCurrency(file.currencyCode)
-        return ImportSummary(withUids.accounts.size, withUids.categories.size, withUids.transactions.size)
+        settings.setPendingRestoreCurrency(null)
+        return ImportSummary(
+            withUids.accounts.size, withUids.categories.size, withUids.transactions.size,
+            legacyRules = legacyRules && withUids.recurringRules.isNotEmpty(),
+        )
     }
 
     private fun BackupFile.withRestorableUids(): BackupFile {
@@ -424,6 +596,11 @@ class BackupRepository @Inject constructor(
         val categories = db.categoryDao().getAll()
         val bills = db.billDao().getAll()
         val recurring = db.recurringDao().getAll()
+        val ruleVersions = db.recurringDao().getAllVersions()
+        val ruleCycles = db.recurringDao().getAllCycles()
+        val rulePauses = db.recurringDao().getAllPauses()
+        val ruleMembers = db.recurringDao().getAllMembers()
+        val privateRuleIds = recurring.filter { it.isPrivate }.map { it.id }.toSet()
         val references = SnapshotReferences(
             accountUidsById = accounts.associate { it.id to it.uid },
             categoryUidsById = categories.associate { it.id to it.uid },
@@ -431,7 +608,7 @@ class BackupRepository @Inject constructor(
             recurringRuleUidsById = recurring.associate { it.id to it.uid },
         )
         val versions = mutableListOf<EntityVersionEntity>()
-        fun add(type: String, uid: String, json: String, private: Boolean = false) {
+        fun add(type: String, uid: String, json: String, private: Boolean = false, format: Int = 1) {
             versions += EntityVersionEntity(
                 entityType = type,
                 entityUid = uid,
@@ -441,7 +618,7 @@ class BackupRepository @Inject constructor(
                 kind = "ADD",
                 deleted = false,
                 snapshot = json,
-                snapshotFormat = 1,
+                snapshotFormat = format,
                 authorId = "me",
                 authorName = "You",
                 createdAt = clock.millis(),
@@ -464,7 +641,19 @@ class BackupRepository @Inject constructor(
             add("budget", it.uid, snapshotJson.encodeToString(it.toSnapshot(references)), it.isPrivate)
         }
         recurring.forEach {
-            add("recurring_rule", it.uid, snapshotJson.encodeToString(it.toSnapshot(references)), it.isPrivate)
+            add(RepeatingHistoryTypes.RULE, it.uid, snapshotJson.encodeToString(it.toSnapshot()), it.isPrivate, RepeatingHistoryTypes.RULE_FORMAT)
+        }
+        ruleVersions.forEach {
+            add(RepeatingHistoryTypes.VERSION, it.uid, snapshotJson.encodeToString(it.toSnapshot(references)), it.ruleId in privateRuleIds)
+        }
+        ruleCycles.forEach {
+            add(RepeatingHistoryTypes.CYCLE, it.uid, snapshotJson.encodeToString(it.toSnapshot(references)), it.ruleId in privateRuleIds)
+        }
+        rulePauses.forEach {
+            add(RepeatingHistoryTypes.PAUSE, it.uid, snapshotJson.encodeToString(it.toSnapshot(references)), it.ruleId in privateRuleIds)
+        }
+        ruleMembers.forEach {
+            add(RepeatingHistoryTypes.MEMBER, it.uid, snapshotJson.encodeToString(it.toSnapshot()), it.isPrivate)
         }
         db.itemRuleDao().getAll().forEach {
             add("item_rule", it.uid, snapshotJson.encodeToString(it.toSnapshot(references)))
@@ -563,3 +752,98 @@ private fun BackupMember.toEntity() = MemberEntity(
     syncFormat = syncFormat,
     lastSeenAt = lastSeenAt,
 )
+
+private fun RecurringRuleVersionEntity.toBackup() = BackupRuleVersion(
+    id = id, uid = uid, effectiveFromCycle = effectiveFromCycle, type = type.name, amountMode = amountMode.name,
+    amount = amount, accountId = accountId, toAccountId = toAccountId, categoryId = categoryId, isRefund = isRefund,
+    note = note, payee = payee, frequency = frequency.name, interval = interval,
+    startAt = FloatingTime.fromStored(startAt).truncatedTo(ChronoUnit.SECONDS).toString(),
+    billOffsetDays = billOffsetDays, anchorCycle = anchorCycle, createdAt = createdAt,
+)
+
+private fun RecurringCycleEntity.toBackup() = BackupRuleCycle(id, uid, cycle, state.name, createdAt, updatedAt)
+
+private fun RecurringPauseEntity.toBackup() = BackupRulePause(id, uid, fromCycle, toCycle, pausedAt, resumedAt)
+
+private fun derivedUid(kind: String, parentUid: String): String =
+    UUID.nameUUIDFromBytes("$kind:$parentUid".toByteArray(Charsets.UTF_8)).toString()
+
+/** Rows of the repeating rules to restore (all four tables). */
+private class RestoredRuleRows(
+    val rules: List<RecurringRuleEntity>,
+    val versions: List<RecurringRuleVersionEntity>,
+    val cycles: List<RecurringCycleEntity>,
+    val pauses: List<RecurringPauseEntity>,
+)
+
+/**
+ * v10 rules are restored as written. Format 9 and older rules (one flat configuration) go through
+ * [LegacyRuleMapping] (D3.3 + G1): Ask me first, one version from cycle 0, no cycle records, no people. A stray
+ * destination account on income/expense, or category/refund flag on a transfer, is dropped (D3.10).
+ */
+private fun restoredRuleRows(rules: List<BackupRecurringRule>, legacy: Boolean): RestoredRuleRows {
+    val ruleRows = ArrayList<RecurringRuleEntity>()
+    val versions = ArrayList<RecurringRuleVersionEntity>()
+    val cycles = ArrayList<RecurringCycleEntity>()
+    val pauses = ArrayList<RecurringPauseEntity>()
+    for (r in rules) {
+        if (!legacy) {
+            ruleRows += RecurringRuleEntity(
+                id = r.id, uid = r.uid, isPrivate = r.isPrivate, createdAt = r.createdAt, updatedAt = r.updatedAt,
+                executionMode = ExecutionMode.valueOf(requireNotNull(r.executionMode)),
+                trackedFromCycle = r.trackedFromCycle, deletedAt = r.deletedAt, endCycle = r.endCycle,
+            )
+            r.versions.mapTo(versions) {
+                RecurringRuleVersionEntity(
+                    id = it.id, uid = it.uid, ruleId = r.id, effectiveFromCycle = it.effectiveFromCycle,
+                    anchorCycle = it.anchorCycle, type = TransactionType.valueOf(it.type),
+                    amountMode = AmountMode.valueOf(it.amountMode), amount = it.amount, accountId = it.accountId,
+                    toAccountId = it.toAccountId, categoryId = it.categoryId, isRefund = it.isRefund,
+                    note = it.note, payee = it.payee, frequency = Frequency.valueOf(it.frequency),
+                    interval = it.interval, startAt = FloatingTime.toStored(LocalDateTime.parse(it.startAt)),
+                    billOffsetDays = it.billOffsetDays, createdAt = it.createdAt,
+                )
+            }
+            r.cycles.mapTo(cycles) {
+                RecurringCycleEntity(it.id, it.uid, r.id, it.cycle, CycleState.valueOf(it.state), it.createdAt, it.updatedAt)
+            }
+            r.pauses.mapTo(pauses) {
+                RecurringPauseEntity(it.id, it.uid, r.id, it.fromCycle, it.toCycle, it.pausedAt, it.resumedAt)
+            }
+        } else {
+            val type = TransactionType.valueOf(requireNotNull(r.type))
+            val mapped = LegacyRuleMapping.map(
+                LegacyRule(
+                    type = type, amount = requireNotNull(r.amount), accountId = requireNotNull(r.accountId),
+                    toAccountId = r.toAccountId.takeIf { type == TransactionType.TRANSFER },
+                    categoryId = r.categoryId.takeIf { type != TransactionType.TRANSFER },
+                    isRefund = r.isRefund && type != TransactionType.TRANSFER,
+                    note = r.note, payee = r.payee, frequency = Frequency.valueOf(requireNotNull(r.frequency)),
+                    interval = requireNotNull(r.interval), startAt = LocalDateTime.parse(requireNotNull(r.startAt)),
+                    postedCount = requireNotNull(r.postedCount), active = requireNotNull(r.active),
+                    amountChanges = r.amountChanges, updatedAt = r.updatedAt,
+                ),
+            )
+            ruleRows += RecurringRuleEntity(
+                id = r.id, uid = r.uid, isPrivate = r.isPrivate, createdAt = r.createdAt, updatedAt = r.updatedAt,
+                executionMode = mapped.mode, trackedFromCycle = mapped.trackedFrom,
+            )
+            val v = mapped.version
+            // Same file, same rows: the version and pause take the rule's id and a uid derived from the rule's uid,
+            // so restoring one old file twice gives identical data.
+            versions += RecurringRuleVersionEntity(
+                id = r.id, uid = derivedUid("rule-version", r.uid), ruleId = r.id, effectiveFromCycle = v.effectiveFrom, anchorCycle = v.anchorCycle, type = v.type,
+                amountMode = v.amountMode, amount = v.amount, accountId = v.accountId, toAccountId = v.toAccountId,
+                categoryId = v.categoryId, isRefund = v.isRefund, note = v.note, payee = v.payee,
+                frequency = v.frequency, interval = v.interval, startAt = FloatingTime.toStored(v.startAt),
+                billOffsetDays = v.billOffsetDays, createdAt = r.updatedAt,
+            )
+            mapped.pause?.let {
+                pauses += RecurringPauseEntity(
+                    id = r.id, uid = derivedUid("rule-pause", r.uid), ruleId = r.id, fromCycle = it.fromCycle, toCycle = it.toCycle, pausedAt = it.pausedAt, resumedAt = it.resumedAt,
+                )
+            }
+        }
+    }
+    return RestoredRuleRows(ruleRows, versions, cycles, pauses)
+}

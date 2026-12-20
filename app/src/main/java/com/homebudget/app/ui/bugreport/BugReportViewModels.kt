@@ -159,13 +159,7 @@ class BugReportEditViewModel @Inject constructor(
 
     fun save() = persist(share = false, removeOldest = false)
 
-    fun share() {
-        if (BugReportFormatter.isEmpty(_state.value.toDraft())) {
-            messages.show("Write something first: the report is empty")
-            return
-        }
-        persist(share = true, removeOldest = false)
-    }
+    fun share() = persist(share = true, removeOldest = false)
 
     fun confirmRemoveOldest() {
         _state.update { it.copy(confirmRemoveOldest = false) }
@@ -176,6 +170,11 @@ class BugReportEditViewModel @Inject constructor(
 
     private fun persist(share: Boolean, removeOldest: Boolean) {
         if (_state.value.busy || !_state.value.loaded) return
+        // The crash-report box alone doesn't count; also stops a saved report being edited to empty.
+        if (BugReportFormatter.isEmpty(_state.value.toDraft())) {
+            messages.show("Write something first: the report is empty")
+            return
+        }
         viewModelScope.launch {
             _state.update { it.copy(busy = true) }
             try {

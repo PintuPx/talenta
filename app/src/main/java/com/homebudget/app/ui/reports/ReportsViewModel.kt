@@ -11,6 +11,7 @@ import com.homebudget.app.data.repository.CategoryRepository
 import com.homebudget.app.data.repository.PurchaseRepository
 import com.homebudget.app.data.repository.TransactionRepository
 import com.homebudget.app.data.settings.Space
+import com.homebudget.app.data.time.TodayProvider
 import com.homebudget.app.data.settings.SpaceProvider
 import com.homebudget.app.data.settings.SettingsRepository
 import com.homebudget.app.domain.family.ExpenseFamilyRepository
@@ -47,6 +48,7 @@ import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -95,6 +97,12 @@ data class ReportsUiState(
     val investmentAccountCount: Int = 0,
 )
 
+/** The date used when a caller passes no [TodayProvider] (older tests): the system date, read once. The app always injects the real one. */
+private object SystemToday : TodayProvider {
+    override val today: StateFlow<java.time.LocalDate> = MutableStateFlow(java.time.LocalDate.now())
+    override fun tick() = Unit
+}
+
 @HiltViewModel
 class ReportsViewModel @Inject constructor(
     private val transactionRepository: TransactionRepository,
@@ -107,7 +115,10 @@ class ReportsViewModel @Inject constructor(
     private val expenseFamily: ExpenseFamilyRepository,
     private val spaceProvider: SpaceProvider,
     private val savedStateHandle: SavedStateHandle,
+    private val todayProvider: TodayProvider = SystemToday,
 ) : ViewModel() {
+
+    private fun thisMonth(): YearMonth = YearMonth.from(todayProvider.today.value)
 
     private fun inPrivateSpace() = spaceProvider.current.value == Space.PRIVATE
 
@@ -120,12 +131,23 @@ class ReportsViewModel @Inject constructor(
             savedStateHandle.get<String>(ITEM_SELECTED_KEY)
                 ?.takeIf { (savedStateHandle.get<Boolean>(ITEM_SELECTED_SPACE_KEY) ?: false) == openedInPrivateSpace },
         ).let { (key, unit) ->
-            ReportSelection(selectedItemKey = key, selectedItemUnit = unit)
+            ReportSelection(month = thisMonth(), selectedItemKey = key, selectedItemUnit = unit)
         }.restoreFilters(
             savedStateHandle.readDraft(FILTERS_KEY, ReportFiltersDraft.serializer())
                 ?.takeIf { it.privateSpace == openedInPrivateSpace },
         ),
     )
+
+    /** True once the person moved the month (or restored a month other than today's); the screen then stays on it after midnight. */
+    private var monthPicked = selection.value.month != thisMonth()
+
+    init {
+        viewModelScope.launch {
+            todayProvider.today.map { YearMonth.from(it) }.distinctUntilChanged().collect { ym ->
+                if (!monthPicked) selection.update { it.copy(month = ym) }
+            }
+        }
+    }
 
     /** Keeps the period, month, drilled group and family share in the saved state (small, ids and text only). */
     private fun updateSelection(transform: (ReportSelection) -> ReportSelection) {
@@ -185,7 +207,7 @@ class ReportsViewModel @Inject constructor(
         savedStateHandle.remove<String>(ITEM_SELECTED_KEY)
         savedStateHandle.remove<Boolean>(ITEM_SELECTED_SPACE_KEY)
         savedStateHandle.remove<String>(FILTERS_KEY)
-        selection.value = ReportSelection()
+        selection.value = ReportSelection(month = if (monthPicked) selection.value.month else thisMonth())
         return true
     }
 
@@ -298,9 +320,9 @@ class ReportsViewModel @Inject constructor(
             selection = sel.copy(drillMainGroupId = drill),
             range = range,
             summary = summary,
-            savingsRate = Reports.savingsRatePercent(summary.income, summary.netExpense),
+            savingsRate = FinanceRules.savingsRatePercent(summary.income, summary.netExpense),
             previousExpense = FinanceRules.summarize(filteredTransactions, previousRange).netExpense,
-            averageMonthlyExpense = if (active.isEmpty()) 0 else active.sumOf { it.expense } / active.size,
+            averageMonthlyExpense = FinanceRules.averageMonthlySpending(active.map { it.expense }),
             trend = trend,
             breakdown = breakdown,
             drillLabel = drill?.let { byId[it]?.name },
@@ -316,9 +338,11 @@ class ReportsViewModel @Inject constructor(
 
     fun setPeriod(p: ReportPeriod) = updateSelection { it.copy(period = p, drillMainGroupId = null, trendSelected = null) }
     fun previous() = updateSelection {
+        monthPicked = true
         it.copy(month = if (it.period == ReportPeriod.MONTH) it.month.minusMonths(1) else it.month.minusYears(1), trendSelected = null)
     }
     fun next() = updateSelection {
+        monthPicked = true
         it.copy(month = if (it.period == ReportPeriod.MONTH) it.month.plusMonths(1) else it.month.plusYears(1), trendSelected = null)
     }
     fun selectTrend(i: Int) = selection.update { it.copy(trendSelected = if (it.trendSelected == i) null else i) }
@@ -351,19 +375,56 @@ class ReportsViewModel @Inject constructor(
         const val ITEM_QUERY_SPACE_KEY = "reports_item_query_private"
         const val ITEM_SELECTED_KEY = "reports_item_selected"
         const val ITEM_SELECTED_SPACE_KEY = "reports_item_selected_private"
+        const val EXPORT_SPACE_KEY = "reports_export_space"
         const val SEARCH_DEBOUNCE_MS = 250L
         const val MAX_ITEM_QUERY = 50
     }
 
-    /** Writes transactions as CSV to [uri]. [allTime] false = only the selected period. */
+    /** The space now, read from the settings so a Private mode change is seen at once. */
+    private fun currentSpaceNow(): Space = if (settings.isPrivateModeOn) Space.PRIVATE else Space.SHARED
+
+    /**
+     * Called just before the file picker opens: notes the space the export starts in (kept in the saved
+     * state, so it is still known if the app is recreated while the picker is open).
+     */
+    fun startCsvExport() {
+        savedStateHandle[EXPORT_SPACE_KEY] = currentSpaceNow().name
+    }
+
+    /** The picker was closed without a file, or could not open ([pickerMissing]): the started export is dropped. */
+    fun cancelCsvExport(pickerMissing: Boolean = false) {
+        savedStateHandle.remove<String>(EXPORT_SPACE_KEY)
+        if (pickerMissing) messages.show("No app was found to save the file.")
+    }
+
+    /**
+     * Writes transactions as CSV to [uri]. [allTime] false = only the selected period. The file holds the
+     * space the export started in; if another space is selected by now, nothing is written.
+     */
     fun exportCsv(uri: String, allTime: Boolean) {
+        val started = savedStateHandle.remove<String>(EXPORT_SPACE_KEY)
+            ?.let { name -> Space.entries.firstOrNull { it.name == name } }
         viewModelScope.launch {
+            if (started == null || started != currentSpaceNow()) {
+                messages.show(EXPORT_SPACE_CHANGED)
+                return@launch
+            }
+            val range = state.value.range
+            if (!allTime && range == null) {
+                // The period is not loaded yet (for example right after the app was recreated): nothing is exported.
+                messages.show(EXPORT_PERIOD_NOT_READY)
+                return@launch
+            }
             try {
-                val range = state.value.range
-                val txns = transactionRepository.observeAll().first().filter { allTime || range == null || it.occurredAt in range }
-                val accounts = accountRepository.observeAccounts().first().associateBy { it.id }
+                val txns = transactionRepository.observeAllInSpace(started).first()
+                    .filter { allTime || (range != null && it.occurredAt in range) }
+                val accounts = accountRepository.observeAccountsInSpace(started).first().associateBy { it.id }
                 val categories = categoryRepository.observeCategories().first().associateBy { it.id }
                 val csv = CsvExporter.export(txns, accounts, categories, settings.settings.first().currencyCode)
+                if (started != currentSpaceNow()) {
+                    messages.show(EXPORT_SPACE_CHANGED)
+                    return@launch
+                }
                 storage.write(uri, csv.toByteArray(Charsets.UTF_8))
                 messages.show("Exported ${txns.size} transactions")
             } catch (e: IOException) {
@@ -375,7 +436,11 @@ class ReportsViewModel @Inject constructor(
     }
 }
 
-private const val SELECTED_ITEM_SEPARATOR = ''
+internal const val EXPORT_SPACE_CHANGED = "Not exported: Private mode changed while the file was being chosen. Please export again."
+
+internal const val EXPORT_PERIOD_NOT_READY = "Not exported: the report is still loading. Please try again in a moment."
+
+private const val SELECTED_ITEM_SEPARATOR =''
 
 /**
  * The Reports filter choices as saved state. [familyFilter] is "none", "unassigned", "person:<uid>" or

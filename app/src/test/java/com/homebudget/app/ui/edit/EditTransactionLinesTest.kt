@@ -660,7 +660,7 @@ class EditTransactionLinesTest {
         saveAndWait(vm)
         assertNull(vm.state.value.pendingDialog)
         assertEquals(1, stored().size)
-        assertNotEquals(0, runBlocking { recurring.observeRules().first() }.size)
+        assertTrue(runBlocking { recurring.hasLiveRules() })
     }
 
     // A group that is no longer used

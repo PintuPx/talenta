@@ -1,7 +1,9 @@
 package com.homebudget.app.ui
 
 import android.content.Context
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.assertIsDisplayed
@@ -117,7 +119,7 @@ class FamilyMembersRestoreComposeTest : RestoreComposeBase() {
     @Test
     fun theMakeInactiveQuestionForAMemberSurvivesRecreation() {
         runBlocking { repos.expenseFamily.addPerson("Fake Person A") }
-        val vm = ExpenseFamilyMembersViewModel(repos.expenseFamily, UserMessages())
+        val vm = ExpenseFamilyMembersViewModel(repos.expenseFamily, UserMessages(), repos.recurring())
         val restoration = StateRestorationTester(compose)
         restoration.setContent { AppTheme { ExpenseFamilyMembersScreen(onBack = {}, viewModel = vm) } }
 
@@ -133,7 +135,7 @@ class FamilyMembersRestoreComposeTest : RestoreComposeBase() {
     @Test
     fun theMakeInactiveQuestionForATagSurvivesRecreation() {
         runBlocking { repos.expenseFamily.addTag("Fake Tag") }
-        val vm = ExpenseFamilyMembersViewModel(repos.expenseFamily, UserMessages())
+        val vm = ExpenseFamilyMembersViewModel(repos.expenseFamily, UserMessages(), repos.recurring())
         val restoration = StateRestorationTester(compose)
         restoration.setContent { AppTheme { ExpenseFamilyMembersScreen(onBack = {}, viewModel = vm) } }
 
@@ -159,6 +161,7 @@ class ReportsRestoreComposeTest : RestoreComposeBase() {
         val noStorage = object : BackupStorage {
             override suspend fun write(target: String, bytes: ByteArray) {}
             override suspend fun read(source: String): ByteArray = ByteArray(0)
+            override suspend fun delete(target: String) {}
         }
         val vm = ReportsViewModel(
             repos.transactions(), repos.accounts(), repos.categories(), PurchaseRepository(db), settings,
@@ -167,6 +170,10 @@ class ReportsRestoreComposeTest : RestoreComposeBase() {
         val restoration = StateRestorationTester(compose)
         restoration.setContent { AppTheme { ReportsScreen(onOpenBudgets = {}, vm = vm) } }
 
+        // The export icon is disabled until the report range has loaded.
+        compose.waitUntil(5_000) {
+            compose.onAllNodes(hasContentDescription("Export CSV") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+        }
         compose.onNodeWithContentDescription("Export CSV").performClick()
         compose.onNodeWithText("Export transactions (CSV)").assertIsDisplayed()
 

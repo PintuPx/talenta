@@ -2,6 +2,7 @@ package com.homebudget.app.crash
 
 import android.content.Context
 import android.os.Build
+import com.homebudget.app.domain.AppVersionLabel
 import java.io.File
 import java.time.Instant
 
@@ -52,7 +53,7 @@ object CrashReporter {
     /** Builds the report text. Pure (no Android calls) so it can be unit-tested. */
     fun report(error: Throwable, versionName: String, versionCode: Long, time: String, sdk: Int, device: String): String = buildString {
         appendLine("Talenta crash report")
-        appendLine("App: $versionName ($versionCode)")
+        appendLine("Version: ${AppVersionLabel.short(versionName, versionCode)}")
         appendLine("Android SDK: $sdk")
         appendLine("Device: $device")
         appendLine("Time: $time")

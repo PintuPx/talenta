@@ -8,7 +8,9 @@ import com.homebudget.app.data.settings.AppMode
 import com.homebudget.app.data.settings.Space
 import com.homebudget.app.data.settings.SpaceProvider
 import com.homebudget.app.domain.family.FamilyRole
+import com.homebudget.app.domain.recurring.RepeatingHistoryTypes
 import com.homebudget.app.domain.review.SkippedBulkChangeNotice
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.encodeToString
@@ -20,6 +22,13 @@ import javax.inject.Singleton
 
 internal const val ADMIN_SKIPPED_BULK_NOTICE_KEY = "admin_skipped_bulk_changes"
 internal const val ADMIN_SKIPPED_BULK_NOTICE_PREFIX = "admin_skipped_bulk_change:"
+
+/**
+ * `entity_versions.snapshot_format` of a new version: the repeating rule header is format 2 (v7); every other
+ * entity is still format 1. Stored rows are never rewritten, so old rule rows stay format 1.
+ */
+internal fun historySnapshotFormat(entityType: String): Int =
+    if (entityType == RepeatingHistoryTypes.RULE) RepeatingHistoryTypes.RULE_FORMAT else 1
 
 data class VersionedChange(
     val event: EntityVersionEntity,
@@ -90,7 +99,7 @@ class VersionedWriter @Inject constructor(
             kind = kind,
             deleted = deleted,
             snapshot = snapshotOverride ?: snapshotJson.encode(entity),
-            snapshotFormat = 1,
+            snapshotFormat = historySnapshotFormat(entityType),
             authorId = "",
             authorName = "",
             createdAt = 0,
@@ -222,10 +231,13 @@ class VersionedWriter @Inject constructor(
 
         val makePrivate = event.kind == "MAKE_PRIVATE"
         val makeShared = event.kind == "MAKE_SHARED"
-        val pending = !event.isPrivate && !makeShared && identity.appMode == AppMode.SHARED &&
+        // A Reviewer's move to shared waits for the Admin like any other shared change (D3.13).
+        val pending = !event.isPrivate && identity.appMode == AppMode.SHARED &&
             identity.role == FamilyRole.REVIEWER
         val now = clock.millis()
         if (pending) {
+            // No request without a change: an edit that leaves the entry as it is has nothing to approve.
+            if (isNoChange(event, event.snapshot, sourceVersion)) return WriteResult.APPLIED
             db.entityVersionDao().insert(
                 event.copy(
                     id = 0,
@@ -253,8 +265,11 @@ class VersionedWriter @Inject constructor(
             snapshotJson.current(event.entityType, event.entityUid) ?: event.snapshot
         }
         val targetPrivate = event.isPrivate
-        val targetBase = db.entityVersionDao()
-            .latestApprovedForSpace(event.entityType, event.entityUid, targetPrivate)?.version ?: 0
+        val targetLatest = db.entityVersionDao()
+            .latestApprovedForSpace(event.entityType, event.entityUid, targetPrivate)
+        // No version without a change, also for automatic posts: the row was written above, History stays as is.
+        if (isNoChange(event, snapshot, targetLatest)) return WriteResult.APPLIED
+        val targetBase = targetLatest?.version ?: 0
         val approved = event.copy(
             id = 0,
             version = targetBase + 1,
@@ -315,14 +330,33 @@ class VersionedWriter @Inject constructor(
         return WriteResult.APPLIED
     }
 
+    /**
+     * True when an edit (EDIT, or a BULK change) would write the same entry as the latest approved version of the
+     * same space. Adds, deletes, restores, undo and space moves are always changes. `updatedAt` alone is not a change.
+     */
+    private fun isNoChange(event: EntityVersionEntity, snapshot: String, latest: EntityVersionEntity?): Boolean {
+        if (event.deleted || event.kind !in NO_CHANGE_KINDS) return false
+        if (latest == null || latest.deleted || latest.snapshotFormat != event.snapshotFormat) return false
+        return runCatching {
+            withoutUpdatedAt(Json.parseToJsonElement(latest.snapshot)) == withoutUpdatedAt(Json.parseToJsonElement(snapshot))
+        }.getOrDefault(false)
+    }
+
+    private fun withoutUpdatedAt(element: JsonElement): JsonElement =
+        if (element is JsonObject) JsonObject(element.filterKeys { it != "updatedAt" }) else element
+
     private fun tombstone(uid: String): String = JsonObject(
         mapOf("uid" to JsonPrimitive(uid), "tombstone" to JsonPrimitive(true)),
     ).toString()
 
     private companion object {
         val PRIVATE_ENTITY_TYPES = setOf(
-            "account", "transaction", "bill", "budget", "recurring_rule", "transaction_member", "investment_value",
+            "account", "transaction", "bill", "budget", "transaction_member", "investment_value",
+            // Repeating rule header and its children follow the rule's space (v7).
+            RepeatingHistoryTypes.RULE, RepeatingHistoryTypes.VERSION, RepeatingHistoryTypes.CYCLE,
+            RepeatingHistoryTypes.PAUSE, RepeatingHistoryTypes.MEMBER,
         )
+        val NO_CHANGE_KINDS = setOf("EDIT", "BULK")
         val ADMIN_ONLY_ENTITY_TYPES = setOf("category", "budget", "month_lock", "member")
     }
 }

@@ -1,6 +1,7 @@
 package com.homebudget.app.ui.reports
 
-import androidx.activity.compose.rememberLauncherForActivityResult
+import android.content.ActivityNotFoundException
+import com.homebudget.app.ui.common.rememberOwnPickerLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -100,8 +101,18 @@ fun ReportsScreen(
     val state by vm.state.collectAsStateWithLifecycle()
     var exportAsk by rememberSaveable { mutableStateOf(false) }
     var exportAll by rememberSaveable { mutableStateOf(false) }
-    val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
-        uri?.let { vm.exportCsv(it.toString(), exportAll) }
+    val exportLauncher = rememberOwnPickerLauncher(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
+        if (uri == null) vm.cancelCsvExport() else vm.exportCsv(uri.toString(), exportAll)
+    }
+    fun launchExport(fileName: String) {
+        vm.startCsvExport()
+        try {
+            exportLauncher.launch(fileName)
+        } catch (e: ActivityNotFoundException) {
+            vm.cancelCsvExport(pickerMissing = true)
+        } catch (e: SecurityException) {
+            vm.cancelCsvExport(pickerMissing = true)
+        }
     }
     Scaffold(
         topBar = {
@@ -109,7 +120,7 @@ fun ReportsScreen(
                 title = { Text("Reports") },
                 actions = {
                     TextButton(onClick = onOpenBudgets) { Text("Budgets") }
-                    IconButton(onClick = { exportAsk = true }) { Icon(Icons.Filled.FileDownload, contentDescription = "Export CSV") }
+                    IconButton(enabled = state.range != null, onClick = { exportAsk = true }) { Icon(Icons.Filled.FileDownload, contentDescription = "Export CSV") }
                 },
             )
         },
@@ -151,13 +162,13 @@ fun ReportsScreen(
             destructive = false,
             onConfirm = {
                 exportAsk = false; exportAll = false
-                exportLauncher.launch("talenta-transactions-${periodLabel.replace(' ', '-')}.csv")
+                launchExport("talenta-transactions-${periodLabel.replace(' ', '-')}.csv")
             },
             onDismiss = { exportAsk = false },
             extraContent = {
                 TextButton(onClick = {
                     exportAsk = false; exportAll = true
-                    exportLauncher.launch("talenta-transactions-all-${LocalDate.now()}.csv")
+                    launchExport("talenta-transactions-all-${LocalDate.now()}.csv")
                 }) { Text("All transactions") }
             },
         )
@@ -270,6 +281,9 @@ private fun SummaryCard(state: ReportsUiState) {
         if (FeatureFlags.INVESTMENTS && state.investmentAccountCount > 0) {
             val label = if (state.selection.period == ReportPeriod.MONTH) "Invested this month" else "Invested this year"
             Text("$label: ${fmt.format(state.investedThisPeriodMinor)}", style = MaterialTheme.typography.bodyMedium)
+            if (state.selection.familyFilter != FamilyReportFilter.None) {
+                Text("Not filtered by people", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
         val prev = state.previousExpense
         val periodWord = if (state.selection.period == ReportPeriod.MONTH) "last month" else "last year"
@@ -402,7 +416,7 @@ private fun PriceCard(state: ReportsUiState, vm: ReportsViewModel) {
     val fmt = LocalMoneyFormatter.current
     ReportCard("Item prices") {
         Text(
-            "Price history of items from your approved bills. Search for an item such as sugar.",
+            "Price history of items from approved bills and expense item lines. Search for an item such as sugar.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

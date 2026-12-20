@@ -26,6 +26,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import com.homebudget.app.data.settings.SettingsRepository
 import java.io.File
 import java.time.Clock
 import java.time.Instant
@@ -54,8 +56,9 @@ class BillsViewModelDefaultAccountTest {
             .build()
         repos = TestRepositories(db, clock)
         val images = BillImageStore(context)
+        val settings = SettingsRepository(PreferenceDataStoreFactory.create(scope = kotlinx.coroutines.CoroutineScope(Dispatchers.IO)) { File(context.cacheDir, "s${System.nanoTime()}.preferences_pb") })
         bills = BillRepository(db, clock, images, recognizer, repos.writer, repos.expenseFamily)
-        vm = BillsViewModel(androidx.lifecycle.SavedStateHandle(), bills, repos.accounts(), images, UserMessages())
+        vm = BillsViewModel(androidx.lifecycle.SavedStateHandle(), bills, repos.accounts(), images, UserMessages(), settings)
         runBlocking {
             db.accountDao().deleteAll()
             repos.accounts().save(Account(name = "Fund", type = AccountType.INVESTMENT))

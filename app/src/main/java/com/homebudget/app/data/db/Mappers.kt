@@ -1,14 +1,20 @@
 package com.homebudget.app.data.db
 
 import com.homebudget.app.domain.model.Account
+import com.homebudget.app.domain.model.AccountType
+import com.homebudget.app.domain.model.BillingCycle
+import com.homebudget.app.domain.model.CardDetails
 import com.homebudget.app.domain.model.Bill
 import com.homebudget.app.domain.model.BillItem
 import com.homebudget.app.domain.model.BudgetLimit
 import com.homebudget.app.domain.model.Category
 import com.homebudget.app.domain.model.ExpenseLine
-import com.homebudget.app.domain.model.RecurringRule
 import com.homebudget.app.domain.model.Transaction
 import com.homebudget.app.domain.investment.InvestmentValue
+import com.homebudget.app.domain.recurring.AmountMode
+import com.homebudget.app.domain.recurring.CycleState
+import com.homebudget.app.domain.recurring.ExecutionMode
+import com.homebudget.app.domain.recurring.LegacyRule
 import kotlinx.serialization.Serializable
 import java.time.LocalDateTime
 import java.time.YearMonth
@@ -23,7 +29,48 @@ object FloatingTime {
 fun YearMonth.toStoredMonth(): Int = year * 100 + monthValue
 fun Int.toYearMonth(): YearMonth = YearMonth.of(this / 100, this % 100)
 
-fun AccountEntity.toDomain() = Account(id, name, type, openingBalance, includeInTotal, archived, sortOrder)
+/**
+ * [defaultPaymentAccountId] is the id of [AccountEntity.defaultPaymentAccountUid]; the repository looks it up
+ * (the column stores a uid, not an id). A credit card always has [CardDetails] (all fields null for cards that
+ * existed before v7); every other type has none.
+ */
+fun AccountEntity.toDomain(defaultPaymentAccountId: Long? = null) = Account(
+    id, name, type, openingBalance, includeInTotal, archived, sortOrder,
+    card = if (type == AccountType.CREDIT_CARD) cardDetails(defaultPaymentAccountId) else null,
+)
+
+private fun AccountEntity.cardDetails(defaultPaymentAccountId: Long?) = CardDetails(
+    creditLimit = creditLimit,
+    balanceDate = balanceDate?.let { FloatingTime.fromStored(it).toLocalDate() },
+    // The cycle is optional as a whole: both parts set, or none.
+    cycle = if (statementDay != null && paymentDueDays != null) BillingCycle(statementDay, paymentDueDays) else null,
+    defaultPaymentAccountId = defaultPaymentAccountId,
+)
+
+/** The five v7 card columns; every column is null for a non-card account or an empty field. */
+data class CardColumns(
+    val creditLimit: Long?,
+    val balanceDate: Long?,
+    val statementDay: Int?,
+    val paymentDueDays: Int?,
+    val defaultPaymentAccountUid: String?,
+)
+
+/**
+ * Stored card columns of [account]: all null unless it is a credit card. [defaultPaymentAccountUid] is the uid of
+ * `account.card.defaultPaymentAccountId`, looked up by the repository.
+ */
+fun cardColumns(account: Account, defaultPaymentAccountUid: String?): CardColumns {
+    val card = account.card?.takeIf { account.type == AccountType.CREDIT_CARD }
+        ?: return CardColumns(null, null, null, null, null)
+    return CardColumns(
+        creditLimit = card.creditLimit,
+        balanceDate = card.balanceDate?.let { FloatingTime.toStored(it.atStartOfDay()) },
+        statementDay = card.cycle?.statementDay,
+        paymentDueDays = card.cycle?.paymentDueDays,
+        defaultPaymentAccountUid = defaultPaymentAccountUid,
+    )
+}
 
 fun CategoryEntity.toDomain() = Category(id, name, kind, iconKey, colorArgb, sortOrder, active, parentId)
 
@@ -44,6 +91,7 @@ fun TransactionEntity.toDomain(lines: List<ExpenseLineEntity> = emptyList()) = T
     billId = billId,
     recurringId = recurringId,
     lines = lines.sortedWith(compareBy({ it.position }, { it.id })).map { it.toDomain() },
+    recurringCycle = recurringCycle,
 )
 
 fun TransactionWithLinesRow.toDomain() = transaction.toDomain(lines)
@@ -75,6 +123,7 @@ fun Transaction.toEntity() = TransactionEntity(
     updatedAt = updatedAt,
     billId = billId,
     recurringId = recurringId,
+    recurringCycle = recurringCycle,
 )
 
 fun BudgetEntity.toDomain() = BudgetLimit(id, month.toYearMonth(), categoryId, limitAmount)
@@ -103,20 +152,6 @@ fun BillItem.toEntity() = BillItemEntity(
 
 fun BudgetLimit.toEntity() = BudgetEntity(id, month.toStoredMonth(), categoryId, limit)
 
-fun RecurringRuleEntity.toDomain() = RecurringRule(
-    id = id, type = type, amount = amount, accountId = accountId, toAccountId = toAccountId, categoryId = categoryId,
-    isRefund = isRefund, note = note, payee = payee, frequency = frequency, interval = interval,
-    startAt = FloatingTime.fromStored(startAt), postedCount = postedCount, active = active,
-    createdAt = createdAt, updatedAt = updatedAt, amountChanges = amountChanges,
-)
-
-fun RecurringRule.toEntity() = RecurringRuleEntity(
-    id = id, type = type, amount = amount, accountId = accountId, toAccountId = toAccountId, categoryId = categoryId,
-    isRefund = isRefund, note = note, payee = payee, frequency = frequency, interval = interval,
-    startAt = FloatingTime.toStored(startAt), postedCount = postedCount, active = active,
-    createdAt = createdAt, updatedAt = updatedAt, amountChanges = amountChanges,
-)
-
 @Serializable
 data class AccountSnapshot(
     val id: Long,
@@ -130,6 +165,12 @@ data class AccountSnapshot(
     val createdAt: Long,
     val updatedAt: Long,
     val isPrivate: Boolean,
+    /** v7 card fields; null on every other type and in older snapshots. */
+    val creditLimit: Long? = null,
+    val balanceDate: Long? = null,
+    val statementDay: Int? = null,
+    val paymentDueDays: Int? = null,
+    val defaultPaymentAccountUid: String? = null,
 )
 
 @Serializable
@@ -167,6 +208,8 @@ data class TransactionSnapshot(
     val isPrivate: Boolean,
     /** v6: the expense's lines travel in the same History event, so they are always written together. */
     val lines: List<ExpenseLineSnapshot> = emptyList(),
+    /** v7: the cycle of [recurringUid] this transaction was saved for (null before v7). */
+    val recurringCycle: Int? = null,
 )
 
 @Serializable
@@ -228,6 +271,78 @@ data class BudgetSnapshot(
 
 @Serializable
 data class RecurringRuleSnapshot(
+    val id: Long,
+    val uid: String,
+    val isPrivate: Boolean,
+    val createdAt: Long,
+    val updatedAt: Long,
+    val executionMode: String,
+    val trackedFromCycle: Int,
+    val deletedAt: Long? = null,
+    val endCycle: Int? = null,
+)
+
+@Serializable
+data class RecurringRuleVersionSnapshot(
+    val id: Long,
+    val uid: String,
+    val ruleUid: String,
+    val effectiveFromCycle: Int,
+    val anchorCycle: Int,
+    val type: String,
+    val amountMode: String,
+    val amount: Long?,
+    val accountUid: String,
+    val toAccountUid: String?,
+    val categoryUid: String?,
+    val isRefund: Boolean,
+    val note: String,
+    val payee: String,
+    val frequency: String,
+    val interval: Int,
+    val startAt: Long,
+    val billOffsetDays: Int?,
+    val createdAt: Long,
+)
+
+@Serializable
+data class RecurringCycleSnapshot(
+    val id: Long,
+    val uid: String,
+    val ruleUid: String,
+    val cycle: Int,
+    val state: String,
+    val createdAt: Long,
+    val updatedAt: Long,
+)
+
+@Serializable
+data class RecurringPauseSnapshot(
+    val id: Long,
+    val uid: String,
+    val ruleUid: String,
+    val fromCycle: Int,
+    val toCycle: Int? = null,
+    val pausedAt: Long,
+    val resumedAt: Long? = null,
+)
+
+@Serializable
+data class RecurringRuleMemberSnapshot(
+    val uid: String,
+    val ruleUid: String,
+    val personUid: String,
+    val isPrivate: Boolean,
+) {
+    val entityUid: String get() = uid
+}
+
+/**
+ * History snapshot format 1 of a repeating rule (the v6 flat rule). Old rows are never rewritten; they decode into
+ * this class and map to v7 through [toLegacyRule] and `LegacyRuleMapping`.
+ */
+@Serializable
+data class LegacyRecurringRuleSnapshot(
     val id: Long,
     val uid: String,
     val type: String,
@@ -361,6 +476,11 @@ fun AccountEntity.toSnapshot() = AccountSnapshot(
     createdAt = createdAt,
     updatedAt = updatedAt,
     isPrivate = isPrivate,
+    creditLimit = creditLimit,
+    balanceDate = balanceDate,
+    statementDay = statementDay,
+    paymentDueDays = paymentDueDays,
+    defaultPaymentAccountUid = defaultPaymentAccountUid,
 )
 
 fun AccountSnapshot.toEntity(id: Long = this.id) = AccountEntity(
@@ -375,6 +495,11 @@ fun AccountSnapshot.toEntity(id: Long = this.id) = AccountEntity(
     updatedAt = updatedAt,
     uid = uid,
     isPrivate = isPrivate,
+    creditLimit = creditLimit,
+    balanceDate = balanceDate,
+    statementDay = statementDay,
+    paymentDueDays = paymentDueDays,
+    defaultPaymentAccountUid = defaultPaymentAccountUid,
 )
 
 fun CategoryEntity.toSnapshot(references: SnapshotReferences) = CategorySnapshot(
@@ -429,6 +554,7 @@ fun TransactionEntity.toSnapshot(
     billUid = billId?.let { references.billUidsById.required(it, "bill") },
     recurringUid = recurringId?.let { references.recurringRuleUidsById.required(it, "recurring rule") },
     isPrivate = isPrivate,
+    recurringCycle = recurringCycle,
     lines = lines.sortedWith(compareBy({ it.position }, { it.id })).map {
         ExpenseLineSnapshot(
             id = it.id, uid = it.uid, position = it.position, item = it.item,
@@ -478,6 +604,7 @@ fun TransactionSnapshot.toEntity(
     recurringId = recurringUid?.let { references.recurringRuleIdsByUid.required(it, "recurring rule") },
     uid = uid,
     isPrivate = isPrivate,
+    recurringCycle = recurringCycle,
 )
 
 fun BillEntity.toSnapshot(references: SnapshotReferences) = BillSnapshot(
@@ -571,10 +698,38 @@ fun BudgetSnapshot.toEntity(
     isPrivate = isPrivate,
 )
 
-fun RecurringRuleEntity.toSnapshot(references: SnapshotReferences) = RecurringRuleSnapshot(
+fun RecurringRuleEntity.toSnapshot() = RecurringRuleSnapshot(
     id = id,
     uid = uid,
+    isPrivate = isPrivate,
+    createdAt = createdAt,
+    updatedAt = updatedAt,
+    executionMode = executionMode.name,
+    trackedFromCycle = trackedFromCycle,
+    deletedAt = deletedAt,
+    endCycle = endCycle,
+)
+
+fun RecurringRuleSnapshot.toEntity(id: Long = this.id) = RecurringRuleEntity(
+    id = id,
+    uid = uid,
+    isPrivate = isPrivate,
+    createdAt = createdAt,
+    updatedAt = updatedAt,
+    executionMode = ExecutionMode.valueOf(executionMode),
+    trackedFromCycle = trackedFromCycle,
+    deletedAt = deletedAt,
+    endCycle = endCycle,
+)
+
+fun RecurringRuleVersionEntity.toSnapshot(references: SnapshotReferences) = RecurringRuleVersionSnapshot(
+    id = id,
+    uid = uid,
+    ruleUid = references.recurringRuleUidsById.required(ruleId, "recurring rule"),
+    effectiveFromCycle = effectiveFromCycle,
+    anchorCycle = anchorCycle,
     type = type.name,
+    amountMode = amountMode.name,
     amount = amount,
     accountUid = references.accountUidsById.required(accountId, "account"),
     toAccountUid = toAccountId?.let { references.accountUidsById.required(it, "destination account") },
@@ -585,20 +740,21 @@ fun RecurringRuleEntity.toSnapshot(references: SnapshotReferences) = RecurringRu
     frequency = frequency.name,
     interval = interval,
     startAt = startAt,
-    postedCount = postedCount,
-    active = active,
+    billOffsetDays = billOffsetDays,
     createdAt = createdAt,
-    updatedAt = updatedAt,
-    isPrivate = isPrivate,
-    amountChanges = amountChanges,
 )
 
-fun RecurringRuleSnapshot.toEntity(
+fun RecurringRuleVersionSnapshot.toEntity(
     references: LocalEntityReferences,
     id: Long = this.id,
-) = RecurringRuleEntity(
+) = RecurringRuleVersionEntity(
     id = id,
+    uid = uid,
+    ruleId = references.recurringRuleIdsByUid.required(ruleUid, "recurring rule"),
+    effectiveFromCycle = effectiveFromCycle,
+    anchorCycle = anchorCycle,
     type = com.homebudget.app.domain.model.TransactionType.valueOf(type),
+    amountMode = AmountMode.valueOf(amountMode),
     amount = amount,
     accountId = references.accountIdsByUid.required(accountUid, "account"),
     toAccountId = toAccountUid?.let { references.accountIdsByUid.required(it, "destination account") },
@@ -609,13 +765,80 @@ fun RecurringRuleSnapshot.toEntity(
     frequency = com.homebudget.app.domain.model.Frequency.valueOf(frequency),
     interval = interval,
     startAt = startAt,
-    postedCount = postedCount,
-    active = active,
+    billOffsetDays = billOffsetDays,
+    createdAt = createdAt,
+)
+
+fun RecurringCycleEntity.toSnapshot(references: SnapshotReferences) = RecurringCycleSnapshot(
+    id = id,
+    uid = uid,
+    ruleUid = references.recurringRuleUidsById.required(ruleId, "recurring rule"),
+    cycle = cycle,
+    state = state.name,
     createdAt = createdAt,
     updatedAt = updatedAt,
+)
+
+fun RecurringCycleSnapshot.toEntity(
+    references: LocalEntityReferences,
+    id: Long = this.id,
+) = RecurringCycleEntity(
+    id = id,
     uid = uid,
-    isPrivate = isPrivate,
+    ruleId = references.recurringRuleIdsByUid.required(ruleUid, "recurring rule"),
+    cycle = cycle,
+    state = CycleState.valueOf(state),
+    createdAt = createdAt,
+    updatedAt = updatedAt,
+)
+
+fun RecurringPauseEntity.toSnapshot(references: SnapshotReferences) = RecurringPauseSnapshot(
+    id = id,
+    uid = uid,
+    ruleUid = references.recurringRuleUidsById.required(ruleId, "recurring rule"),
+    fromCycle = fromCycle,
+    toCycle = toCycle,
+    pausedAt = pausedAt,
+    resumedAt = resumedAt,
+)
+
+fun RecurringPauseSnapshot.toEntity(
+    references: LocalEntityReferences,
+    id: Long = this.id,
+) = RecurringPauseEntity(
+    id = id,
+    uid = uid,
+    ruleId = references.recurringRuleIdsByUid.required(ruleUid, "recurring rule"),
+    fromCycle = fromCycle,
+    toCycle = toCycle,
+    pausedAt = pausedAt,
+    resumedAt = resumedAt,
+)
+
+fun RecurringRuleMemberEntity.toSnapshot() = RecurringRuleMemberSnapshot(uid, ruleUid, personUid, isPrivate)
+
+fun RecurringRuleMemberSnapshot.toEntity(id: Long = 0) = RecurringRuleMemberEntity(id, uid, ruleUid, personUid, isPrivate)
+
+/**
+ * A format 1 History snapshot as the input of `LegacyRuleMapping` (D3.3). Ids come from [references]; the pause
+ * instant of a paused rule is the snapshot's [LegacyRecurringRuleSnapshot.updatedAt].
+ */
+fun LegacyRecurringRuleSnapshot.toLegacyRule(references: LocalEntityReferences) = LegacyRule(
+    type = com.homebudget.app.domain.model.TransactionType.valueOf(type),
+    amount = amount,
+    accountId = references.accountIdsByUid.required(accountUid, "account"),
+    toAccountId = toAccountUid?.let { references.accountIdsByUid.required(it, "destination account") },
+    categoryId = categoryUid?.let { references.categoryIdsByUid.required(it, "category") },
+    isRefund = isRefund,
+    note = note,
+    payee = payee,
+    frequency = com.homebudget.app.domain.model.Frequency.valueOf(frequency),
+    interval = interval,
+    startAt = FloatingTime.fromStored(startAt),
+    postedCount = postedCount,
+    active = active,
     amountChanges = amountChanges,
+    updatedAt = updatedAt,
 )
 
 fun ItemRuleEntity.toSnapshot(references: SnapshotReferences) = ItemRuleSnapshot(
@@ -688,7 +911,11 @@ fun TransactionMemberEntity.toSnapshot() =
 fun TransactionMemberSnapshot.toEntity(id: Long = 0) =
     TransactionMemberEntity(id, transactionUid, personUid, shareAmount, isPrivate, uid)
 
-fun InvestmentValueEntity.toDomain() = InvestmentValue(accountId, valueMinor, recordedAt)
+/** [zone] turns [InvestmentValueEntity.recordedAt] into the value's local date; the repository passes its Clock's zone. */
+fun InvestmentValueEntity.toDomain(zone: java.time.ZoneId = java.time.ZoneId.systemDefault()) = InvestmentValue(
+    accountId, valueMinor, recordedAt,
+    java.time.Instant.ofEpochMilli(recordedAt).atZone(zone).toLocalDate(),
+)
 
 fun InvestmentValueEntity.toSnapshot(references: SnapshotReferences) = InvestmentValueSnapshot(
     id = id,

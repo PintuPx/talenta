@@ -175,10 +175,7 @@ class BackupValidationTest {
         )
         assertNull(BackupValidator.validate(base.copy(transactions = base.transactions + tx(account = 3, isPrivate = true))))
 
-        fun rule(isPrivate: Boolean) = BackupRecurringRule(
-            1, "EXPENSE", 5, 3, categoryId = 10, frequency = "MONTHLY", interval = 1, startAt = "2026-11-01T00:00",
-            postedCount = 0, active = true, createdAt = 1, updatedAt = 1, uid = "rule-1", isPrivate = isPrivate,
-        )
+        fun rule(isPrivate: Boolean) = v10Rule(isPrivate = isPrivate, accountId = 3)
         invalid(base.copy(recurringRules = listOf(rule(false))))
         assertNull(BackupValidator.validate(base.copy(recurringRules = listOf(rule(true)))))
 
@@ -200,10 +197,19 @@ class BackupValidationTest {
         1, "Shop", "2026-11-01T10:00:00", status = "DRAFT", createdAt = 1, updatedAt = 1, uid = "bill-1", isPrivate = isPrivate,
     )
 
-    private fun linkRule(isPrivate: Boolean) = BackupRecurringRule(
-        1, "EXPENSE", 5, 1, categoryId = 10, frequency = "MONTHLY", interval = 1, startAt = "2026-11-01T00:00",
-        postedCount = 0, active = true, createdAt = 1, updatedAt = 1, uid = "rule-1", isPrivate = isPrivate,
+    /** A format 10 rule with one expense version (the shared helper of the new rules; more cases are in BackupValidationV10Test). */
+    private fun v10Rule(isPrivate: Boolean, accountId: Long = 1) = BackupRecurringRule(
+        id = 1, createdAt = 1, updatedAt = 1, uid = "rule-1", isPrivate = isPrivate, executionMode = "ASK",
+        versions = listOf(
+            BackupRuleVersion(
+                id = 1, uid = "ver-1", effectiveFromCycle = 0, type = "EXPENSE", amountMode = "FIXED", amount = 5,
+                accountId = accountId, categoryId = 10, frequency = "MONTHLY", interval = 1, startAt = "2026-11-01T00:00",
+                anchorCycle = 0, createdAt = 1,
+            ),
+        ),
     )
+
+    private fun linkRule(isPrivate: Boolean) = v10Rule(isPrivate)
 
     @Test
     fun `shared transaction cannot point to a private bill`() {

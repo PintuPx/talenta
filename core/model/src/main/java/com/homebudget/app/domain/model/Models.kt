@@ -24,7 +24,26 @@ data class Account(
     val includeInTotal: Boolean = true,
     val archived: Boolean = false,
     val sortOrder: Int = 0,
+    /** Credit card settings (v7); null for every other type. */
+    val card: CardDetails? = null,
 )
+
+/**
+ * Settings of a credit card (v7). Every field is optional: cards created before v7 have none.
+ * [defaultPaymentAccountId] is the account preselected in Record payment; it is stored by uid and
+ * mapped to an id by the repository.
+ */
+data class CardDetails(
+    /** Minor units, 1..Money.MAX_AMOUNT when set; never blocks a purchase. */
+    val creditLimit: Long? = null,
+    /** Day the opening debt was counted; an entry dated earlier shows a warning. */
+    val balanceDate: java.time.LocalDate? = null,
+    val cycle: BillingCycle? = null,
+    val defaultPaymentAccountId: Long? = null,
+)
+
+/** Statement day 1..31 (the last day in shorter months) and payment due [paymentDueDays] 0..60 days after it. */
+data class BillingCycle(val statementDay: Int, val paymentDueDays: Int)
 
 /**
  * A category is either a top-level "main group" (e.g. Groceries, [parentId] == null) or a "group"
@@ -91,6 +110,11 @@ data class Transaction(
      * empty, [categoryId] is null and the lines' amounts add up to [amount] (checked on save).
      */
     val lines: List<ExpenseLine> = emptyList(),
+    /**
+     * v7: the cycle of [recurringId] this transaction was saved for (one transaction per cycle, D3.1); null for
+     * entries without a rule and for those added before v7. Set only together with [recurringId].
+     */
+    val recurringCycle: Int? = null,
 )
 
 /**

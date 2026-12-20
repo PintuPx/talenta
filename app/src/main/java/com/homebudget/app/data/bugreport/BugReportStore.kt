@@ -47,10 +47,11 @@ class BugReportStore(private val dir: File, private val clock: Clock) {
 
     /**
      * Saves a report. A blank id makes a new report. At [BugReportFormatter.MAX_SAVED] reports a NEW report is
-     * refused ([IntegrityException]) unless [removeOldestIfFull] is true.
+     * refused ([IntegrityException]) unless [removeOldestIfFull] is true. A report with no typed text is always refused.
      */
     suspend fun save(draft: BugReportDraft, removeOldestIfFull: Boolean = false): BugReportDraft = lock.withLock {
         withContext(Dispatchers.IO) {
+            if (BugReportFormatter.isEmpty(draft)) throw IntegrityException("A bug report is empty")
             if (draft.whatHappened.length > BugReportFormatter.MAX_FIELD ||
                 draft.steps.length > BugReportFormatter.MAX_FIELD ||
                 draft.expected.length > BugReportFormatter.MAX_FIELD

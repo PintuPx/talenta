@@ -53,6 +53,9 @@ class AppSmokeTest {
         compose.onNodeWithText("Accounts").performClick()
         awaitDisplayed("Add account")
         compose.onNodeWithText("Settings").performClick()
+        // 0.5.0: the backup rows moved to their own page (Settings > Backup and data).
+        awaitDisplayed("Backup and data")
+        compose.onNodeWithText("Backup and data").performScrollTo().performClick()
         awaitDisplayed("Export backup")
     }
 }

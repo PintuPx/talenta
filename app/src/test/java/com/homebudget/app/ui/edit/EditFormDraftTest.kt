@@ -1,6 +1,8 @@
 package com.homebudget.app.ui.edit
 
 import com.homebudget.app.domain.model.Frequency
+import com.homebudget.app.domain.recurring.AmountMode
+import com.homebudget.app.domain.recurring.ExecutionMode
 import com.homebudget.app.domain.recurring.RepeatOption
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -33,7 +35,8 @@ class EditFormDraftTest {
             date = LocalDate.of(2026, 11, 20), time = LocalTime.of(9, 5), note = "Made-up note", payee = "Shop A",
             selectedFamilyMemberUids = setOf("b", "a"), billId = 7, sourceRecurringId = 3,
             repeat = RepeatOption.MONTHLY, customSchedule = RepeatSchedule(Frequency.WEEKLY, 3),
-            amountChanges = true, optionalExpanded = true,
+            amountMode = AmountMode.VARIABLE, executionMode = ExecutionMode.AUTO, billOffsetDays = 3,
+            optionalExpanded = true,
         )
         val draft = state.toDraft()
         val back = decodeEditFormDraft(draft.encode())!!

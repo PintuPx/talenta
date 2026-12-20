@@ -54,7 +54,10 @@ class MonthCloseViewModelTest {
     fun summaryMatchesFinanceRules() = runTest {
         fx.seedOctober()
         val vm = fx.viewModel()
-        val summary = vm.state.first { it.summary.entryCount == 3 }.summary
+        vm.loadSummary()
+        val summary = vm.state.first { it.summaryReady }.summary
+        assertEquals(3, summary.entryCount)
+        assertEquals(0, summary.privateCount)
 
         val range = DateRange.month(fx.october)
         val expected = FinanceRules.summarize(fx.transactions.observeRange(range).first(), range)
@@ -62,6 +65,50 @@ class MonthCloseViewModelTest {
         assertEquals(50_000L, summary.totals.income)
         assertEquals(1_734L, summary.totals.netExpense)
         assertEquals(48_266L, summary.totals.netSavings)
+    }
+
+    @Test
+    fun nothingIsReadForTheSummaryUntilTheDialogOpens() = runTest {
+        fx.seedOctober()
+        val vm = fx.viewModel()
+        vm.state.first { it.month == fx.october && it.showReminder }
+        assertFalse(vm.state.value.summaryReady)
+        assertEquals(0, vm.state.value.summary.entryCount)
+    }
+
+    @Test
+    fun privateEntriesAreCountedAsAnExtraWhilePrivateModeIsOff() = runTest {
+        fx.seedOctober()
+        fx.seedPrivateOctober(2)
+        val vm = fx.viewModel()
+        vm.loadSummary()
+        val summary = vm.state.first { it.summaryReady }.summary
+        assertEquals("shared entries only in the count", 3, summary.entryCount)
+        assertEquals(2, summary.privateCount)
+        assertEquals("totals stay of the shared space", 1_734L, summary.totals.netExpense)
+    }
+
+    @Test
+    fun noPrivateExtraWhilePrivateModeIsOn() = runTest {
+        fx.seedOctober()
+        fx.seedPrivateOctober(2)
+        fx.selectSpace(com.homebudget.app.data.settings.Space.PRIVATE)
+        fx.settings.setPrivateMode(true)
+        val vm = fx.viewModel()
+        vm.loadSummary()
+        val summary = vm.state.first { it.summaryReady }.summary
+        assertEquals(2, summary.entryCount)
+        assertEquals(0, summary.privateCount)
+        assertEquals(200L, summary.totals.netExpense)
+    }
+
+    @Test
+    fun monthToCloseFollowsTodayAcrossTheFirst() = runTest {
+        val vm = fx.viewModel()
+        assertEquals(fx.october, vm.state.value.month)
+
+        fx.today.set(java.time.LocalDate.of(2026, 12, 1))
+        assertEquals(java.time.YearMonth.of(2026, 11), vm.state.first { it.month != fx.october }.month)
     }
 
     @Test

@@ -2,6 +2,7 @@ package com.homebudget.app.data.repository
 
 import com.homebudget.app.data.db.AppDatabase
 import com.homebudget.app.data.db.EntityVersionEntity
+import com.homebudget.app.data.db.FloatingTime
 import com.homebudget.app.domain.history.AdminHistoryRow
 import com.homebudget.app.domain.history.EntryHistory
 import com.homebudget.app.domain.history.HistoryChange
@@ -14,6 +15,8 @@ import com.homebudget.app.data.settings.SharedSpaceProvider
 import com.homebudget.app.data.settings.Space
 import com.homebudget.app.data.settings.SpaceProvider
 import com.homebudget.app.domain.money.MoneyFormatter
+import com.homebudget.app.domain.recurring.Recurrence
+import com.homebudget.app.domain.recurring.RepeatingHistoryTypes
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
@@ -21,7 +24,10 @@ import kotlinx.coroutines.flow.map
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import javax.inject.Inject
@@ -45,11 +51,12 @@ class RoomHistoryRepository @Inject constructor(
             dao.observeForEntityInSpace(entityType, entityUid, space == Space.PRIVATE)
         }.combine(fieldFormatter) { versions, baseFormatter ->
             if (versions.isEmpty()) return@combine null
-            val formatter = baseFormatter.withCategoryLabels(categoryLabels())
+            val lookups = lookups()
+            val formatter = lookups.prepare(baseFormatter)
             EntryHistory(
                 entityType = entityType,
                 entityUid = entityUid,
-                label = formatter.entityLabel(versions.first()),
+                label = formatter.entityLabel(versions.first(), lookups.ruleLabels),
                 versions = versions.mapIndexed { index, version ->
                     formatter.historyVersion(version, versions.getOrNull(index + 1))
                 },
@@ -63,7 +70,8 @@ class RoomHistoryRepository @Inject constructor(
         endAt: Long?,
     ): Flow<List<AdminHistoryRow>> =
         dao.observeShared().combine(fieldFormatter) { storedRows, baseFormatter ->
-            val formatter = baseFormatter.withCategoryLabels(categoryLabels())
+            val lookups = lookups()
+            val formatter = lookups.prepare(baseFormatter)
             // Re-sort on the normalised time: the SQL order uses the raw column, which puts seconds-based rows last.
             val rows = storedRows.sortedWith(
                 compareByDescending<EntityVersionEntity> { normalizeEpochMillis(it.createdAt) }.thenByDescending { it.id },
@@ -86,21 +94,58 @@ class RoomHistoryRepository @Inject constructor(
                     id = version.id,
                     entityType = version.entityType,
                     entityUid = version.entityUid,
-                    entryLabel = formatter.entityLabel(version),
+                    entryLabel = formatter.entityLabel(version, lookups.ruleLabels),
                     member = version.authorName,
                     whenLabel = dateTime(version.createdAt),
                     dateKey = dateKey(version.createdAt),
                     version = version.version,
-                    changes = formatter.diff(version.entityType, version.snapshot, nextOlder?.snapshot),
+                    changes = formatter.diff(version, nextOlder),
                     marker = marker(version),
                     status = version.status,
                 )
             }
         }
 
-    /** Category uid to name, so an expense's item lines show their group. */
-    private suspend fun categoryLabels(): Map<String, String> =
-        db.categoryDao().getAll().associate { it.uid to it.name }
+    /** Names and dates the display text needs, read once per emission. */
+    private class Lookups(
+        val categories: Map<String, String>,
+        /** Account and person uid to name. */
+        val uids: Map<String, String>,
+        /** Repeating rule uid to the payee or note of its latest version. */
+        val ruleLabels: Map<String, String>,
+        val cycleDue: (String, Int) -> LocalDate?,
+    ) {
+        fun prepare(base: HistoryFieldFormatter) = base
+            .withCategoryLabels(categories)
+            .withUidLabels(uids)
+            .withCycleDueDates(cycleDue)
+    }
+
+    private suspend fun lookups(): Lookups {
+        val rules = db.recurringDao().getAll()
+        val ruleUidById = rules.associate { it.id to it.uid }
+        val versionsByRule = db.recurringDao().getAllVersions()
+            .groupBy { ruleUidById[it.ruleId] }
+            .mapValues { (_, list) -> list.sortedBy { it.effectiveFromCycle } }
+        val ruleLabels = versionsByRule.mapNotNull { (ruleUid, list) ->
+            val latest = list.lastOrNull()
+            val text = latest?.payee?.ifBlank { latest.note }?.takeIf { it.isNotBlank() }
+            if (ruleUid == null || text == null) null else ruleUid to text
+        }.toMap()
+        val cycleDue: (String, Int) -> LocalDate? = due@{ ruleUid, cycle ->
+            val list = versionsByRule[ruleUid] ?: return@due null
+            val version = list.lastOrNull { it.effectiveFromCycle <= cycle } ?: list.firstOrNull() ?: return@due null
+            if (cycle < version.anchorCycle) return@due null
+            runCatching {
+                Recurrence.occurrence(
+                    FloatingTime.fromStored(version.startAt), version.frequency, version.interval, cycle - version.anchorCycle,
+                ).toLocalDate()
+            }.getOrNull()
+        }
+        val uids = db.accountDao().getAll().associate { it.uid to it.name } +
+            db.familyAllocationDao().getAllPeopleForBackup().associate { it.uid to it.name }
+        return Lookups(db.categoryDao().getAll().associate { it.uid to it.name }, uids, ruleLabels, cycleDue)
+    }
 
     private fun HistoryFieldFormatter.historyVersion(version: EntityVersionEntity, older: EntityVersionEntity?) =
         HistoryVersion(
@@ -108,13 +153,21 @@ class RoomHistoryRepository @Inject constructor(
             version = version.version,
             member = version.authorName,
             whenLabel = dateTime(version.createdAt),
-            changes = diff(version.entityType, version.snapshot, older?.snapshot),
+            changes = diff(version, older),
             marker = marker(version),
             status = version.status,
         )
 
-    private fun HistoryFieldFormatter.entityLabel(version: EntityVersionEntity): String {
+    private fun HistoryFieldFormatter.entityLabel(version: EntityVersionEntity, ruleLabels: Map<String, String>): String {
         val snapshot = Json.parseToJsonElement(version.snapshot).jsonObjectOrEmpty()
+        // A repeating rule and everything stored under it is named after the rule's payee or note.
+        val ruleUid = when (version.entityType) {
+            RepeatingHistoryTypes.RULE -> version.entityUid
+            RepeatingHistoryTypes.VERSION, RepeatingHistoryTypes.CYCLE, RepeatingHistoryTypes.PAUSE,
+            RepeatingHistoryTypes.MEMBER -> (snapshot["ruleUid"] as? JsonPrimitive)?.contentOrNull
+            else -> null
+        }
+        ruleUid?.let { ruleLabels[it] }?.let { return it }
         val label = listOf("name", "merchant", "payee", "note", "key", "memberName", "memberId", "month")
             .firstNotNullOfOrNull { key ->
                 value(version.entityType, key, snapshot).takeIf { it.isNotBlank() && it != "—" }
@@ -122,20 +175,33 @@ class RoomHistoryRepository @Inject constructor(
         return label ?: "${version.entityType.replace('_', ' ')} ${version.entityUid.take(8)}"
     }
 
-    /** Field changes between two stored snapshots, as display text (formatting never touches the stored JSON). */
-    private fun HistoryFieldFormatter.diff(entityType: String, newerJson: String, olderJson: String?): List<HistoryChange> {
-        val newer = Json.parseToJsonElement(newerJson).jsonObjectOrEmpty()
-        val older = olderJson?.let { Json.parseToJsonElement(it).jsonObjectOrEmpty() } ?: JsonObject(emptyMap())
-        return (newer.keys + older.keys)
-            .asSequence()
-            .filterNot(::isHidden)
-            .mapNotNull { key ->
-                val before = value(entityType, key, older)
-                val after = value(entityType, key, newer)
-                if (before == after) null else HistoryChange(label(key), before, after)
-            }
-            .sortedBy { it.field } // alphabetical by the label the user reads
-            .toList()
+    /**
+     * Field changes between two stored versions, as display text (formatting never touches the stored JSON).
+     * A format 1 rule snapshot is first shown as the v7 fields it maps to (D3.3); next to a format 2 header only
+     * the fields both have are compared. A move between spaces also shows as a change, so it is never an
+     * empty version.
+     */
+    private fun HistoryFieldFormatter.diff(version: EntityVersionEntity, older: EntityVersionEntity?): List<HistoryChange> {
+        val newer = displayObject(version)
+        val before = older?.let { displayObject(it) } ?: JsonObject(emptyMap())
+        val mixedFormats = older != null && version.entityType == RepeatingHistoryTypes.RULE &&
+            (version.snapshotFormat == 1) != (older.snapshotFormat == 1)
+        val changes = diff(version.entityType, newer, before, commonKeysOnly = mixedFormats)
+        val space = when (version.kind) {
+            "MAKE_PRIVATE" -> HistoryChange("Space", "Shared", "Private")
+            "MAKE_SHARED" -> HistoryChange("Space", "Private", "Shared")
+            else -> null
+        }
+        return if (space == null) changes else (changes + space).sortedBy { it.field }
+    }
+
+    private fun HistoryFieldFormatter.displayObject(version: EntityVersionEntity): JsonObject {
+        val snapshot = Json.parseToJsonElement(version.snapshot).jsonObjectOrEmpty()
+        return if (version.entityType == RepeatingHistoryTypes.RULE && version.snapshotFormat == 1 && !version.deleted) {
+            legacyRuleView(snapshot)
+        } else {
+            snapshot
+        }
     }
 
     private fun marker(version: EntityVersionEntity): HistoryMarker = when {

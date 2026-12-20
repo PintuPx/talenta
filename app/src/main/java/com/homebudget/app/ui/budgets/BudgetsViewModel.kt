@@ -4,10 +4,12 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.homebudget.app.data.settings.SharedSpaceProvider
+import com.homebudget.app.data.time.TodayProvider
 import com.homebudget.app.data.settings.Space
 import com.homebudget.app.data.settings.SpaceProvider
 import com.homebudget.app.ui.common.readDraft
 import com.homebudget.app.ui.common.writeDraft
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.Serializable
 import com.homebudget.app.data.repository.BudgetRepository
@@ -52,6 +54,8 @@ data class BudgetsUiState(
     val loading: Boolean = true,
     val error: String? = null,
     val month: YearMonth = YearMonth.now(),
+    /** [month] is today's month by the injected clock (a month picked with the arrows may not be). */
+    val isCurrentMonth: Boolean = true,
     val overall: BudgetRow? = null,
     val rows: List<BudgetRow> = emptyList(),
     val unbudgeted: List<UnbudgetedSpend> = emptyList(),
@@ -86,6 +90,18 @@ internal data class BudgetEditorDraft(
     val privateSpace: Boolean = false,
 )
 
+/** A budget the editor would duplicate (D5.2): shown as "A budget for <category> already exists." with Open it / Replace / Cancel. */
+data class BudgetDuplicate(val existingId: Long, val categoryId: Long?, val limit: Long)
+
+@Serializable
+internal data class BudgetDuplicateDraft(val existingId: Long, val categoryId: Long? = null, val limit: Long = 0)
+
+/** The date used when a caller passes no [TodayProvider] (older tests): the system date, read once. The app always injects the real one. */
+private object SystemToday : TodayProvider {
+    override val today: StateFlow<LocalDate> = MutableStateFlow(LocalDate.now()).asStateFlow()
+    override fun tick() = Unit
+}
+
 @OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
 class BudgetsViewModel @Inject constructor(
@@ -95,12 +111,27 @@ class BudgetsViewModel @Inject constructor(
     private val messages: UserMessages,
     private val savedStateHandle: SavedStateHandle = SavedStateHandle(),
     private val spaceProvider: SpaceProvider = SharedSpaceProvider,
+    private val todayProvider: TodayProvider = SystemToday,
 ) : ViewModel() {
 
-    /** The month on screen (the filter), kept as saved state as ISO year-month text. */
-    private val month = MutableStateFlow(
-        savedStateHandle.get<String>(MONTH_KEY)?.let { runCatching { YearMonth.parse(it) }.getOrNull() } ?: YearMonth.now(),
+    /**
+     * The month the person picked (saved state, ISO year-month text), or null while none was picked: the screen then
+     * follows today's month and moves on after midnight. A month picked on purpose stays picked.
+     */
+    private val pickedMonth = MutableStateFlow(
+        savedStateHandle.get<String>(MONTH_KEY)?.let { runCatching { YearMonth.parse(it) }.getOrNull() },
     )
+
+    private fun currentMonth(): YearMonth = pickedMonth.value ?: YearMonth.from(todayProvider.today.value)
+
+    private val _duplicate = MutableStateFlow<BudgetDuplicate?>(null)
+    /** Set while the duplicate-budget dialog is open over the editor. */
+    val duplicate: StateFlow<BudgetDuplicate?> = _duplicate
+
+    private fun setDuplicate(d: BudgetDuplicate?) {
+        _duplicate.value = d
+        savedStateHandle.writeDraft(DUPLICATE_KEY, BudgetDuplicateDraft.serializer(), d?.let { BudgetDuplicateDraft(it.existingId, it.categoryId, it.limit) })
+    }
 
     private val _editor = MutableStateFlow<BudgetEditor?>(null)
     val editor: StateFlow<BudgetEditor?> = _editor
@@ -124,6 +155,7 @@ class BudgetsViewModel @Inject constructor(
 
     private fun setEditor(e: BudgetEditor?) {
         _editor.value = e
+        if (e == null) setDuplicate(null)
         persistEditor()
     }
 
@@ -149,17 +181,32 @@ class BudgetsViewModel @Inject constructor(
         when {
             draft == null -> Unit
             draft.privateSpace != inPrivateSpace() -> savedStateHandle.writeDraft(EDITOR_KEY, BudgetEditorDraft.serializer(), null)
-            draft.editingId == 0L -> _editor.value = BudgetEditor(0, draft.categoryId, draft.amountText)
+            draft.editingId == 0L -> {
+                _editor.value = BudgetEditor(0, draft.categoryId, draft.amountText)
+                restoreDuplicate()
+            }
             else -> viewModelScope.launch {
-                val exists = runCatching { budgets.observeForMonth(month.value).first().any { it.id == draft.editingId } }.getOrDefault(false)
-                if (exists && _editor.value == null && draft.privateSpace == inPrivateSpace()) _editor.value = BudgetEditor(draft.editingId, draft.categoryId, draft.amountText)
+                val exists = runCatching { budgets.observeForMonth(currentMonth()).first().any { it.id == draft.editingId } }.getOrDefault(false)
+                if (exists && _editor.value == null && draft.privateSpace == inPrivateSpace()) {
+                    _editor.value = BudgetEditor(draft.editingId, draft.categoryId, draft.amountText)
+                    restoreDuplicate()
+                }
                 persistEditor()
             }
         }
         viewModelScope.launch { spaceProvider.current.collect { closeEditorFromOtherSpace() } }
     }
 
-    val state: StateFlow<BudgetsUiState> = month.flatMapLatest { ym ->
+    /** Brings the duplicate-budget dialog back over a restored editor (rotation or process death). */
+    private fun restoreDuplicate() {
+        savedStateHandle.readDraft(DUPLICATE_KEY, BudgetDuplicateDraft.serializer())?.let {
+            _duplicate.value = BudgetDuplicate(it.existingId, it.categoryId, it.limit)
+        }
+    }
+
+    val state: StateFlow<BudgetsUiState> = combine(pickedMonth, todayProvider.today) { picked, today ->
+        (picked ?: YearMonth.from(today)) to today
+    }.flatMapLatest { (ym, today) ->
         combine(
             budgets.observeForMonth(ym),
             budgets.observeLatestMonthBefore(ym),
@@ -171,13 +218,14 @@ class BudgetsViewModel @Inject constructor(
                     ym.atDay(1).atStartOfDay(),
                 ),
             ),
-        ) { limits, latestBefore, cats, txns, history -> build(ym, limits, latestBefore, cats, txns, history) }
+        ) { limits, latestBefore, cats, txns, history -> build(ym, today, limits, latestBefore, cats, txns, history) }
     }
         .catch { emit(BudgetsUiState(loading = false, error = "Could not load budgets")) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), BudgetsUiState())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), BudgetsUiState(month = currentMonth(), isCurrentMonth = currentMonth() == YearMonth.from(todayProvider.today.value)))
 
     private fun build(
         ym: YearMonth,
+        today: LocalDate,
         limits: List<BudgetLimit>,
         latestBefore: YearMonth?,
         cats: List<Category>,
@@ -197,41 +245,49 @@ class BudgetsViewModel @Inject constructor(
         // Spending not covered by any category budget (a main-group budget covers its groups).
         val range = DateRange.month(ym)
         val budgeted = limits.mapNotNull { it.categoryId }.toSet()
-        val unbudgeted = FinanceRules.spendingByCategory(txns, range)
-            .filter { s -> s.categoryId !in budgeted && rollUp(s.categoryId) !in budgeted }
-            .groupBy { rollUp(it.categoryId) }
-            .map { (main, list) -> UnbudgetedSpend(main?.let(byId::get), label(main), list.sumOf { it.amount }) }
-            .sortedByDescending { it.amount }
+        // Net per main group (refunds subtract inside the group), so a group with a refund shows the Home total.
+        val unbudgeted = FinanceRules.spendingByCategoryWhere(
+            txns, range,
+            includePart = { id -> id !in budgeted && rollUp(id) !in budgeted },
+            rollUp = rollUp,
+        ).map { UnbudgetedSpend(it.categoryId?.let(byId::get), label(it.categoryId), it.amount) }
 
         val summary = FinanceRules.summarize(txns, range)
         val monthlyHistory = BudgetSuggestion.monthlyExpenses(history, ym)
-        val suggestion = if (overall == null && ym == YearMonth.now()) BudgetSuggestion.suggest(monthlyHistory) else null
+        val suggestion = if (overall == null && ym == YearMonth.from(today)) BudgetSuggestion.suggest(monthlyHistory) else null
         return BudgetsUiState(
             suggestion = suggestion,
             suggestionMonths = BudgetSuggestion.monthsUsed(monthlyHistory),
             loading = false,
             month = ym,
+            isCurrentMonth = ym == YearMonth.from(today),
             overall = overall,
             rows = rows.filter { it.status.budget.categoryId != null },
             unbudgeted = unbudgeted,
             totalSpent = summary.netExpense.coerceAtLeast(0),
-            dailyAllowance = overall?.let { BudgetRules.dailyAllowance(it.status.usage.remaining, ym, LocalDate.now()) },
+            dailyAllowance = overall?.let { BudgetRules.dailyAllowance(it.status.usage.remaining, ym, today) },
             copyFrom = if (limits.isEmpty()) latestBefore else null,
             categories = cats.filter { it.kind == CategoryKind.EXPENSE },
         )
     }
 
     private fun setMonth(ym: YearMonth) {
-        month.value = ym
+        pickedMonth.value = ym
         savedStateHandle[MONTH_KEY] = ym.toString()
     }
 
-    fun previousMonth() = setMonth(month.value.minusMonths(1))
-    fun nextMonth() = setMonth(month.value.plusMonths(1))
+    fun previousMonth() = setMonth(currentMonth().minusMonths(1))
+    fun nextMonth() = setMonth(currentMonth().plusMonths(1))
 
     fun startAdd(categoryId: Long? = null) {
         val taken = state.value.overall != null
-        openEditor(BudgetEditor(categoryId = categoryId ?: if (taken) state.value.categories.firstOrNull()?.id else null))
+        openEditor(BudgetEditor(categoryId = categoryId ?: if (taken) firstActiveCategoryId(state.value.categories) else null))
+    }
+
+    /** The first category a new budget may use: active, and not a group under an inactive main group (D5.8). */
+    private fun firstActiveCategoryId(cats: List<Category>): Long? {
+        val byId = cats.associateBy { it.id }
+        return cats.firstOrNull { c -> c.active && (c.parentId == null || byId[c.parentId]?.active != false) }?.id
     }
 
     fun startEdit(row: BudgetRow) {
@@ -273,10 +329,17 @@ class BudgetsViewModel @Inject constructor(
         }
         editEditor { it.copy(amountText = Money.toEditableText(amount)) }
         // The month on screen, restored from saved state; [state] shows the current month until it first loads.
-        val editedMonth = month.value
+        val editedMonth = currentMonth()
+        val candidate = BudgetLimit(id = e.editingId, month = editedMonth, categoryId = e.categoryId, limit = amount)
         viewModelScope.launch {
             try {
-                budgets.save(BudgetLimit(id = e.editingId, month = editedMonth, categoryId = e.categoryId, limit = amount))
+                // D5.2: ask first when another budget already covers this category and month (Add and Edit).
+                val other = budgets.findDuplicate(candidate)
+                if (other != null) {
+                    setDuplicate(BudgetDuplicate(other.id, other.categoryId, other.limit))
+                    return@launch
+                }
+                budgets.save(candidate)
                 setEditor(null)
                 messages.show(if (e.editingId == 0L) "Budget added" else "Budget updated")
             } catch (ex: IntegrityException) {
@@ -284,6 +347,35 @@ class BudgetsViewModel @Inject constructor(
             }
         }
     }
+
+    /** Duplicate dialog, Open it: closes this editor and opens the existing budget for editing. */
+    fun openDuplicate() {
+        val d = _duplicate.value ?: return
+        setDuplicate(null)
+        openEditor(BudgetEditor(editingId = d.existingId, categoryId = d.categoryId, amountText = Money.toEditableText(d.limit)))
+    }
+
+    /** Duplicate dialog, Replace: saves with replaceExisting, so the other budget takes this limit (on Edit this budget is removed). */
+    fun replaceDuplicate(fractionDigits: Int) {
+        if (closeEditorFromOtherSpace()) return
+        val e = _editor.value ?: return
+        if (_duplicate.value == null) return
+        val amount = (AmountExpression.evaluate(e.amountText, false, fractionDigits) as? ExpressionResult.Valid)?.minor ?: return
+        val editedMonth = currentMonth()
+        setDuplicate(null)
+        viewModelScope.launch {
+            try {
+                budgets.save(BudgetLimit(id = e.editingId, month = editedMonth, categoryId = e.categoryId, limit = amount), replaceExisting = true)
+                setEditor(null)
+                messages.show("Budget replaced")
+            } catch (ex: IntegrityException) {
+                editEditor { it.copy(error = ex.message) }
+            }
+        }
+    }
+
+    /** Duplicate dialog, Cancel: nothing changes; the editor stays open as typed. */
+    fun cancelDuplicate() = setDuplicate(null)
 
     fun deleteEditing() {
         if (closeEditorFromOtherSpace()) return
@@ -321,5 +413,6 @@ class BudgetsViewModel @Inject constructor(
     private companion object {
         const val MONTH_KEY = "budgets_month"
         const val EDITOR_KEY = "budgets_editor"
+        const val DUPLICATE_KEY = "budgets_duplicate"
     }
 }

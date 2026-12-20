@@ -37,6 +37,11 @@ class BillImageStore @Inject constructor(
         return FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
     }
 
+    /** Deletes any camera capture file left in the cache (the photo was not used). */
+    fun discardCaptures() {
+        captureDir.listFiles()?.forEach { it.delete() }
+    }
+
     /** Copies the photo at [source] (camera capture or picked image) into private storage. Returns its file name. */
     suspend fun import(source: Uri): String = withContext(Dispatchers.IO) {
         val resolver = context.contentResolver

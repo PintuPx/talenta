@@ -140,4 +140,22 @@ class EditTransactionCategoryPanelTest {
         vm.setType(TransactionType.INCOME)
         assertTrue(vm.state.value.selectableCategories.none { it.kind == CategoryKind.EXPENSE })
     }
+
+    @Test
+    fun changingTheTypeDropsASubcategoryOfTheOtherKindAndKeepsOneOfTheSameKind() {
+        val sub = runBlocking {
+            repos.categories().save(
+                Category(name = "Snacks", kind = CategoryKind.EXPENSE, iconKey = "home", colorArgb = 0xFF336699, parentId = categoryId),
+            )
+        }
+        val vm = open()
+        vm.setCategory(sub)
+        assertEquals(sub, vm.state.value.categoryId)
+
+        // Staying an expense keeps it; an income cannot use an expense subcategory.
+        vm.setType(TransactionType.EXPENSE)
+        assertEquals(sub, vm.state.value.categoryId)
+        vm.setType(TransactionType.INCOME)
+        assertEquals(null, vm.state.value.categoryId)
+    }
 }

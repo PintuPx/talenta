@@ -1,16 +1,25 @@
 package com.homebudget.app.data.repository
 
 import com.homebudget.app.data.db.FloatingTime
+import com.homebudget.app.domain.history.HistoryChange
 import com.homebudget.app.domain.model.AccountType
 import com.homebudget.app.domain.model.Frequency
+import com.homebudget.app.domain.model.TransactionType
 import com.homebudget.app.domain.money.MoneyFormatter
+import com.homebudget.app.domain.recurring.ExecutionMode
+import com.homebudget.app.domain.recurring.LegacyRule
+import com.homebudget.app.domain.recurring.LegacyRuleMapping
+import com.homebudget.app.domain.recurring.Recurrence
 import com.homebudget.app.domain.recurring.RepeatOption
+import com.homebudget.app.domain.recurring.RepeatingHistoryTypes
+import java.time.LocalDate
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
 import java.time.Instant
@@ -34,11 +43,22 @@ class HistoryFieldFormatter(
     private val zone: ZoneId = ZoneId.systemDefault(),
     /** Category uid to name, for the group shown on each item line of an expense. */
     private val categoryLabels: Map<String, String> = emptyMap(),
+    /** Account and person uid to name (default payment account, a rule's people). */
+    private val uidLabels: Map<String, String> = emptyMap(),
+    /** Due date of cycle `cycle` of rule `ruleUid`, for "Skipped 1 Jan 2027" and "Amount from ..."; null when unknown. */
+    private val cycleDueDate: (ruleUid: String, cycle: Int) -> LocalDate? = { _, _ -> null },
 ) {
-    fun withCategoryLabels(labels: Map<String, String>) = HistoryFieldFormatter(money, zone, labels)
+    fun withCategoryLabels(labels: Map<String, String>) =
+        HistoryFieldFormatter(money, zone, labels, uidLabels, cycleDueDate)
+
+    fun withUidLabels(labels: Map<String, String>) =
+        HistoryFieldFormatter(money, zone, categoryLabels, labels, cycleDueDate)
+
+    fun withCycleDueDates(lookup: (ruleUid: String, cycle: Int) -> LocalDate?) =
+        HistoryFieldFormatter(money, zone, categoryLabels, uidLabels, lookup)
 
     fun isHidden(key: String): Boolean =
-        key in HIDDEN_FIELDS || key.endsWith("Uid") || key.endsWith("_uid") || key.endsWith("_id") || key.endsWith("Id")
+        key !in SHOWN_UID_FIELDS && (key in HIDDEN_FIELDS || key.endsWith("Uid") || key.endsWith("_uid") || key.endsWith("_id") || key.endsWith("Id"))
 
     /** "occurredAt" / "occurred_at" -> "Occurred at" (sentence case, like the rest of the UI). */
     fun label(key: String): String = FIELD_LABELS[key] ?: key
@@ -51,6 +71,10 @@ class HistoryFieldFormatter(
     fun value(entityType: String, key: String, snapshot: JsonObject): String {
         val element = snapshot[key] ?: return NONE
         if (element == JsonNull) return NONE
+        if (key in SHOWN_UID_FIELDS) {
+            val uid = (element as? JsonPrimitive)?.contentOrNull ?: return NONE
+            return uidLabels[uid] ?: "Linked entry ${uid.take(8)}"
+        }
         if (element is JsonArray && key == ExpenseLinesText.FIELD) {
             return ExpenseLinesText.format(element, money) { uid -> categoryLabels[uid] ?: "Linked entry ${uid.take(8)}" }
         }
@@ -63,6 +87,7 @@ class HistoryFieldFormatter(
                 when (key) {
                     in MONEY_FIELDS -> return money.format(number)
                     in FLOATING_TIME_FIELDS -> return dateTime(FloatingTime.fromStored(number))
+                    in FLOATING_DATE_FIELDS -> return FloatingTime.fromStored(number).toLocalDate().format(DATE)
                     in INSTANT_FIELDS -> return dateTime(Instant.ofEpochMilli(number).atZone(zone).toLocalDateTime())
                     in MONTH_FIELDS -> month(number)?.let { return it }
                 }
@@ -81,12 +106,161 @@ class HistoryFieldFormatter(
                 "POSTED" -> "Added to expenses"
                 else -> null
             }
+            key == "executionMode" -> runCatching { ExecutionMode.valueOf(value) }.getOrNull()?.let {
+                when (it) {
+                    ExecutionMode.ASK -> "Ask me first"
+                    ExecutionMode.AUTO -> "Automatically add"
+                }
+            }
+            key == "amountMode" -> when (value) {
+                "FIXED" -> "Same every time"
+                "VARIABLE" -> "Changes each time"
+                else -> null
+            }
             key == "frequency" -> runCatching { Frequency.valueOf(value) }.getOrNull()?.let { frequency ->
                 val interval = (snapshot["interval"] as? JsonPrimitive)?.intOrNull?.takeIf { it > 0 } ?: 1
                 RepeatOption.label(frequency, interval)
             }
             else -> null
         } ?: sentenceCase(value)
+    }
+
+    /** "occurredAt" etc. as shown for [entityType]: "Amount from <date>" on a rule version, else [label]. */
+    fun label(entityType: String, key: String, snapshot: JsonObject): String {
+        if (entityType == RepeatingHistoryTypes.VERSION && key == "amount") {
+            return versionStartDate(snapshot)?.let { "Amount from ${it.format(DATE)}" } ?: label(key)
+        }
+        return label(key)
+    }
+
+    /**
+     * The changes between two snapshots of one entity as display text, sorted by label. Repeating cycles, pauses
+     * and people have their own wording ("Skipped ...", "Paused", "Resumed", "Deleted, outstanding kept").
+     * [commonKeysOnly] limits a comparison to the keys both snapshots have (a format 1 rule shown next to a format 2 one).
+     */
+    fun diff(
+        entityType: String,
+        newer: JsonObject,
+        older: JsonObject,
+        commonKeysOnly: Boolean = false,
+    ): List<HistoryChange> {
+        val changes = when (entityType) {
+            RepeatingHistoryTypes.CYCLE -> cycleChanges(newer, older)
+            RepeatingHistoryTypes.PAUSE -> pauseChanges(newer, older)
+            RepeatingHistoryTypes.MEMBER -> memberChanges(newer, older)
+            else -> (newer.keys + older.keys)
+                .asSequence()
+                .filter { !commonKeysOnly || (it in newer && it in older) }
+                .filterNot(::isHidden)
+                .mapNotNull { key ->
+                    val before = value(entityType, key, older)
+                    val after = value(entityType, key, newer)
+                    if (before == after) null else HistoryChange(label(entityType, key, newer), before, after)
+                }
+                .toList()
+        }
+        return changes.sortedBy { it.field } // alphabetical by the label the user reads
+    }
+
+    /**
+     * A format 1 repeating-rule snapshot (the v6 flat rule) as the v7 fields it maps to (D3.3, through
+     * [LegacyRuleMapping]), so old and new rule versions read alike. Missing fields take neutral values; a snapshot
+     * that cannot be read as a rule is returned as it is.
+     */
+    fun legacyRuleView(snapshot: JsonObject): JsonObject {
+        fun text(key: String) = (snapshot[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        fun number(key: String) = (snapshot[key] as? JsonPrimitive)?.longOrNull
+        val frequency = text("frequency")?.let { runCatching { Frequency.valueOf(it) }.getOrNull() } ?: return snapshot
+        val startAt = number("startAt") ?: return snapshot
+        val type = text("type")?.let { runCatching { TransactionType.valueOf(it) }.getOrNull() } ?: TransactionType.EXPENSE
+        val legacy = LegacyRule(
+            type = type,
+            amount = number("amount") ?: 0L,
+            accountId = 0L, // ids are not shown
+            toAccountId = null,
+            categoryId = null,
+            isRefund = (snapshot["isRefund"] as? JsonPrimitive)?.booleanOrNull ?: false,
+            note = text("note").orEmpty(),
+            payee = text("payee").orEmpty(),
+            frequency = frequency,
+            interval = number("interval")?.toInt()?.takeIf { it > 0 } ?: 1,
+            startAt = FloatingTime.fromStored(startAt),
+            postedCount = number("postedCount")?.toInt() ?: 0,
+            active = (snapshot["active"] as? JsonPrimitive)?.booleanOrNull ?: true,
+            amountChanges = (snapshot["amountChanges"] as? JsonPrimitive)?.booleanOrNull ?: false,
+            updatedAt = number("updatedAt") ?: 0L,
+        )
+        val mapped = LegacyRuleMapping.map(legacy)
+        val v = mapped.version
+        val view = linkedMapOf<String, JsonElement>(
+            "executionMode" to JsonPrimitive(mapped.mode.name),
+            "trackedFromCycle" to JsonPrimitive(mapped.trackedFrom),
+            "type" to JsonPrimitive(v.type.name),
+            "amountMode" to JsonPrimitive(v.amountMode.name),
+            "amount" to (v.amount?.let { JsonPrimitive(it) } ?: JsonNull),
+            "isRefund" to JsonPrimitive(v.isRefund),
+            "note" to JsonPrimitive(v.note),
+            "payee" to JsonPrimitive(v.payee),
+            "frequency" to JsonPrimitive(v.frequency.name),
+            "interval" to JsonPrimitive(v.interval),
+            "startAt" to JsonPrimitive(FloatingTime.toStored(v.startAt)),
+            "paused" to JsonPrimitive(mapped.pause != null),
+        )
+        listOf("uid", "accountUid", "toAccountUid", "categoryUid").forEach { key -> snapshot[key]?.let { view[key] = it } }
+        return JsonObject(view)
+    }
+
+    /** Due date of a version's first cycle ("Amount from <date>"); null when its snapshot lacks the schedule. */
+    private fun versionStartDate(snapshot: JsonObject): LocalDate? {
+        val startAt = (snapshot["startAt"] as? JsonPrimitive)?.longOrNull ?: return null
+        val frequency = (snapshot["frequency"] as? JsonPrimitive)?.contentOrNull
+            ?.let { runCatching { Frequency.valueOf(it) }.getOrNull() } ?: return null
+        val interval = (snapshot["interval"] as? JsonPrimitive)?.intOrNull?.takeIf { it > 0 } ?: return null
+        val from = (snapshot["effectiveFromCycle"] as? JsonPrimitive)?.intOrNull ?: return null
+        val anchor = (snapshot["anchorCycle"] as? JsonPrimitive)?.intOrNull ?: return null
+        if (from < anchor) return null
+        return runCatching {
+            Recurrence.occurrence(FloatingTime.fromStored(startAt), frequency, interval, from - anchor).toLocalDate()
+        }.getOrNull()
+    }
+
+    private fun cycleChanges(newer: JsonObject, older: JsonObject): List<HistoryChange> {
+        val state = (newer["state"] as? JsonPrimitive)?.contentOrNull ?: return emptyList()
+        val oldState = (older["state"] as? JsonPrimitive)?.contentOrNull
+        if (state == oldState) return emptyList()
+        val ruleUid = (newer["ruleUid"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+        val cycle = (newer["cycle"] as? JsonPrimitive)?.intOrNull
+        val date = cycle?.let { cycleDueDate(ruleUid, it) }?.format(DATE) ?: cycle?.let { "cycle ${it + 1}" } ?: "cycle"
+        val before = if (oldState == null) NONE else "No"
+        return when (state) {
+            "SKIPPED" -> listOf(HistoryChange("Skipped $date", before, "Yes"))
+            "RECORDED" -> listOf(HistoryChange("Added $date", before, "Yes"))
+            "KEPT" -> listOf(HistoryChange("Deleted, outstanding kept", before, date))
+            else -> emptyList()
+        }
+    }
+
+    private fun pauseChanges(newer: JsonObject, older: JsonObject): List<HistoryChange> {
+        fun instant(source: JsonObject, key: String): Long? = (source[key] as? JsonPrimitive)?.longOrNull
+        fun date(millis: Long) = Instant.ofEpochMilli(millis).atZone(zone).toLocalDate().format(DATE)
+        val changes = mutableListOf<HistoryChange>()
+        val pausedAt = instant(newer, "pausedAt")
+        if (pausedAt != null && instant(older, "pausedAt") == null) {
+            changes += HistoryChange("Paused", NONE, date(pausedAt))
+        }
+        val resumedAt = instant(newer, "resumedAt")
+        if (resumedAt != null && instant(older, "resumedAt") == null) {
+            changes += HistoryChange("Resumed", NONE, date(resumedAt))
+        }
+        return changes
+    }
+
+    private fun memberChanges(newer: JsonObject, older: JsonObject): List<HistoryChange> {
+        fun person(source: JsonObject): String =
+            (source["personUid"] as? JsonPrimitive)?.contentOrNull?.let { uidLabels[it] ?: "Linked entry ${it.take(8)}" } ?: NONE
+        val before = person(older)
+        val after = person(newer)
+        return if (before == after) emptyList() else listOf(HistoryChange("For person", before, after))
     }
 
     private fun dateTime(t: LocalDateTime): String = "${t.format(DATE)} · ${t.format(TIME)}"
@@ -108,18 +282,24 @@ class HistoryFieldFormatter(
 
         private val ENUM_VALUE = Regex("^[A-Z][A-Z0-9_]*$")
 
-        val MONEY_FIELDS = setOf("amount", "openingBalance", "limitAmount", "valueMinor", "shareAmount", "total")
+        val MONEY_FIELDS = setOf("amount", "openingBalance", "limitAmount", "valueMinor", "shareAmount", "total", "creditLimit")
 
         /** Floating local date-times stored as epoch seconds (TransactionEntity, BillEntity, RecurringRuleEntity). */
         val FLOATING_TIME_FIELDS = setOf("occurredAt", "startAt", "billDate")
 
+        /** Floating dates shown without a time (a card's balance date). */
+        val FLOATING_DATE_FIELDS = setOf("balanceDate")
+
+        /** uid fields that mean something to the reader and are shown by name. */
+        val SHOWN_UID_FIELDS = setOf("defaultPaymentAccountUid")
+
         /** Real instants stored as epoch millis (Clock.millis()). */
-        val INSTANT_FIELDS = setOf("createdAt", "updatedAt", "closedAt", "recordedAt", "lastSeenAt")
+        val INSTANT_FIELDS = setOf("createdAt", "updatedAt", "closedAt", "recordedAt", "lastSeenAt", "deletedAt")
 
         /** yyyyMM ints (BudgetEntity, MonthLockEntity). */
         val MONTH_FIELDS = setOf("month")
 
-        val ENUM_FIELDS = setOf("type", "kind", "status", "role", "frequency")
+        val ENUM_FIELDS = setOf("type", "kind", "status", "role", "frequency", "executionMode", "amountMode")
 
         val HIDDEN_FIELDS = setOf(
             "id", "uid", "createdAt", "created_at", "updatedAt", "updated_at", "isPrivate", "is_private",
@@ -127,6 +307,9 @@ class HistoryFieldFormatter(
             "colorArgb", "color_argb", "iconKey", "icon_key", "position", "tombstone",
             // Shown as part of "Repeats" (frequency).
             "interval",
+            // Repeating rule internals: cycle numbers and the delete boundary (shown as dates where it matters).
+            "trackedFromCycle", "effectiveFromCycle", "anchorCycle", "endCycle", "cycle", "fromCycle", "toCycle",
+            "state", "pausedAt", "resumedAt",
             // Internal counters and app/sync format versions.
             "postedCount", "useCount", "syncFormat", "appVersionCode", "snapshotFormat", "snapshot_format",
         )
@@ -140,6 +323,16 @@ class HistoryFieldFormatter(
             "frequency" to "Repeats",
             ExpenseLinesText.FIELD to ExpenseLinesText.LABEL,
             "appVersionName" to "App version",
+            "creditLimit" to "Credit limit",
+            "balanceDate" to "Balance date",
+            "statementDay" to "Statement day",
+            "paymentDueDays" to "Payment due after",
+            "defaultPaymentAccountUid" to "Default payment account",
+            "executionMode" to "When due",
+            "amountMode" to "Amount type",
+            "billOffsetDays" to "Bill date, days before due",
+            "deletedAt" to "Deleted",
+            "paused" to "Paused",
         )
 
         /** Same labels as `ui.common.label()` for [AccountType] (kept in step by a unit test). */

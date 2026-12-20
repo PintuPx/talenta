@@ -4,6 +4,7 @@ import androidx.room.withTransaction
 import com.homebudget.app.data.db.AppDatabase
 import com.homebudget.app.data.db.FloatingTime
 import com.homebudget.app.data.db.toStoredMonth
+import com.homebudget.app.domain.recurring.RepeatingHistoryTypes
 import java.time.YearMonth
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -88,11 +89,35 @@ class SpaceTransitionRepository @Inject constructor(
                         ) { db.budgetDao().update(privateRow) },
                     )
                 }
-                db.recurringDao().getAll().filterNot { it.isPrivate }.forEach { row ->
+                val movingRules = db.recurringDao().getAll().filterNot { it.isPrivate }
+                movingRules.forEach { row ->
                     val privateRow = row.copy(isPrivate = true)
                     add(
-                        writer.change("recurring_rule", row.uid, false, "MAKE_PRIVATE", privateRow) {
+                        writer.change(RepeatingHistoryTypes.RULE, row.uid, false, "MAKE_PRIVATE", privateRow) {
                             db.recurringDao().update(privateRow)
+                        },
+                    )
+                }
+                // Versions, cycle records and pauses have no space column: they follow their rule, but their
+                // History is per space, so each gets its own move (shared tombstone, private copy).
+                val movingRuleIds = movingRules.mapTo(HashSet()) { it.id }
+                db.recurringDao().getAllVersions().filter { it.ruleId in movingRuleIds }.forEach { row ->
+                    add(writer.change(RepeatingHistoryTypes.VERSION, row.uid, false, "MAKE_PRIVATE", row) {})
+                }
+                db.recurringDao().getAllCycles().filter { it.ruleId in movingRuleIds }.forEach { row ->
+                    add(writer.change(RepeatingHistoryTypes.CYCLE, row.uid, false, "MAKE_PRIVATE", row) {})
+                }
+                db.recurringDao().getAllPauses().filter { it.ruleId in movingRuleIds }.forEach { row ->
+                    add(writer.change(RepeatingHistoryTypes.PAUSE, row.uid, false, "MAKE_PRIVATE", row) {})
+                }
+                // A rule's people (recurring_rule_members) carry their own space flag and move with the rule.
+                db.recurringDao().getAllMembers().filterNot { it.isPrivate }.forEach { row ->
+                    val privateRow = row.copy(isPrivate = true)
+                    add(
+                        writer.change(RepeatingHistoryTypes.MEMBER, row.uid, false, "MAKE_PRIVATE", privateRow) {
+                            // The DAO has no update: replace the row (same uid, rule and person; a new id).
+                            db.recurringDao().deleteMember(row.id)
+                            db.recurringDao().insertMember(privateRow.copy(id = 0))
                         },
                     )
                 }

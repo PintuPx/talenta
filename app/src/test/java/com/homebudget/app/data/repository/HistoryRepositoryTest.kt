@@ -4,16 +4,27 @@ import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.homebudget.app.data.db.AccountEntity
 import com.homebudget.app.data.db.AppDatabase
+import com.homebudget.app.data.db.FamilyPersonEntity
+import com.homebudget.app.data.db.RecurringRuleEntity
+import com.homebudget.app.data.db.RecurringRuleVersionEntity
 import com.homebudget.app.data.db.EntityVersionEntity
 import com.homebudget.app.data.db.FloatingTime
 import com.homebudget.app.data.db.SeedDefaultsCallback
+import com.homebudget.app.data.settings.AppMode
 import com.homebudget.app.data.settings.CurrencyProvider
 import com.homebudget.app.data.settings.Space
 import com.homebudget.app.data.settings.SpaceProvider
+import com.homebudget.app.domain.family.FamilyRole
 import com.homebudget.app.domain.history.HistoryChange
 import com.homebudget.app.domain.history.HistoryMarker
+import com.homebudget.app.domain.model.AccountType
+import com.homebudget.app.domain.model.CategoryKind
+import com.homebudget.app.domain.model.Frequency
+import com.homebudget.app.domain.model.TransactionType
 import com.homebudget.app.domain.money.MoneyFormatter
+import com.homebudget.app.domain.recurring.AmountMode
 import com.homebudget.app.ui.common.DateFormats
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -31,6 +42,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.time.Clock
 import java.time.Instant
 import java.time.LocalDateTime
 import java.time.ZoneId
@@ -340,6 +352,185 @@ class HistoryRepositoryTest {
         assertEquals("—" to "₹250.50", bill.getValue("Total"))
     }
 
+    @Test
+    fun aBillsScannedTextIsNeverShownAndAnUnchangedScanIsNotAChange() = runTest {
+        insert("bill-t", 1, 1_000, """{"uid":"bill-t","merchant":"Fake Mart","status":"DRAFT","ocrText":"fake line one"}""", type = "bill")
+        insert("bill-t", 2, 2_000, """{"uid":"bill-t","merchant":"Fake Mart","status":"POSTED","ocrText":"fake line one"}""", type = "bill")
+        insert("bill-t", 3, 3_000, """{"uid":"bill-t","merchant":"Fake Mart","status":"POSTED","ocrText":"fake line two"}""", type = "bill")
+
+        val versions = repository.observeEntity("bill", "bill-t").first()!!.versions
+        assertEquals(listOf("Status"), versions[1].changes.map { it.field })
+        assertTrue("a read-again of the text alone shows nothing", versions[0].changes.isEmpty())
+        val text = versions.flatMap { it.changes }.joinToString { "${it.field}|${it.before}|${it.after}" }
+        assertFalse(text.contains("fake line"))
+        assertFalse(text.contains("Ocr text"))
+    }
+
+    @Test
+    fun anEditThatChangedNothingWritesNoVersionSoOnlyTheFirstVersionIsACreate() = runTest {
+        val identity = object : IdentityProvider {
+            override suspend fun current() = WriteIdentity("me", "You", FamilyRole.ADMIN, AppMode.PERSONAL)
+        }
+        val clock = Clock.fixed(Instant.parse("2026-11-20T10:00:00Z"), ZoneId.of("UTC"))
+        val writer = VersionedWriter(db, clock, identity, space, SnapshotJsonCodec(db))
+        val account = AccountEntity(
+            name = "Fake Wallet", type = AccountType.CASH, openingBalance = 0, includeInTotal = true, archived = false,
+            sortOrder = 70, createdAt = clock.millis(), updatedAt = clock.millis(), uid = "acc-once",
+        )
+        val stored = account.copy(id = db.accountDao().insert(account))
+        writer.apply(writer.change("account", stored.uid, false, "ADD", stored) {})
+        val touched = stored.copy(updatedAt = clock.millis() + 1_000)
+        writer.apply(writer.change("account", stored.uid, false, "EDIT", touched) { db.accountDao().update(touched) })
+
+        val versions = repository.observeEntity("account", stored.uid).first()!!.versions
+        assertEquals(listOf(1), versions.map { it.version })
+        assertTrue(versions.single().changes.isNotEmpty()) // the create shows its fields
+        assertEquals(1, repository.observeAll().first().count { it.entityUid == stored.uid })
+    }
+
+    @Test
+    fun cardFieldsHaveNamesAndTheDefaultPaymentAccountShowsItsName() = runTest {
+        val payer = AccountEntity(
+            name = "Fake Salary Account", type = AccountType.SAVINGS, openingBalance = 0, includeInTotal = true,
+            archived = false, sortOrder = 71, createdAt = 1, updatedAt = 1, uid = "acc-payer",
+        )
+        db.accountDao().insert(payer)
+        val balanceDate = FloatingTime.toStored(LocalDateTime.of(2026, 11, 1, 0, 0))
+        insert(
+            "acc-card", 1, 1_000,
+            """{"uid":"acc-card","name":"Fake Card","type":"CREDIT_CARD","openingBalance":0,"includeInTotal":true}""",
+            type = "account",
+        )
+        insert(
+            "acc-card", 2, 2_000,
+            """{"uid":"acc-card","name":"Fake Card","type":"CREDIT_CARD","openingBalance":0,"includeInTotal":true,""" +
+                """"creditLimit":5000000,"balanceDate":$balanceDate,"statementDay":5,"paymentDueDays":20,""" +
+                """"defaultPaymentAccountUid":"acc-payer"}""",
+            type = "account",
+        )
+
+        val changes = repository.observeEntity("account", "acc-card").first()!!.versions.first().changes.byField()
+
+        assertEquals(
+            setOf("Credit limit", "Balance date", "Statement day", "Payment due after", "Default payment account"),
+            changes.keys,
+        )
+        assertEquals("—" to "₹50,000.00", changes.getValue("Credit limit"))
+        assertEquals("—" to LocalDateTime.of(2026, 11, 1, 0, 0).format(DateFormats.date), changes.getValue("Balance date"))
+        assertEquals("—" to "5", changes.getValue("Statement day"))
+        assertEquals("—" to "20", changes.getValue("Payment due after"))
+        assertEquals("—" to "Fake Salary Account", changes.getValue("Default payment account"))
+    }
+
+    @Test
+    fun repeatingRuleHistoryUsesTheNewWordingAndNamesEntriesAfterTheRule() = runTest {
+        val now = 1_000L
+        val start = LocalDateTime.of(2027, 1, 5, 9, 0)
+        val ruleId = db.recurringDao().insert(RecurringRuleEntity(uid = "rule-hist", createdAt = now, updatedAt = now))
+        db.recurringDao().insertVersion(
+            RecurringRuleVersionEntity(
+                uid = "rule-hist-v0", ruleId = ruleId, effectiveFromCycle = 0, anchorCycle = 0,
+                type = TransactionType.EXPENSE, amountMode = AmountMode.FIXED, amount = 5_000,
+                accountId = db.accountDao().getAll().first().id, toAccountId = null,
+                categoryId = db.categoryDao().getAll().first { it.kind == CategoryKind.EXPENSE }.id,
+                isRefund = false, note = "", payee = "Fake Rent", frequency = Frequency.MONTHLY, interval = 1,
+                startAt = FloatingTime.toStored(start), billOffsetDays = null, createdAt = now,
+            ),
+        )
+        db.familyAllocationDao().insertPerson(
+            FamilyPersonEntity(name = "Fake Person", active = true, createdAt = now, updatedAt = now, uid = "person-hist"),
+        )
+        val startStored = FloatingTime.toStored(start)
+
+        // A version effective from cycle 2: "Amount from <the due date of cycle 2>".
+        insert(
+            "rule-hist-v2", 1, 1_000,
+            """{"uid":"rule-hist-v2","ruleUid":"rule-hist","effectiveFromCycle":2,"anchorCycle":0,"type":"EXPENSE",""" +
+                """"amountMode":"FIXED","amount":7500,"frequency":"MONTHLY","interval":1,"startAt":$startStored,"payee":"Fake Rent"}""",
+            type = "recurring_rule_version",
+        )
+        val version = repository.observeEntity("recurring_rule_version", "rule-hist-v2").first()!!
+        assertEquals("Fake Rent", version.label)
+        assertEquals(
+            "₹75.00",
+            version.versions.single().changes.byField().getValue("Amount from ${start.plusMonths(2).format(DateFormats.date)}").second,
+        )
+
+        // Skipped, kept and added cycles.
+        insert("c-skip", 1, 2_000, """{"uid":"c-skip","ruleUid":"rule-hist","cycle":1,"state":"SKIPPED"}""", type = "recurring_cycle")
+        insert("c-kept", 1, 2_000, """{"uid":"c-kept","ruleUid":"rule-hist","cycle":3,"state":"KEPT"}""", type = "recurring_cycle")
+        val skipped = repository.observeEntity("recurring_cycle", "c-skip").first()!!
+        assertEquals("Fake Rent", skipped.label)
+        assertEquals(
+            "Yes",
+            skipped.versions.single().changes.byField().getValue("Skipped ${start.plusMonths(1).format(DateFormats.date)}").second,
+        )
+        val kept = repository.observeEntity("recurring_cycle", "c-kept").first()!!.versions.single().changes.byField()
+        assertEquals(start.plusMonths(3).format(DateFormats.date), kept.getValue("Deleted, outstanding kept").second)
+
+        // Pause, then resume.
+        val pausedAt = 1_795_000_000_000L
+        val resumedAt = 1_796_000_000_000L
+        insert("p-1", 1, 3_000, """{"uid":"p-1","ruleUid":"rule-hist","fromCycle":2,"toCycle":null,"pausedAt":$pausedAt,"resumedAt":null}""", type = "recurring_pause")
+        insert("p-1", 2, 4_000, """{"uid":"p-1","ruleUid":"rule-hist","fromCycle":2,"toCycle":4,"pausedAt":$pausedAt,"resumedAt":$resumedAt}""", type = "recurring_pause")
+        val pause = repository.observeEntity("recurring_pause", "p-1").first()!!.versions
+        fun day(millis: Long) = Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault()).toLocalDate().format(DateFormats.date)
+        assertEquals(listOf("Resumed"), pause[0].changes.map { it.field })
+        assertEquals(day(resumedAt), pause[0].changes.single().after)
+        assertEquals(listOf("Paused"), pause[1].changes.map { it.field })
+        assertEquals(day(pausedAt), pause[1].changes.single().after)
+
+        // A person of the rule is shown by name.
+        insert("m-1", 1, 5_000, """{"uid":"m-1","ruleUid":"rule-hist","personUid":"person-hist","isPrivate":false}""", type = "recurring_rule_member")
+        val member = repository.observeEntity("recurring_rule_member", "m-1").first()!!.versions.single().changes
+        assertEquals(listOf(HistoryChange("For person", "—", "Fake Person")), member)
+    }
+
+    @Test
+    fun aFormat1RuleIsShownAsItsV7FieldsAndNextToAFormat2HeaderOnlyCommonFieldsAreCompared() = runTest {
+        insert(
+            "rr-mix", 1, 1_000,
+            """{"uid":"rr-mix","type":"EXPENSE","amount":99900,"accountUid":"a","toAccountUid":null,"categoryUid":null,""" +
+                """"isRefund":false,"note":"","payee":"Fake Rent","frequency":"MONTHLY","interval":1,"startAt":$OCCURRED_1,""" +
+                """"postedCount":2,"active":false,"createdAt":1,"updatedAt":2,"isPrivate":false,"amountChanges":true}""",
+            type = "recurring_rule",
+        )
+        insert(
+            "rr-mix", 2, 2_000,
+            """{"id":1,"uid":"rr-mix","isPrivate":false,"createdAt":1,"updatedAt":3,"executionMode":"AUTO","trackedFromCycle":2}""",
+            type = "recurring_rule", format = 2,
+        )
+
+        val versions = repository.observeEntity("recurring_rule", "rr-mix").first()!!.versions
+        // Format 2 against format 1: only "When due" is comparable (the amount etc. now live in versions).
+        assertEquals(listOf(HistoryChange("When due", "Ask me first", "Automatically add")), versions[0].changes)
+        // The format 1 version as v7 fields: paused, an amount that changes (D3.3), no raw v6 counters.
+        val first = versions[1].changes.byField()
+        assertEquals("—" to "Yes", first.getValue("Paused"))
+        assertEquals("—" to "Changes each time", first.getValue("Amount type"))
+        assertEquals("—" to "₹999.00", first.getValue("Amount"))
+        assertFalse(first.keys.any { it == "Posted count" || it == "Active" || it == "Amount changes" })
+    }
+
+    @Test
+    fun aMoveBetweenSpacesShowsAsASpaceChangeNotAnEmptyVersion() = runTest {
+        insert("tx-mv", 1, 1_000, """{"uid":"tx-mv","payee":"Fake Cafe","amount":500}""", kind = "ADD")
+        insert("tx-mv", 2, 2_000, """{"uid":"tx-mv","tombstone":true}""", kind = "MAKE_PRIVATE", deleted = true)
+        insert("tx-mv", 1, 2_000, """{"uid":"tx-mv","payee":"Fake Cafe","amount":500}""", kind = "MAKE_PRIVATE", isPrivate = true)
+        insert("tx-mv", 2, 3_000, """{"uid":"tx-mv","tombstone":true}""", kind = "MAKE_SHARED", deleted = true, isPrivate = true)
+        insert("tx-mv", 3, 3_000, """{"uid":"tx-mv","payee":"Fake Cafe","amount":500}""", kind = "MAKE_SHARED")
+
+        space.value.value = Space.SHARED
+        val shared = repository.observeEntity("transaction", "tx-mv").first()!!.versions
+        assertEquals(listOf(3, 2, 1), shared.map { it.version })
+        assertTrue(shared[0].changes.any { it.field == "Space" && it.before == "Private" && it.after == "Shared" })
+        assertTrue(shared[1].changes.any { it.field == "Space" && it.before == "Shared" && it.after == "Private" })
+        space.value.value = Space.PRIVATE
+        val privateView = repository.observeEntity("transaction", "tx-mv").first()!!.versions
+        assertTrue(privateView.first().changes.any { it.field == "Space" })
+        assertTrue(privateView.all { it.changes.isNotEmpty() })
+    }
+
     private fun List<HistoryChange>.byField(): Map<String, Pair<String, String>> = associate { it.field to (it.before to it.after) }
 
     /** Floating times as the rest of the app shows them (DateFormats, FloatingTime). */
@@ -369,6 +560,7 @@ class HistoryRepositoryTest {
         isPrivate: Boolean = false,
         type: String = "transaction",
         author: String = "Alice",
+        format: Int = 1,
     ) {
         db.entityVersionDao().insert(
             EntityVersionEntity(
@@ -380,7 +572,7 @@ class HistoryRepositoryTest {
                 kind = kind,
                 deleted = deleted,
                 snapshot = snapshot,
-                snapshotFormat = 1,
+                snapshotFormat = format,
                 authorId = "member-$author",
                 authorName = author,
                 createdAt = createdAt,

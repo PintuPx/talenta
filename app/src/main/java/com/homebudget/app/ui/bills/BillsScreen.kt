@@ -2,7 +2,7 @@ package com.homebudget.app.ui.bills
 
 import android.content.ActivityNotFoundException
 import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
+import com.homebudget.app.ui.common.rememberOwnPickerLauncher
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
@@ -70,7 +70,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.homebudget.app.data.bill.BillImageStore
 import com.homebudget.app.data.bill.BillRepository
+import com.homebudget.app.data.repository.IntegrityException
 import com.homebudget.app.data.repository.AccountRepository
+import com.homebudget.app.data.settings.Space
+import com.homebudget.app.data.settings.SettingsRepository
 import com.homebudget.app.domain.model.Bill
 import com.homebudget.app.domain.model.BillStatus
 import com.homebudget.app.ui.common.DateFormats
@@ -92,6 +95,8 @@ import java.io.IOException
 import javax.inject.Inject
 
 private const val FILTER_KEY = "billsFilter"
+private const val PHOTO_SPACE_KEY = "billsPhotoSpace"
+internal const val PHOTO_SPACE_CHANGED = "Bill not added: Private mode changed while the photo was being taken or chosen. Please add it again."
 
 enum class BillFilter { ALL, KEPT }
 
@@ -102,6 +107,7 @@ class BillsViewModel @Inject constructor(
     private val accounts: AccountRepository,
     val images: BillImageStore,
     private val messages: UserMessages,
+    private val settings: SettingsRepository,
 ) : ViewModel() {
     /** The chip chosen above the list; kept in the saved state. */
     private val filterFlow = MutableStateFlow(
@@ -127,17 +133,62 @@ class BillsViewModel @Inject constructor(
 
     fun newCaptureUri(): Uri = images.newCaptureUri()
 
-    /** Copies the photo into private storage, creates a draft bill and opens it for review. */
+    /** The space selected right now, read from the settings (it changes at once when Private mode is switched). */
+    private fun spaceNow(): Space = if (settings.isPrivateModeOn) Space.PRIVATE else Space.SHARED
+
+    /**
+     * Called just before the camera or photo picker opens: notes the space the new bill belongs to (kept
+     * in the saved state, so it is still known if the app is recreated while the picker is open).
+     */
+    fun startPhotoPick() {
+        savedStateHandle[PHOTO_SPACE_KEY] = spaceNow().name
+    }
+
+    /** The camera or picker was closed without a photo, or could not open: the started bill is dropped. */
+    fun cancelPhotoPick() {
+        savedStateHandle.remove<String>(PHOTO_SPACE_KEY)
+        images.discardCaptures()
+    }
+
+    /**
+     * Copies the photo into private storage, creates a draft bill and opens it for review. The bill is
+     * created only in the space the camera or picker was opened from.
+     */
     fun createFromPhoto(uri: Uri) {
-        if (busy.value) return
+        val started = savedStateHandle.remove<String>(PHOTO_SPACE_KEY)
+            ?.let { name -> Space.entries.firstOrNull { it.name == name } }
+        if (busy.value) {
+            images.discardCaptures()
+            return
+        }
+        val sameSpace = { started != null && started == spaceNow() }
         viewModelScope.launch {
+            if (started == null || !sameSpace()) {
+                images.discardCaptures()
+                messages.show(PHOTO_SPACE_CHANGED)
+                return@launch
+            }
             busy.value = true
+            var file: String? = null
             try {
-                val file = images.import(uri)
-                _openBill.send(bills.createDraft(file, defaultAccountId()))
+                file = images.import(uri)
+                if (!sameSpace()) {
+                    images.delete(file)
+                    images.discardCaptures()
+                    messages.show(PHOTO_SPACE_CHANGED)
+                    return@launch
+                }
+                val account = accounts.defaultAccountIdIn(started).first()
+                _openBill.send(bills.createDraft(file, account, started))
+            } catch (e: IntegrityException) {
+                images.delete(file)
+                images.discardCaptures()
+                messages.show(PHOTO_SPACE_CHANGED)
             } catch (e: IOException) {
+                images.discardCaptures()
                 messages.show(e.message ?: "The photo could not be saved")
             } catch (e: SecurityException) {
+                images.discardCaptures()
                 messages.show("Permission to read the photo was denied")
             } finally {
                 busy.value = false
@@ -170,13 +221,13 @@ fun BillsScreen(
 
     LaunchedEffect(vm) { vm.openBill.collect(onOpenBill) }
 
-    val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { saved ->
+    val camera = rememberOwnPickerLauncher(ActivityResultContracts.TakePicture()) { saved ->
         val uri = pendingCapture
         pendingCapture = null
-        if (saved && uri != null) vm.createFromPhoto(uri.toUri())
+        if (saved && uri != null) vm.createFromPhoto(uri.toUri()) else vm.cancelPhotoPick()
     }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) vm.createFromPhoto(uri)
+    val picker = rememberOwnPickerLauncher(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) vm.createFromPhoto(uri) else vm.cancelPhotoPick()
     }
 
     Scaffold(
@@ -236,16 +287,31 @@ fun BillsScreen(
                     showAdd = false
                     val uri = vm.newCaptureUri()
                     pendingCapture = uri.toString()
+                    vm.startPhotoPick()
                     try {
                         camera.launch(uri)
                     } catch (e: ActivityNotFoundException) {
                         pendingCapture = null
+                        vm.cancelPhotoPick()
                         vm.showMessage("No camera app was found. Choose a photo instead.")
+                    } catch (e: SecurityException) {
+                        pendingCapture = null
+                        vm.cancelPhotoPick()
+                        vm.showMessage("The camera could not be opened.")
                     }
                 }
                 SheetOption(Icons.Filled.PhotoLibrary, "Choose a photo", "Pick a bill photo you already have") {
                     showAdd = false
-                    picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    vm.startPhotoPick()
+                    try {
+                        picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    } catch (e: ActivityNotFoundException) {
+                        vm.cancelPhotoPick()
+                        vm.showMessage("No photo picker was found.")
+                    } catch (e: SecurityException) {
+                        vm.cancelPhotoPick()
+                        vm.showMessage("The photo picker could not be opened.")
+                    }
                 }
                 SheetOption(Icons.Filled.EditNote, "Enter manually", "Type the items yourself, without a photo") {
                     showAdd = false

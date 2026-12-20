@@ -318,6 +318,8 @@ class CategoriesViewModel @Inject constructor(
         if (e.name.isBlank()) { editor.value = e.copy(error = "Enter a name"); return }
         viewModelScope.launch {
             try {
+                // Same rule as the repository (which stays the last line of defence), shown before saving.
+                if (e.id != 0L) repository.kindChangeBlock(e.id, e.kind)?.let { editor.value = e.copy(error = it); return@launch }
                 val id = repository.save(Category(e.id, e.name, e.kind, e.iconKey, e.colorArgb, active = e.active, parentId = e.parentId))
                 editor.value = null
                 if (fromPanel) endPanelFlow(id)

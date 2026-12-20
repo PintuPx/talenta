@@ -10,6 +10,9 @@ import com.homebudget.app.domain.model.BillStatus
 import com.homebudget.app.domain.model.CategoryKind
 import com.homebudget.app.domain.model.Frequency
 import com.homebudget.app.domain.model.TransactionType
+import com.homebudget.app.domain.recurring.AmountMode
+import com.homebudget.app.domain.recurring.CycleState
+import com.homebudget.app.domain.recurring.ExecutionMode
 import com.homebudget.app.domain.inventory.RequestStatus
 import com.homebudget.app.domain.inventory.StockUnit
 import com.homebudget.app.domain.proposal.ProposalKind
@@ -17,7 +20,7 @@ import com.homebudget.app.domain.proposal.ProposalStatus
 import java.util.UUID
 
 /*
- * Room schema v6 (v2 added category groups, bills, bill items and item rules; v3 added recurring rules; v4 adds identity, private-space and history tables; v5 adds expense attribution, investment values and changing recurring amounts; v6 adds expense lines, bill line quantity/unit/system_added and bill scanned/receipt number/keep until). Money columns are INTEGER minor units (hundredths). Enums are stored as TEXT names.
+ * Room schema v7 (v2 added category groups, bills, bill items and item rules; v3 added recurring rules; v4 adds identity, private-space and history tables; v5 adds expense attribution, investment values and changing recurring amounts; v6 adds expense lines, bill line quantity/unit/system_added and bill scanned/receipt number/keep until; v7 adds credit card fields on accounts, transactions.recurring_cycle, and repeating rules rebuilt as header + versions + cycles + pauses + members). Money columns are INTEGER minor units (hundredths). Enums are stored as TEXT names.
  * Dates are stored as "floating local" epoch seconds: LocalDateTime.toEpochSecond(ZoneOffset.UTC).
  * Exported schema JSON lives in app/schemas and must be committed; every schema change needs a
  * version bump plus a Migration (see docs/ARCHITECTURE.md -> "Schema migrations").
@@ -38,6 +41,16 @@ data class AccountEntity(
     @ColumnInfo(name = "updated_at") val updatedAt: Long,
     @ColumnInfo(defaultValue = "''") val uid: String = newEntityUid(),
     @ColumnInfo(name = "is_private", defaultValue = "0") val isPrivate: Boolean = false,
+    /** v7: credit card only (null on every other type): limit in minor units, never blocks a purchase. */
+    @ColumnInfo(name = "credit_limit") val creditLimit: Long? = null,
+    /** v7: card only. Floating local date (start of day) the opening debt was counted; null = not set (existing cards). */
+    @ColumnInfo(name = "balance_date") val balanceDate: Long? = null,
+    /** v7: card only, 1..31; set together with [paymentDueDays] or both null. */
+    @ColumnInfo(name = "statement_day") val statementDay: Int? = null,
+    /** v7: card only, 0..60. */
+    @ColumnInfo(name = "payment_due_days") val paymentDueDays: Int? = null,
+    /** v7: card only. Uid of the default "Paid from" account; deliberately no foreign key (kept by the repository and the backup validator). */
+    @ColumnInfo(name = "default_payment_account_uid") val defaultPaymentAccountUid: String? = null,
 )
 
 @Entity(
@@ -83,6 +96,8 @@ data class CategoryEntity(
         Index("bill_id"),
         Index("recurring_id"),
         Index(value = ["uid"], unique = true),
+        // v7: one transaction per cycle of a rule; NULL cycles (every row before v7) are distinct, so they never clash.
+        Index(value = ["recurring_id", "recurring_cycle"], unique = true),
     ],
 )
 data class TransactionEntity(
@@ -107,6 +122,8 @@ data class TransactionEntity(
     @ColumnInfo(name = "recurring_id") val recurringId: Long? = null,
     @ColumnInfo(defaultValue = "''") val uid: String = newEntityUid(),
     @ColumnInfo(name = "is_private", defaultValue = "0") val isPrivate: Boolean = false,
+    /** v7: the cycle of [recurringId] this transaction was saved for; non-null only with [recurringId]. */
+    @ColumnInfo(name = "recurring_cycle") val recurringCycle: Int? = null,
 )
 
 /** v2. A stored bill. [imageFile] is a file name in filesDir/bills (never a path or URI). */
@@ -225,20 +242,60 @@ data class BudgetEntity(
     @ColumnInfo(name = "is_private", defaultValue = "0") val isPrivate: Boolean = false,
 )
 
-/** A repeating transaction template; amount_changes leaves each due expense pending user confirmation. */
+/**
+ * v7: the header of a repeating rule. Everything configurable lives in [RecurringRuleVersionEntity]; cycles that
+ * need a record are in [RecurringCycleEntity], pauses in [RecurringPauseEntity], people in [RecurringRuleMemberEntity].
+ * Deleting a rule never removes the transactions it already added (`transactions.recurring_id` is SET NULL).
+ */
+@Entity(tableName = "recurring_rules", indices = [Index(value = ["uid"], unique = true)])
+data class RecurringRuleEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    @ColumnInfo(defaultValue = "''") val uid: String = newEntityUid(),
+    @ColumnInfo(name = "is_private", defaultValue = "0") val isPrivate: Boolean = false,
+    @ColumnInfo(name = "created_at") val createdAt: Long,
+    @ColumnInfo(name = "updated_at") val updatedAt: Long,
+    /** ASK ("Ask me first") or AUTO ("Automatically add"). */
+    @ColumnInfo(name = "execution_mode", defaultValue = "'ASK'") val executionMode: ExecutionMode = ExecutionMode.ASK,
+    /** Cycles below this number are pre-v7 history and are never derived. */
+    @ColumnInfo(name = "tracked_from_cycle", defaultValue = "0") val trackedFromCycle: Int = 0,
+    /** Instant (ms) of the soft delete; null = live. Set together with [endCycle]. */
+    @ColumnInfo(name = "deleted_at") val deletedAt: Long? = null,
+    /** First cycle that no longer exists after a delete; null = live. */
+    @ColumnInfo(name = "end_cycle") val endCycle: Int? = null,
+)
+
+/**
+ * v7: one effective-dated configuration of a rule. Cycle n uses the version with the greatest
+ * [effectiveFromCycle] <= n; its due date is `occurrence(startAt, frequency, interval, n - anchorCycle)` (G1).
+ */
 @Entity(
-    tableName = "recurring_rules",
+    tableName = "recurring_rule_versions",
     foreignKeys = [
+        ForeignKey(entity = RecurringRuleEntity::class, parentColumns = ["id"], childColumns = ["rule_id"], onDelete = ForeignKey.CASCADE),
         ForeignKey(entity = AccountEntity::class, parentColumns = ["id"], childColumns = ["account_id"], onDelete = ForeignKey.RESTRICT),
         ForeignKey(entity = AccountEntity::class, parentColumns = ["id"], childColumns = ["to_account_id"], onDelete = ForeignKey.RESTRICT),
         ForeignKey(entity = CategoryEntity::class, parentColumns = ["id"], childColumns = ["category_id"], onDelete = ForeignKey.RESTRICT),
     ],
-    indices = [Index("account_id"), Index("to_account_id"), Index("category_id"), Index(value = ["uid"], unique = true)],
+    indices = [
+        Index(value = ["rule_id", "effective_from_cycle"], unique = true),
+        Index("account_id"),
+        Index("to_account_id"),
+        Index("category_id"),
+        Index(value = ["uid"], unique = true),
+    ],
 )
-data class RecurringRuleEntity(
+data class RecurringRuleVersionEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    @ColumnInfo(defaultValue = "''") val uid: String = newEntityUid(),
+    @ColumnInfo(name = "rule_id") val ruleId: Long,
+    @ColumnInfo(name = "effective_from_cycle") val effectiveFromCycle: Int,
+    /** Cycle number whose due date-time is [startAt]; 0 <= anchorCycle <= effectiveFromCycle (G1). */
+    @ColumnInfo(name = "anchor_cycle") val anchorCycle: Int,
     val type: TransactionType,
-    val amount: Long,
+    /** FIXED or VARIABLE. */
+    @ColumnInfo(name = "amount_mode") val amountMode: AmountMode,
+    /** FIXED: the amount of every cycle; VARIABLE: the optional estimate. Minor units. */
+    val amount: Long?,
     @ColumnInfo(name = "account_id") val accountId: Long,
     @ColumnInfo(name = "to_account_id") val toAccountId: Long?,
     @ColumnInfo(name = "category_id") val categoryId: Long?,
@@ -247,15 +304,69 @@ data class RecurringRuleEntity(
     val payee: String,
     val frequency: Frequency,
     @ColumnInfo(name = "repeat_interval") val interval: Int,
-    /** Floating local epoch seconds of the first occurrence. */
+    /** Floating local epoch seconds: due date-time of cycle [anchorCycle]. */
     @ColumnInfo(name = "start_at") val startAt: Long,
-    @ColumnInfo(name = "posted_count") val postedCount: Int,
-    val active: Boolean,
+    /** Bill date = due date - N days; null = no bill date. */
+    @ColumnInfo(name = "bill_offset_days") val billOffsetDays: Int?,
+    @ColumnInfo(name = "created_at") val createdAt: Long,
+)
+
+/** v7: sparse record of a cycle (written only when an action needs it): SKIPPED, RECORDED or KEPT. */
+@Entity(
+    tableName = "recurring_cycles",
+    foreignKeys = [
+        ForeignKey(entity = RecurringRuleEntity::class, parentColumns = ["id"], childColumns = ["rule_id"], onDelete = ForeignKey.CASCADE),
+    ],
+    indices = [Index(value = ["rule_id", "cycle"], unique = true), Index(value = ["uid"], unique = true)],
+)
+data class RecurringCycleEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    @ColumnInfo(defaultValue = "''") val uid: String = newEntityUid(),
+    @ColumnInfo(name = "rule_id") val ruleId: Long,
+    val cycle: Int,
+    val state: CycleState,
     @ColumnInfo(name = "created_at") val createdAt: Long,
     @ColumnInfo(name = "updated_at") val updatedAt: Long,
+)
+
+/** v7: cycles in [[fromCycle], [toCycle]) are Paused, not owed. [toCycle] null = paused now. */
+@Entity(
+    tableName = "recurring_pauses",
+    foreignKeys = [
+        ForeignKey(entity = RecurringRuleEntity::class, parentColumns = ["id"], childColumns = ["rule_id"], onDelete = ForeignKey.CASCADE),
+    ],
+    indices = [Index("rule_id"), Index(value = ["uid"], unique = true)],
+)
+data class RecurringPauseEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
     @ColumnInfo(defaultValue = "''") val uid: String = newEntityUid(),
+    @ColumnInfo(name = "rule_id") val ruleId: Long,
+    @ColumnInfo(name = "from_cycle") val fromCycle: Int,
+    @ColumnInfo(name = "to_cycle") val toCycle: Int?,
+    @ColumnInfo(name = "paused_at") val pausedAt: Long,
+    @ColumnInfo(name = "resumed_at") val resumedAt: Long?,
+)
+
+/** v7: a person a repeating expense is for (per rule, not per version). Follows its rule's space. */
+@Entity(
+    tableName = "recurring_rule_members",
+    foreignKeys = [
+        ForeignKey(entity = RecurringRuleEntity::class, parentColumns = ["uid"], childColumns = ["rule_uid"], onDelete = ForeignKey.CASCADE),
+        ForeignKey(entity = FamilyPersonEntity::class, parentColumns = ["uid"], childColumns = ["person_uid"], onDelete = ForeignKey.RESTRICT),
+    ],
+    indices = [
+        Index(value = ["uid"], unique = true),
+        Index(value = ["rule_uid", "person_uid"], unique = true),
+        Index("person_uid"),
+        Index("is_private"),
+    ],
+)
+data class RecurringRuleMemberEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    @ColumnInfo(defaultValue = "''") val uid: String = newEntityUid(),
+    @ColumnInfo(name = "rule_uid") val ruleUid: String,
+    @ColumnInfo(name = "person_uid") val personUid: String,
     @ColumnInfo(name = "is_private", defaultValue = "0") val isPrivate: Boolean = false,
-    @ColumnInfo(name = "amount_changes", defaultValue = "0") val amountChanges: Boolean = false,
 )
 
 @Entity(
