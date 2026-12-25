@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  Privacy: the app declares NO dangerous permissions and NO network access.
+  Privacy: the app has NO network access. It asks for two permissions only, both for the reminders of
+  repeating entries: POST_NOTIFICATIONS (asked when reminders are first turned on) and
+  RECEIVE_BOOT_COMPLETED (to set the next reminder again after a restart).
   - INTERNET / ACCESS_NETWORK_STATE are added by Google ML Kit's usage-statistics library and are
     explicitly REMOVED below, together with that library's upload backend. Bill text is recognised
     by ML Kit's bundled on-device model, which needs no network.
@@ -12,6 +14,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.INTERNET" tools:node="remove" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" tools:node="remove" />
 
@@ -120,6 +124,21 @@
                 android:resource="@xml/wallet_widget_info" />
         </receiver>
 
+        <!-- Reminders of repeating entries: the app's own alarm, and the system events after which it is set again. -->
+        <receiver
+            android:name=".reminder.ReminderAlarmReceiver"
+            android:exported="false" />
+        <receiver
+            android:name=".reminder.ReminderSystemReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+            </intent-filter>
+        </receiver>
+
         <!-- Gives the camera app a one-time write URI for the bill photo (app cache, not shared storage). -->
         <provider
             android:name="androidx.core.content.FileProvider"
@@ -131,9 +150,11 @@
                 android:resource="@xml/file_paths" />
         </provider>
 
-        <!-- ML Kit usage-statistics upload backend: removed so nothing is ever sent. -->
+        <!-- ML Kit usage-statistics upload backend: removed so nothing is ever sent.
+             The class is in a library of :core:data, which lint of :app does not see: MissingClass is ignored here only. -->
         <service
             android:name="com.google.android.datatransport.runtime.backends.TransportBackendDiscovery"
+            tools:ignore="MissingClass"
             tools:node="remove" />
     </application>
 </manifest>

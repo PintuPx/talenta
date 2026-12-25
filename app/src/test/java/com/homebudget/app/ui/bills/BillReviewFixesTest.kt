@@ -136,6 +136,7 @@ class BillReviewFixesTest {
         val vm = viewModels.track(BillReviewViewModel(
             SavedStateHandle(mapOf("id" to billId)), bills, repos.accounts(), repos.categories(), settings,
             BillImageStore(ApplicationProvider.getApplicationContext()), messages,
+            methodRepository = repos.paymentMethods(), purposeRepository = repos.purposes(),
         ))
         assertTrue(waitFor { vm.state.value.let { !it.loading && it.allAccounts.isNotEmpty() && it.allCategories.isNotEmpty() } })
         return vm
@@ -182,10 +183,33 @@ class BillReviewFixesTest {
         runBlocking { undo() }
 
         assertTrue(waitFor { shown.isNotEmpty() })
-        assertEquals(
-            "Nothing was undone because the months are closed. Reopen the months and change them again.",
-            shown.last().text,
-        )
+        assertEquals(BillRepository.UNDO_REFUSED_MONTH_CLOSED, shown.last().text)
+    }
+
+    @Test
+    fun undoAfterALaterChangeShowsWhyNothingWasUndone() {
+        val (a, b) = groups()
+        val past = posted(a)
+        val vm = open(draft())
+        vm.addLine("Milk")
+        val key = vm.state.value.lines.last().key
+        vm.setCategory(key, a)
+        vm.setAmount(key, "5")
+        vm.setCategory(key, b)
+        vm.resolveCategoryChange(always = true)
+        assertTrue(waitFor { vm.state.value.pendingPastCategoryChange != null })
+        shown.clear()
+        vm.resolvePastCategoryChange()
+        assertTrue(waitFor { shown.any { it.onAction != null } })
+        val undo = shown.last { it.onAction != null }.onAction!!
+        runBlocking { bills.approve(bills.get(past)!!.copy(merchant = "Later Mart"), bills.items(past)) }
+        shown.clear()
+
+        runBlocking { undo() }
+
+        assertTrue(waitFor { shown.isNotEmpty() })
+        assertEquals(BillRepository.UNDO_REFUSED_CHANGED, shown.last().text)
+        assertEquals(b, runBlocking { bills.items(past).single().categoryId })
     }
 
     @Test

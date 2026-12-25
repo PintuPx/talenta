@@ -20,6 +20,10 @@ class GuardrailTest {
     private val root: File = app.parentFile
     private val mainSrc = File(app, "src/main/java")
 
+    /** Where the database, repositories and backup live. */
+    private val data = File(root, "core/data")
+    private val dataSrc = File(data, "src/main/java")
+
     /** Folders of the library modules (`core/<name>`), so code that moves out of `app` stays checked. */
     private val coreModules: List<File> = File(root, "core").listFiles { f -> f.isDirectory }?.sorted().orEmpty()
 
@@ -36,14 +40,16 @@ class GuardrailTest {
     // ---------------------------------------------------------------- privacy
 
     @Test
-    fun manifestRequestsNoNetworkOrDangerousPermissions() {
+    fun manifestRequestsOnlyTheApprovedPermissions() {
         val manifest = File(app, "src/main/AndroidManifest.xml").readText()
         val declared = Regex("""<uses-permission[^>]*android:name="([^"]+)"([^>]*)>""").findAll(manifest)
             .map { it.groupValues[1] to it.groupValues[2] }.toList()
         val kept = declared.filterNot { (_, attrs) -> attrs.contains("""tools:node="remove"""") }.map { it.first }
         // Changing this list is a privacy decision: update the Privacy screen, privacy policy and the
         // Play Data safety answers first (e.g. INTERNET for optional Google sign-in).
-        assertEquals("Permissions requested by the app", emptyList<String>(), kept)
+        // The two below serve the reminders of repeating entries (notifications; setting them again after a restart).
+        val approved = listOf("android.permission.POST_NOTIFICATIONS", "android.permission.RECEIVE_BOOT_COMPLETED")
+        assertEquals("Permissions requested by the app", approved, kept.sorted())
         listOf("android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE").forEach { p ->
             assertTrue("$p must stay explicitly removed (libraries merge it in)", declared.any { it.first == p && it.second.contains("tools:node=\"remove\"") })
         }
@@ -53,7 +59,7 @@ class GuardrailTest {
     @Test
     fun noTrackingAdsOrCrashReportingLibraries() {
         val catalog = File(root, "gradle/libs.versions.toml").readText().lowercase()
-        val build = File(app, "build.gradle.kts").readText().lowercase()
+        val build = (listOf(app) + coreModules).joinToString("\n") { File(it, "build.gradle.kts").readText() }.lowercase()
         val banned = listOf(
             "firebase-analytics", "firebase-crashlytics", "crashlytics", "play-services-ads", "play-services-analytics",
             "appsflyer", "adjust", "mixpanel", "sentry", "amplitude", "facebook", "bugsnag", "segment", "onesignal",
@@ -125,7 +131,7 @@ class GuardrailTest {
         val pattern = Regex("""(:\s*(Double|Float)\b|\.toDouble\(\)|\.toFloat\(\)|\bDouble\(|\bFloat\()""")
         // fractionUsed / share values are for progress bars only, never stored or added up.
         val allowed = listOf("fractionUsed", "progress", "share")
-        val hits = dirs.flatMap { d -> kotlinFiles(File(mainSrc, "com/homebudget/app/$d")) }.flatMap { f ->
+        val hits = dirs.flatMap { d -> allMainSrc.flatMap { kotlinFiles(File(it, "com/homebudget/app/$d")) } }.flatMap { f ->
             val all = f.readLines()
             codeLines(f).filter { (n, l) ->
                 // The allowed name may be on the declaration line just above a getter.
@@ -140,13 +146,13 @@ class GuardrailTest {
 
     @Test
     fun everySchemaVersionIsExportedAndMigrated() {
-        val schemas = File(app, "schemas/com.homebudget.app.data.db.AppDatabase")
+        val schemas = File(data, "schemas/com.homebudget.app.data.db.AppDatabase")
         (1..AppDatabase.VERSION).forEach { v -> assertTrue("Missing exported schema $v.json (commit it)", File(schemas, "$v.json").exists()) }
         val steps = AppDatabase.MIGRATIONS.map { it.startVersion to it.endVersion }
         (1 until AppDatabase.VERSION).forEach { v -> assertTrue("Missing Migration $v -> ${v + 1}", (v to v + 1) in steps) }
-        val db = File(mainSrc, "com/homebudget/app/data/db/AppDatabase.kt").readText() + File(mainSrc, "com/homebudget/app/di/AppModule.kt").readText()
+        val db = File(dataSrc, "com/homebudget/app/data/db/AppDatabase.kt").readText() + File(mainSrc, "com/homebudget/app/di/AppModule.kt").readText()
         assertTrue("Destructive migration must never be enabled", !db.contains("fallbackToDestructiveMigration"))
-        val migrationTest = File(app, "src/androidTest/java/com/homebudget/app/MigrationTest.kt").readText()
+        val migrationTest = File(data, "src/androidTest/java/com/homebudget/app/MigrationTest.kt").readText()
         (1 until AppDatabase.VERSION).forEach { v ->
             assertTrue("MigrationTest needs a test for ${v} -> ${v + 1}", migrationTest.contains("MIGRATION_${v}_${v + 1}"))
         }
@@ -154,7 +160,7 @@ class GuardrailTest {
 
     @Test
     fun tablesAreKnownToBackupAndClearAll() {
-        val dbSource = File(mainSrc, "com/homebudget/app/data/db/AppDatabase.kt").readText()
+        val dbSource = File(dataSrc, "com/homebudget/app/data/db/AppDatabase.kt").readText()
         val entities = Regex("""(\w+Entity)::class""").findAll(dbSource.substringBefore("version =")).map { it.groupValues[1] }.toSortedSet()
         // A new table must be added to: BackupFile + BackupRepository (export and restore) + BackupValidator +
         // DataMaintenanceRepository.deleteAllRows + docs. Then add it here and bump AppDatabase.VERSION.
@@ -167,33 +173,47 @@ class GuardrailTest {
                 "TransactionMemberEntity", "InvestmentValueEntity", "ExpenseLineEntity",
                 // v7: versions, cycle records, pauses and people of a repeating rule (owned by recurringDao).
                 "RecurringRuleVersionEntity", "RecurringCycleEntity", "RecurringPauseEntity", "RecurringRuleMemberEntity",
+                // v8: household stock, shopping list, payment methods, purposes and reminder records.
+                "InventoryItemEntity", "StockUseEntity", "ItemAliasEntity", "NotStockNameEntity", "StockEventEntity",
+                "ShoppingItemEntity", "PaymentMethodEntity", "PaymentMethodAccountEntity", "PurposeEntity",
+                "ReminderOccurrenceEntity",
+                // v8: vouchers and reward programs.
+                "VoucherEntity", "RewardProgramEntity",
             ),
             entities,
         )
-        assertEquals("Database version", 7, AppDatabase.VERSION)
-        assertEquals("Backup format version", 10, BackupFile.CURRENT_FORMAT_VERSION)
+        assertEquals("Database version", 8, AppDatabase.VERSION)
+        assertEquals("Backup format version", 11, BackupFile.CURRENT_FORMAT_VERSION)
 
-        val clear = File(mainSrc, "com/homebudget/app/data/repository/Repositories.kt").readText().substringAfter("fun deleteAllRows")
+        val clear = File(dataSrc, "com/homebudget/app/data/repository/Repositories.kt").readText().substringAfter("fun deleteAllRows")
         // Every DAO (one or more tables each) must be cleared by clear-all, sync_state included.
         listOf(
             "transactionDao", "recurringDao", "billDao", "itemRuleDao", "budgetDao", "accountDao", "categoryDao",
             "entityVersionDao", "monthLockDao", "memberDao", "syncStateDao", "familyAllocationDao", "investmentValueDao",
-            "expenseLineDao",
+            "expenseLineDao", "stockDao", "shoppingDao", "paymentMethodDao", "purposeDao", "reminderDao",
+            "voucherDao", "rewardProgramDao",
         ).forEach {
             assertTrue("deleteAllRows must clear $it", clear.contains("db.$it()"))
         }
         // recurringDao owns five tables (rules, versions, cycles, pauses, members); deleting the rules cascades to the other four.
         assertTrue("deleteAllRows must clear the repeating rules", clear.contains("db.recurringDao().deleteAll()"))
+        // stockDao owns five tables and paymentMethodDao two (methods and their account links).
+        listOf(
+            "deleteAllItems", "deleteAllUse", "deleteAllAliases", "deleteAllNotStockNames", "deleteAllEvents", "deleteAllLinks",
+        ).forEach {
+            assertTrue("deleteAllRows must call $it", clear.contains(".$it()"))
+        }
         // familyAllocationDao owns four tables: people, tags, tag members, transaction members.
         listOf("deleteAllTransactionMembers", "deleteAllTagMembers", "deleteAllTags", "deleteAllPeople").forEach {
             assertTrue("deleteAllRows must call $it", clear.contains(".$it()"))
         }
-        val backup = File(mainSrc, "com/homebudget/app/data/backup/BackupRepository.kt").readText()
+        val backup = File(dataSrc, "com/homebudget/app/data/backup/BackupRepository.kt").readText()
         // sync_state (device-local sync cursors/notices) is intentionally not part of the backup file.
         listOf(
             "accountDao", "categoryDao", "transactionDao", "budgetDao", "billDao", "itemRuleDao", "recurringDao",
             "entityVersionDao", "monthLockDao", "memberDao", "familyAllocationDao", "investmentValueDao",
-            "expenseLineDao",
+            "expenseLineDao", "stockDao", "shoppingDao", "paymentMethodDao", "purposeDao", "reminderDao",
+            "voucherDao", "rewardProgramDao",
         ).forEach {
             assertTrue("BackupRepository must export and restore $it", Regex("""db\.$it\(\)""").findAll(backup).count() >= 2)
         }

@@ -32,6 +32,9 @@ import com.homebudget.app.domain.review.AdminReviewRepository
 import com.homebudget.app.domain.review.AdminReviewRequest
 import com.homebudget.app.domain.review.ApproveOutcome
 import com.homebudget.app.domain.review.SkippedBulkChangeNotice
+import com.homebudget.app.domain.review.isPickedOnlyInReview
+import com.homebudget.app.reminder.NoReminders
+import com.homebudget.app.reminder.ReminderChanges
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -61,6 +64,7 @@ data class AdminReviewState(
 @HiltViewModel
 class AdminReviewViewModel @Inject constructor(
     private val repository: AdminReviewRepository,
+    private val reminders: ReminderChanges = NoReminders,
 ) : ViewModel() {
     private val _state = MutableStateFlow(AdminReviewState())
     val state: StateFlow<AdminReviewState> = _state.asStateFlow()
@@ -133,7 +137,8 @@ class AdminReviewViewModel @Inject constructor(
             value?.let { change.fieldKey to it }
         }.toMap()
         runEntryAction(entryId) {
-            val outcome = repository.approve(entryId, resolutions, confirmDeleteKeptBill)
+            // Approving can plan a reminder for today.
+            val outcome = reminders.changingRules { repository.approve(entryId, resolutions, confirmDeleteKeptBill) }
             if (outcome == ApproveOutcome.KEPT_BILL_NEEDS_CONFIRMATION) {
                 _state.update { it.copy(confirmKeptBillEntryId = entryId) }
             }
@@ -156,7 +161,8 @@ class AdminReviewViewModel @Inject constructor(
         val current = _state.value
         val entryId = current.rejectingEntryId ?: return
         runEntryAction(entryId) {
-            repository.reject(entryId, current.rejectionReason.takeIf(String::isNotBlank))
+            // Rejecting can bring a repeating item back.
+            reminders.changingRules { repository.reject(entryId, current.rejectionReason.takeIf(String::isNotBlank)) }
             _state.update { it.copy(rejectingEntryId = null, rejectionReason = "") }
         }
     }
@@ -318,7 +324,7 @@ private fun AdminReviewContent(state: AdminReviewState, viewModel: AdminReviewVi
                                     )
                                 }
                             }
-                            if (!fieldKey.endsWith("Uid") && fieldKey != "memberId") {
+                            if (!fieldKey.endsWith("Uid") && fieldKey != "memberId" && !isPickedOnlyInReview(fieldKey)) {
                                 OutlinedTextField(
                                     value = state.customValues["$entryId:$fieldKey"].orEmpty(),
                                     onValueChange = { viewModel?.setCustom(entryId, fieldKey, it) },

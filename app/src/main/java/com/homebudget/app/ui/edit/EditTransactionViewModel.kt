@@ -13,10 +13,19 @@ import com.homebudget.app.domain.family.ExpensePersonTag
 import com.homebudget.app.domain.family.ExpenseTag
 import com.homebudget.app.data.repository.CategoryRepository
 import com.homebudget.app.data.repository.IntegrityException
+import com.homebudget.app.domain.model.isStoredValueCard
 import com.homebudget.app.domain.monthclose.MonthLockRepository
 import com.homebudget.app.data.repository.RecurringRepository
 import com.homebudget.app.domain.model.Frequency
 import com.homebudget.app.data.repository.PAYMENT_SOURCE_TYPES
+import com.homebudget.app.data.repository.PaymentMethodRepository
+import com.homebudget.app.data.repository.PurposeCreate
+import com.homebudget.app.data.repository.PurposeRepository
+import com.homebudget.app.domain.model.PaymentMethod
+import com.homebudget.app.domain.model.Purpose
+import com.homebudget.app.domain.payment.AccountChoiceGroup
+import com.homebudget.app.domain.payment.PaymentMethodRules
+import com.homebudget.app.domain.payment.StoredPair
 import com.homebudget.app.data.repository.WriteResult
 import com.homebudget.app.data.time.TodayProvider
 import com.homebudget.app.domain.recurring.AmountMode
@@ -44,6 +53,8 @@ import com.homebudget.app.domain.category.CategoryUsage
 import com.homebudget.app.domain.model.Category
 import com.homebudget.app.domain.model.CategoryKind
 import com.homebudget.app.domain.bill.CategorySuggester
+import com.homebudget.app.domain.finance.CardPaymentType
+import com.homebudget.app.domain.finance.CardStatementFigures
 import com.homebudget.app.domain.finance.FinanceRules
 import com.homebudget.app.domain.finance.LineQuantity
 import com.homebudget.app.domain.finance.MissedItem
@@ -51,6 +62,12 @@ import com.homebudget.app.domain.finance.MissedItemGroupReason
 import com.homebudget.app.domain.finance.MissedItemLine
 import com.homebudget.app.domain.finance.MissedItemResult
 import com.homebudget.app.domain.model.ExpenseLine
+import com.homebudget.app.domain.model.StockLink
+import com.homebudget.app.domain.inventory.SavedLine
+import com.homebudget.app.domain.shopping.ListOffer
+import com.homebudget.app.domain.shopping.PurchaseContext
+import com.homebudget.app.domain.shopping.PurchaseSaveResult
+import com.homebudget.app.domain.shopping.SavedCheck
 import com.homebudget.app.domain.model.Transaction
 import com.homebudget.app.domain.model.TransactionType
 import com.homebudget.app.domain.money.AmountExpression
@@ -61,20 +78,37 @@ import com.homebudget.app.domain.validation.TransactionDraft
 import com.homebudget.app.domain.validation.TransactionValidator
 import com.homebudget.app.domain.validation.TxField
 import com.homebudget.app.domain.validation.ValidationResult
+import com.homebudget.app.ui.common.BackDecision
 import com.homebudget.app.ui.common.DateFormats
+import com.homebudget.app.ui.common.LineStockForm
+import com.homebudget.app.ui.common.LineStockUi
+import com.homebudget.app.ui.common.SENT_FOR_APPROVAL
+import com.homebudget.app.ui.common.StockFormEvent
+import com.homebudget.app.ui.common.StockFormLines
+import com.homebudget.app.ui.common.StockFormTools
+import com.homebudget.app.ui.common.TakeOffQuestion
 import com.homebudget.app.ui.common.UserMessage
 import com.homebudget.app.ui.common.amountWarning
+import com.homebudget.app.ui.common.expenseSavedText
+import com.homebudget.app.ui.common.stockLineInput
+import com.homebudget.app.reminder.NoReminders
+import com.homebudget.app.reminder.ReminderChanges
 import com.homebudget.app.ui.common.UserMessages
 import com.homebudget.app.ui.navigation.EditTransactionRoute
 import com.homebudget.app.ui.common.RepeatingName
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
@@ -94,10 +128,27 @@ private const val CATEGORY_QUERY_KEY = "categoryQuery"
 private const val FORM_KEY = "editForm"
 private const val FORM_BASELINE_KEY = "editFormBaseline"
 private const val SAVE_DIALOG_KEY = "editFormDialog"
+private const val LAST_SUGGESTION_KEY = "editFormLastSuggestion"
+
+/** How long typing must pause before the form is written to the saved state. */
+internal const val DRAFT_SAVE_DELAY_MS = 500L
 internal const val MAX_CATEGORY_QUERY = 60
 
 /** A confirmation the form asks for on Save; kept in the saved state so it survives rotation and process death. */
-enum class SaveDialog { MISSED_ITEM, DUPLICATE, RULE_CHANGES }
+enum class SaveDialog { MISSED_ITEM, DUPLICATE, RULE_CHANGES, REPEATED_PAYMENT }
+
+/** An equal card payment already saved in the 24 hours before the new one. */
+data class RepeatedPayment(val amount: Long, val sourceName: String, val cardName: String, val at: LocalDateTime)
+
+/**
+ * Shows the payment type on a repeating form only for a Variable transfer into a credit card; elsewhere the choice is
+ * cleared. Record payment and Raise set their own and are left alone.
+ */
+internal fun EditFormState.withPaymentTypeFor(stored: CardPaymentType?): EditFormState {
+    if (isCardPayment) return this
+    val shown = estimateMode && type == TransactionType.TRANSFER && toAccount?.type == AccountType.CREDIT_CARD
+    return copy(paymentType = if (shown) paymentType ?: stored ?: CardPaymentType.STATEMENT_DUE else null)
+}
 
 /** A question or refusal about moving an entry between shared and private (M050-24); lives in the view model, not the draft. */
 data class MoveDialog(
@@ -115,6 +166,9 @@ data class MoveDialog(
 internal const val AUTO_NEEDS_FIXED = "Automatically add needs a fixed amount. Choose Fixed, or Ask me first."
 internal const val REPEAT_LINK_REFUSAL =
     "This entry was added by a repeating transaction. It stays in the same space as the repeating transaction."
+
+internal const val ALREADY_SAVED = "Already saved"
+internal const val SAVE_FAILED = "Couldn't save. Your changes are still here. Try again."
 
 /** The app clock's today for a view model built without one (tests); the app injects the real [TodayProvider]. */
 private object SystemTodayProvider : TodayProvider {
@@ -140,6 +194,12 @@ data class EditLineState(
     val groupPicked: Boolean = false,
     /** What was typed in the amount before it was replaced by its result (`5*30`); screen state only, never saved to the database. */
     val typedText: String? = null,
+    /** The stock item of the line; carried from load to save, no field on the screen yet. */
+    val link: StockLink = StockLink(null, false),
+    val packMilli: Long? = null,
+    val packUnit: String? = null,
+    /** The shopping list item the line was made from. */
+    val listUid: String? = null,
 )
 
 /** Item text of the line added by the Missed item check. */
@@ -211,6 +271,10 @@ data class EditFormState(
     val executionMode: ExecutionMode = ExecutionMode.ASK,
     /** Bill date: days before the due date; null = no bill date. */
     val billOffsetDays: Int? = null,
+    /** Remind me: days before the bill and due dates; null = off. */
+    val reminderDays: Int? = null,
+    /** Whether the phone shows notifications of Talenta. Read again on return; not saved in the draft. */
+    val notificationsOn: Boolean = true,
     /** > 0 while the form is Record payment mode for that credit card. */
     val cardPaymentFor: Long? = null,
     /** > 0 while the form raises that cycle of that repeating transaction. */
@@ -220,6 +284,8 @@ data class EditFormState(
     val raiseCaption: String? = null,
     /** The raised cycle's due month is closed, so the entry is added to the current month. Not saved in the draft. */
     val raiseDueMonthClosed: Boolean = false,
+    /** The source account of the raised cycle's version: offered even when archived. Not saved in the draft. */
+    val raiseSourceId: Long? = null,
     /** Account balances, for the card's Owed line and Paid from balances. Not saved in the draft. */
     val balances: Map<Long, Long> = emptyMap(),
     /** Today, from the app's clock. Not saved in the draft. */
@@ -263,6 +329,43 @@ data class EditFormState(
     val billCard: BillCardState? = null,
     /** The expense names a bill that no longer exists: no card, and the fields are editable. */
     val billMissing: Boolean = false,
+    /** Expense only: the payment method and purpose picked or filled in. */
+    val paymentMethodId: Long? = null,
+    val purposeId: Long? = null,
+    /** The user picked from the Account list; a method the form filled in is not picked. */
+    val accountPicked: Boolean = false,
+    /** Duplicate left the method or purpose out; the form says so. */
+    val methodNotCopied: Boolean = false,
+    val purposeNotCopied: Boolean = false,
+    /** The account stayed (Income to Expense, Refund off) but one of its methods must still be chosen. */
+    val methodRequired: Boolean = false,
+    /** Methods and purposes of the space, and those a private entry keeps from the shared one. Not saved in the draft. */
+    val paymentMethods: List<PaymentMethod> = emptyList(),
+    val purposes: List<Purpose> = emptyList(),
+    /** Method with account, and purpose, of the saved expense: they may stay when inactive. Not saved in the draft. */
+    val storedPair: StoredPair? = null,
+    val storedPurposeId: Long? = null,
+    /** A new or reactivated purpose is being saved; Save waits, so it isn't left out. */
+    val changingPurpose: Boolean = false,
+    /** Statement figures of the card being paid; not saved in the draft. */
+    val cardStatement: CardStatementFigures? = null,
+    /** What a card payment covers; null = the control is not shown. */
+    val paymentType: CardPaymentType? = null,
+    /** The payment the REPEATED_PAYMENT question is about; not saved in the draft. */
+    val repeatedPayment: RepeatedPayment? = null,
+    /** When due and To account of the rule as saved; null for a new one. Not saved in the draft. */
+    val storedRuleMode: ExecutionMode? = null,
+    val storedRuleToAccountId: Long? = null,
+    /** The uid a new entry is stored under; empty for a saved entry, a rule and a raise. */
+    val newUid: String = "",
+    /** The saved expense that has this new entry's uid and other values; asks to open it. Not saved in the draft. */
+    val savedDifferentlyId: Long? = null,
+    /** The item lines as stored, by line uid; for the stock marks. Not saved in the draft. */
+    val storedLines: Map<String, SavedLine> = emptyMap(),
+    /** Stock marks and the item sheet's Stock part. Not saved in the draft. */
+    val stock: LineStockUi = LineStockUi(),
+    /** "Take N bought items off the list?" after the save. Not saved in the draft. */
+    val takeOffOffer: ListOffer? = null,
 ) {
     /** Type, amount, group, account, date, time and payee come from the bill and change only in Edit bill. */
     val billLocked: Boolean get() = billLoading || billCard != null
@@ -271,6 +374,17 @@ data class EditFormState(
     val linesAllowed: Boolean
         get() = type == TransactionType.EXPENSE && !isRefund && repeat == null && !isRule && !isRaise && billId == null && sourceRecurringId == null
     val showLines: Boolean get() = linesAllowed && lines.isNotEmpty()
+
+    /** The lines whose stock the save looks at. */
+    internal val stockLines: StockFormLines
+        get() = if (loading || !showLines) StockFormLines() else StockFormLines(
+            lines = lines.associate {
+                it.uid to stockLineInput(
+                    it.item, it.categoryId, it.quantityMilli, it.unit, it.packMilli, it.packUnit, it.link, it.systemAdded, storedLines[it.uid],
+                )
+            },
+            categories = allCategories,
+        )
 
     /** Item lines are visible, so Refund can't be switched on (it would hide them); a refund already on can be switched off. */
     val refundBlockedByLines: Boolean get() = showLines && !isRefund
@@ -363,12 +477,25 @@ data class EditFormState(
     /** Variable amount: the amount is an optional estimate. */
     val estimateMode: Boolean get() = showRuleFields && amountMode == AmountMode.VARIABLE
 
-    /** Automatically add never posts a variable amount, so the pair can't be saved. */
-    val autoNeedsFixed: Boolean get() = showRuleFields && executionMode == ExecutionMode.AUTO && amountMode == AmountMode.VARIABLE
+    private fun isCard(id: Long?) = id != null && allAccounts.any { it.id == id && it.type == AccountType.CREDIT_CARD }
 
-    /** Accounts a card can be paid from (D2.8): active Cash, Savings, Current and Other of this space. */
+    /** A repeating payment into a credit card asks first; only one already automatic into this same card may stay so. */
+    val asksFirstOnly: Boolean
+        get() = showRuleFields && type == TransactionType.TRANSFER && isCard(toAccountId) &&
+            !(storedRuleMode == ExecutionMode.AUTO && storedRuleToAccountId == toAccountId)
+
+    /** The When due choice as shown and saved. */
+    val whenDue: ExecutionMode get() = if (asksFirstOnly) ExecutionMode.ASK else executionMode
+
+    /** Automatically add never posts a variable amount, so the pair can't be saved. */
+    val autoNeedsFixed: Boolean get() = showRuleFields && whenDue == ExecutionMode.AUTO && amountMode == AmountMode.VARIABLE
+
+    /**
+     * Accounts a card can be paid from (D2.8): active Cash, Savings, Current and Other of this space, plus
+     * [raiseSourceId] when it was archived after the repeating entry was set up.
+     */
     val paymentSources: List<Account>
-        get() = allAccounts.filter { !it.archived && it.type in PAYMENT_SOURCE_TYPES }
+        get() = allAccounts.filter { (!it.archived || it.id == raiseSourceId) && it.type in PAYMENT_SOURCE_TYPES }
 
     val card: Account? get() = allAccounts.firstOrNull { it.id == cardPaymentFor }
 
@@ -377,6 +504,14 @@ data class EditFormState(
 
     /** The card's next payment due date, only when it has a billing cycle. */
     val cardDue: LocalDate? get() = card?.card?.cycle?.let { FinanceRules.nextDueDate(it, today) }
+
+    /** The statement's due date when it has passed and an amount is still unpaid. */
+    val cardWasDue: LocalDate? get() = cardStatement?.let { FinanceRules.wasDueDate(it, today) }
+
+    /** A new payment into a credit card: an equal one saved shortly before is asked about. */
+    val asksRepeatedPayment: Boolean
+        get() = type == TransactionType.TRANSFER && editingId == 0L && !isRule && !(repeat != null && canRepeat) &&
+            toAccount?.type == AccountType.CREDIT_CARD
 
     /** Save is disabled: Automatically add with a Variable amount, or Record payment without a valid Paid from. */
     val saveBlocked: Boolean
@@ -408,6 +543,21 @@ data class EditFormState(
     val selectableAccounts: List<Account>
         get() = if (isCardPayment) paymentSources else allAccounts.filter { !it.archived || it.id == accountId || it.id == toAccountId }
             .filter { type == TransactionType.TRANSFER || it.type != AccountType.INVESTMENT || it.id == accountId }
+
+    /** Methods and a purpose belong to one expense: not to income, a transfer or a repeating entry. */
+    val offersMethods: Boolean get() = type == TransactionType.EXPENSE && !showRuleFields
+    val selectedMethod: PaymentMethod? get() = paymentMethods.firstOrNull { it.id == paymentMethodId }
+
+    /** The Account list of an expense; it keeps the account of the saved or raised entry when that is archived. */
+    val accountGroups: List<AccountChoiceGroup>
+        get() = PaymentMethodRules.choicesWithStored(
+            selectableAccounts, allAccounts, paymentMethods, storedPair ?: raiseSourceId?.let { StoredPair(null, it) },
+        )
+
+    /** The account is only a heading in the list, so one of its methods must be chosen. */
+    val needsMethod: Boolean
+        get() = methodRequired && offersMethods && !isRefund && paymentMethodId == null &&
+            accountGroups.firstOrNull { it.account.id == accountId }?.selectable == false
 
     /**
      * Categories offered for the current type: active main groups and active groups of active main
@@ -568,6 +718,8 @@ private data class DuplicateKey(
     val categoryId: Long?,
     val lines: List<List<Any?>>,
     val accountId: Long?,
+    val paymentMethodId: Long?,
+    val purposeId: Long?,
     val toAccountId: Long?,
     val payee: String,
     val note: String,
@@ -584,8 +736,16 @@ private fun EditFormState.duplicateKey(): DuplicateKey {
         amount = minor,
         amountText = if (minor == null) amountText.trim() else null,
         categoryId = if (showLines) null else categoryId,
-        lines = if (showLines) lines.map { listOf(it.item.trim(), lineAmount(it), it.categoryId, it.quantityMilli, it.unit, it.systemAdded) } else emptyList(),
+        lines = if (showLines) lines.map {
+            listOf(
+                it.item.trim(), lineAmount(it), it.categoryId, it.quantityMilli, it.unit, it.systemAdded,
+                // An unpicked link is only a suggestion.
+                it.packMilli, it.packUnit, it.link.takeIf { link -> link.picked },
+            )
+        } else emptyList(),
         accountId = accountId,
+        paymentMethodId = paymentMethodId,
+        purposeId = purposeId,
         toAccountId = toAccountId,
         payee = payee.trim(),
         note = note.trim(),
@@ -641,6 +801,9 @@ internal const val BILL_MISMATCH = "This expense doesn't match its bill. Open Ed
 internal const val BILL_ENTRY_REMOVED = "This expense was removed by Edit bill."
 internal const val BILL_FIELDS_FROM_BILL = "From the bill · change it in Edit bill"
 
+/** The choices of Remind me: off, on the day, 1, 3 or 7 days before. */
+internal val REMINDER_CHOICES = listOf(null, 0, 1, 3, 7)
+
 @HiltViewModel
 class EditTransactionViewModel @Inject constructor(
     private val savedStateHandle: SavedStateHandle,
@@ -656,6 +819,10 @@ class EditTransactionViewModel @Inject constructor(
     private val discardedEntries: DiscardedEntryStore = DiscardedEntryStore(),
     private val spaceProvider: SpaceProvider = SharedSpaceProvider,
     private val todayProvider: TodayProvider = SystemTodayProvider,
+    private val reminders: ReminderChanges = NoReminders,
+    private val methodRepository: PaymentMethodRepository,
+    private val purposeRepository: PurposeRepository,
+    private val stockTools: StockFormTools? = null,
 ) : ViewModel() {
 
     private val route = savedStateHandle.toRoute<EditTransactionRoute>()
@@ -674,11 +841,26 @@ class EditTransactionViewModel @Inject constructor(
 
     /** The rule as it was when the editor opened or last refreshed; the Save diff is made against its latest version. */
     private var ruleFacts: RuleFacts? = null
+
+    /** Accounts of the edited entry: a private entry may keep a shared one, which the form must still show. */
+    private val keptAccountIds = MutableStateFlow<Set<Long>>(emptySet())
+
+    /** The same for its payment method and purpose. */
+    private val keptChoice = MutableStateFlow<Pair<PaymentMethod?, Purpose?>>(null to null)
+
+    /** The account a new entry starts with; checked again when it is used. */
+    private var defaultAccountId: Long? = null
     private var openedMode: ExecutionMode = ExecutionMode.ASK
 
     /** The Next date the editor proposed on opening (the first cycle an edit can change); a different date is a schedule change. */
     private var openedFirstDue: LocalDateTime? = null
     private var moneyFormatter: MoneyFormatter = MoneyFormatter("INR")
+
+    /** The estimate of the raised cycle, used when the statement figure is unavailable. */
+    private var raiseEstimate: Long? = null
+
+    /** The newest figures of every card; the form takes them when it is not loading, saving or asking. */
+    private var latestStatements: Map<Long, CardStatementFigures>? = null
 
     private fun inPrivateSpace() = spaceProvider.current.value == Space.PRIVATE
 
@@ -691,7 +873,18 @@ class EditTransactionViewModel @Inject constructor(
     private val _done = Channel<Unit>(Channel.CONFLATED)
     val done = _done.receiveAsFlow()
 
+    private val lineStock = stockTools?.let { LineStockForm(it, viewModelScope, savedStateHandle, ::setLineLink) }
+    private val takeOff = stockTools?.let { TakeOffQuestion(it.shopping, userMessages::show) }
+
+    /** Set stock or Add stock item, asked for in the item sheet. */
+    val stockScreens: Flow<StockFormEvent> = lineStock?.screens ?: emptyFlow()
+
     init {
+        lineStock?.let { form ->
+            form.follow(_state.map { it.stockLines })
+            viewModelScope.launch { form.ui.collect { ui -> _state.update { it.copy(stock = ui) } } }
+        }
+        viewModelScope.launch { takeOff?.offer?.collect { offer -> _state.update { it.copy(takeOffOffer = offer) } } }
         viewModelScope.launch {
             _state.map { Triple(YearMonth.from(it.date), it.storedDate?.let(YearMonth::from), it.isRule) }
                 .distinctUntilChanged()
@@ -706,14 +899,37 @@ class EditTransactionViewModel @Inject constructor(
                 }
         }
         viewModelScope.launch {
-            combine(accounts.observeAccounts(), categories.observeCategories()) { a, c -> a to c }
+            combine(
+                accounts.observeAccounts(), accounts.observeAccountsInSpace(Space.SHARED), keptAccountIds,
+                categories.observeCategories(),
+            ) { own, shared, kept, c ->
+                val others = if (!inPrivateSpace()) emptyList() else {
+                    shared.filter { account -> account.id in kept && own.none { it.id == account.id } }
+                }
+                (own + others) to c
+            }
                 .collect { (a, c) -> _state.update { it.copy(allAccounts = a, allCategories = c) } }
+        }
+        viewModelScope.launch {
+            combine(methodRepository.observeMethods(), purposeRepository.observePurposes(), keptChoice) { methods, purposes, (method, purpose) ->
+                (methods + listOfNotNull(method).filter { m -> methods.none { it.id == m.id } }) to
+                    (purposes + listOfNotNull(purpose).filter { p -> purposes.none { it.id == p.id } })
+            }.collect { (methods, purposes) -> _state.update { it.copy(paymentMethods = methods, purposes = purposes) } }
+        }
+        viewModelScope.launch {
+            accounts.defaultAccountId().collect { defaultAccountId = it }
         }
         viewModelScope.launch {
             accounts.observeBalances().collect { b -> _state.update { it.copy(balances = b) } }
         }
         viewModelScope.launch {
             todayProvider.today.collect { d -> _state.update { it.copy(today = d) } }
+        }
+        viewModelScope.launch {
+            accounts.observeCardStatements(todayProvider.today).collect {
+                latestStatements = it
+                refreshStatement()
+            }
         }
         viewModelScope.launch {
             categories.observeUsage().collect { u -> _state.update { it.copy(categoryUsage = u) } }
@@ -772,12 +988,16 @@ class EditTransactionViewModel @Inject constructor(
                 return@launch
             }
             val baseline = baselineDraft ?: decodeEditFormDraft(savedStateHandle.get<String>(FORM_BASELINE_KEY)) ?: start.toDraft()
+            keepAccountsOf(source)
+            keepChoiceOf(source)
             val amountText = Money.toEditableText(source.amount)
             _state.update { s ->
                 val noteEdited = s.note != baseline.note
                 val reloaded = s.copy(
                     type = source.type, amountText = amountText, accountId = source.accountId, toAccountId = source.toAccountId,
                     categoryId = source.categoryId, isRefund = source.isRefund, initiallyRefund = source.isRefund,
+                    paymentMethodId = source.paymentMethodId, purposeId = source.purposeId,
+                    accountPicked = source.paymentMethodId != null, methodRequired = false,
                     date = source.occurredAt.toLocalDate(), time = source.occurredAt.toLocalTime(), payee = source.payee,
                     storedDate = source.occurredAt.toLocalDate(),
                     billId = source.billId, note = if (noteEdited) s.note else source.note,
@@ -785,6 +1005,7 @@ class EditTransactionViewModel @Inject constructor(
                 )
                 baselineDraft = baseline.copy(
                     type = source.type.name, amountText = amountText, accountId = source.accountId, toAccountId = source.toAccountId,
+                    paymentMethodId = source.paymentMethodId, purposeId = source.purposeId,
                     categoryId = source.categoryId, isRefund = source.isRefund, date = reloaded.date.toString(),
                     time = reloaded.time.toString(), payee = source.payee, billId = source.billId, note = source.note,
                 )
@@ -820,6 +1041,7 @@ class EditTransactionViewModel @Inject constructor(
             val line = BillSplit.postingLines(items).firstOrNull { it.categoryId == mine }
             val amount = (current.amountResult as? ExpressionResult.Valid)?.minor
             val mismatch = line == null || amount != line.amount || current.isRefund || current.accountId != bill.accountId ||
+                current.paymentMethodId != bill.paymentMethodId || current.purposeId != bill.purposeId ||
                 LocalDateTime.of(current.date, current.time) != bill.billDate ||
                 current.payee.trim() != bill.merchant.trim().take(100)
             current.copy(
@@ -849,13 +1071,18 @@ class EditTransactionViewModel @Inject constructor(
      */
     private fun applyLoaded(baselineOf: (EditFormState) -> EditFormDraft = { it.toDraft() }, build: (EditFormState) -> EditFormState) {
         _state.update { s ->
-            val built = build(s).let { if (it.billId != null && it.editingId > 0) it.copy(billLoading = true) else it }
+            var built = build(s).let { if (it.billId != null && it.editingId > 0) it.copy(billLoading = true) else it }
+            if (built.editingId == 0L && !built.isRule && !built.isRaise && built.newUid.isEmpty()) {
+                built = built.copy(newUid = java.util.UUID.randomUUID().toString())
+            }
             baselineDraft = baselineOf(built)
+            suggestionOf(built)?.let { savedStateHandle[LAST_SUGGESTION_KEY] = it }
             built
         }
         baselineDraft?.let { savedStateHandle[FORM_BASELINE_KEY] = it.stamped().encode() }
         persist()
         dropInactivePicks()
+        refreshStatement()
     }
 
     /**
@@ -879,15 +1106,101 @@ class EditTransactionViewModel @Inject constructor(
         }
     }
 
+    // Card payment suggestion
+
+    /** The amount the payment type suggests, "" for none; null when the form has no suggestion. */
+    private fun suggestionOf(s: EditFormState): String? {
+        val type = s.paymentType
+        if (type == null || !s.isCardPayment) return null
+        val amount = if (s.isRaise) {
+            FinanceRules.raisedCardPaymentAmount(AmountMode.VARIABLE, raiseEstimate, type, s.cardStatement)
+        } else {
+            s.cardStatement?.let { FinanceRules.cardPaymentSuggestion(type, it) }
+        }
+        return amount?.let { Money.toEditableText(it) }.orEmpty()
+    }
+
+    /** Fills the amount only when it is empty or still the [previous] suggestion; a typed amount stays. */
+    private fun EditFormState.withSuggestion(previous: String?): EditFormState {
+        val next = suggestionOf(this) ?: return this
+        return if (amountText.isBlank() || amountText == previous) copy(amountText = next, errors = errors - TxField.AMOUNT) else this
+    }
+
+    /** The amount [draft]'s own payment type suggests with the figures of [s]; null when [s] is about another card. */
+    private fun suggestionFor(draft: EditFormDraft, s: EditFormState): String? {
+        val type = CardPaymentType.entries.firstOrNull { it.name == draft.cardPaymentType }
+        return if (draft.cardPaymentFor == s.cardPaymentFor) suggestionOf(s.copy(paymentType = type)) else null
+    }
+
+    private fun rememberSuggestion() {
+        suggestionOf(_state.value)?.let { savedStateHandle[LAST_SUGGESTION_KEY] = it }
+    }
+
+    /**
+     * New figures while the form is open: same rule as a change of payment type. They wait while the form loads,
+     * saves or asks something, so an answer always applies to the amount the question showed. The app made this
+     * change, so an untouched amount changes in the unsaved-changes baseline too.
+     */
+    private fun refreshStatement() {
+        val statements = latestStatements ?: return
+        val s = _state.value
+        if (s.loading || s.saving || s.pendingDialog != null) return
+        val figures = s.cardPaymentFor?.let { statements[it] }
+        if (figures == s.cardStatement) return
+        val previous = savedStateHandle.get<String>(LAST_SUGGESTION_KEY)
+        val opened = baselineDraft
+        val openedBefore = opened?.let { suggestionFor(it, s) }
+        mutate { it.copy(cardStatement = figures).withSuggestion(previous) }
+        rememberSuggestion()
+        val now = _state.value
+        val baseline = when {
+            opened == null -> return
+            // The form may show another payment type by now; the opened one follows its own figure.
+            openedBefore != null && opened.amountText == openedBefore -> suggestionFor(opened, now) ?: opened.amountText
+            now.amountText != s.amountText && opened.amountText == s.amountText -> now.amountText
+            else -> return
+        }
+        baselineDraft = opened.copy(amountText = baseline).also { savedStateHandle[FORM_BASELINE_KEY] = it.stamped().encode() }
+    }
+
+    private suspend fun statementOf(cardId: Long?): CardStatementFigures? =
+        cardId?.let { accounts.observeCardStatements(todayProvider.today).first()[it] }
+
+    private fun storedPaymentType(): CardPaymentType? = ruleFacts?.versions?.last()?.cardPaymentType
+
+    /** The write of typed text that is still waiting for a pause in typing. */
+    private var pendingDraftSave: Job? = null
+
     private fun persist() {
+        pendingDraftSave?.cancel()
+        pendingDraftSave = null
         val s = _state.value
         if (s.loading || s.notFound) return
         savedStateHandle[FORM_KEY] = s.toDraft().stamped().encode()
     }
 
+    /** A choice or a committed value: written to the saved state at once, with any typing still waiting. */
     private fun mutate(transform: (EditFormState) -> EditFormState) {
         _state.update(transform)
         persist()
+    }
+
+    /**
+     * A key press in a text field: shown at once, but the whole form (every line) is written only after typing
+     * pauses, so a long expense does not slow each key.
+     */
+    private fun mutateTyped(transform: (EditFormState) -> EditFormState) {
+        _state.update(transform)
+        pendingDraftSave?.cancel()
+        pendingDraftSave = viewModelScope.launch {
+            delay(DRAFT_SAVE_DELAY_MS)
+            persist()
+        }
+    }
+
+    /** Writes a waiting draft now: the screen is pausing (it may not come back) or is being left. */
+    fun flushDraft() {
+        if (pendingDraftSave != null) persist()
     }
 
     /** What the database says about a rule or a raised cycle, read before the form is shown (never part of the draft). */
@@ -895,6 +1208,7 @@ class EditTransactionViewModel @Inject constructor(
         val facts: RuleFacts? = null,
         val raiseCaption: String? = null,
         val raiseDueMonthClosed: Boolean = false,
+        val raiseSourceId: Long? = null,
         val ruleName: String = "",
     )
 
@@ -907,9 +1221,13 @@ class EditTransactionViewModel @Inject constructor(
         if (d.raiseRuleId > 0) {
             val details = recurring.cycleDetails(d.raiseRuleId, d.raiseCycle, todayProvider.today.value).first()
             if (details != null) {
+                raiseEstimate = details.version.amount
                 val caption = "${ruleLabel(details.version, cats)} · Due ${details.due.format(DateFormats.dayHeader)} · " +
                     RepeatOption.label(details.version.frequency, details.version.interval)
-                return Extras(raiseCaption = caption, raiseDueMonthClosed = details.dueMonthClosed)
+                return Extras(
+                    raiseCaption = caption, raiseDueMonthClosed = details.dueMonthClosed,
+                    raiseSourceId = details.version.accountId,
+                )
             }
         }
         return Extras(facts = facts, ruleName = facts?.let { ruleLabel(it.versions.last(), cats) }.orEmpty())
@@ -921,60 +1239,94 @@ class EditTransactionViewModel @Inject constructor(
         val pause = PauseRules.openPause(f)
         return copy(
             ruleName = name,
+            storedRuleMode = f.mode,
+            storedRuleToAccountId = f.versions.last().toAccountId,
             paused = pause != null,
             pausedSince = pause?.let { Instant.ofEpochMilli(it.pausedAt).atZone(ZoneId.systemDefault()).toLocalDate() },
             ruleOutstanding = PauseRules.outstandingForDelete(f, todayProvider.today.value).map { CycleSchedule.due(f, it) },
         )
     }
 
-    private fun qualifiesAsSource(all: List<Account>, id: Long?): Boolean =
-        id != null && all.any { it.id == id && !it.archived && it.type in PAYMENT_SOURCE_TYPES }
+    private fun qualifiesAsSource(all: List<Account>, id: Long?, keptId: Long? = null): Boolean =
+        id != null && all.any { it.id == id && (!it.archived || it.id == keptId) && it.type in PAYMENT_SOURCE_TYPES }
 
     private suspend fun load(accounts: AccountRepository) {
         val fmt = MoneyFormatter(settings.settings.first().currencyCode)
         moneyFormatter = fmt
         val defaultAccount = accounts.defaultAccountId().first()
+        defaultAccountId = defaultAccount
+        // Needed by the first tap on Type, Refund or Repeat; the collectors keep them up to date.
+        val startMethods = ownMethods()
+        val startAccounts = accounts.observeAccounts().first()
+        _state.update { it.copy(paymentMethods = startMethods, allAccounts = it.allAccounts.ifEmpty { startAccounts }) }
         // After rotation or process death the form comes back from the saved state, not from the database.
         // A draft typed in the other space is dropped (drafts remember their space).
         val saved = decodeEditFormDraft(savedStateHandle.get<String>(FORM_KEY))?.takeIf { it.privateSpace == inPrivateSpace() }
+            ?.let { withoutGoneChoices(it) }
         if (saved == null) {
             savedStateHandle.remove<String>(FORM_KEY)
             savedStateHandle.remove<String>(FORM_BASELINE_KEY)
         }
         if (saved != null) {
-            val baseline = decodeEditFormDraft(savedStateHandle.get<String>(FORM_BASELINE_KEY)) ?: saved
+            val check = savedCheckOf(saved, fmt.fractionDigits)
+            if (check != SavedCheck.NotSaved) setDialog(null)
+            if (check == SavedCheck.SameValues) {
+                // Loading never ends, so nothing can be typed before the screen closes.
+                userMessages.show(ALREADY_SAVED)
+                _done.send(Unit)
+                return
+            }
+            val baseline = decodeEditFormDraft(savedStateHandle.get<String>(FORM_BASELINE_KEY))?.let { withoutGoneChoices(it) } ?: saved
             // What the database holds is not part of the draft.
             val stored = saved.editingId.takeIf { it > 0 }?.let { transactions.get(it) }
             val storedMembers = stored?.let { tx -> transactions.memberShares(tx.id).mapTo(hashSetOf()) { it.personUid } }.orEmpty()
+            stored?.let { keepAccountsOf(it); keepChoiceOf(it) }
             val extras = extrasFor(saved)
             ruleFacts = extras.facts
             openedMode = extras.facts?.mode ?: ExecutionMode.ASK
             openedFirstDue = extras.facts?.let { openedDueOf(it) }
-            applyLoaded(baselineOf = { baseline }) {
+            val statement = statementOf(saved.cardPaymentFor)
+            val suggested = savedStateHandle.get<String>(LAST_SUGGESTION_KEY)
+            val untouched = suggested != null && saved.amountText == suggested
+            applyLoaded(
+                baselineOf = { if (untouched && baseline.amountText == suggested) baseline.copy(amountText = it.amountText) else baseline },
+            ) {
                 it.withDraft(saved).copy(
                     loading = false, fractionDigits = fmt.fractionDigits, currencySymbol = fmt.symbol,
                     initiallyRefund = baseline.isRefund,
                     storedDate = stored?.occurredAt?.toLocalDate(),
                     storedMemberUids = storedMembers + extras.facts?.memberUids.orEmpty(),
                     storedLineCategories = stored?.lines.orEmpty().mapTo(hashSetOf()) { line -> line.categoryId },
+                    storedLines = savedLinesOf(stored),
                     raiseCaption = extras.raiseCaption, raiseDueMonthClosed = extras.raiseDueMonthClosed,
-                ).withRuleFacts(extras.facts, extras.ruleName)
+                    raiseSourceId = extras.raiseSourceId,
+                    cardStatement = statement,
+                ).let { s -> if (untouched) s.withSuggestion(suggested) else s }.withRuleFacts(extras.facts, extras.ruleName)
             }
+            if (check is SavedCheck.Different) _state.update { it.copy(savedDifferentlyId = check.id) }
             return
         }
         // "Restore" after an entry was left half-filled: a new entry that starts with what was typed.
         val restored = (if (route.restoreToken > 0) discardedEntries.take(route.restoreToken) else null)
             ?.takeIf { it.privateSpace == inPrivateSpace() }
+            ?.let { withoutGoneChoices(it) }
         if (restored != null) {
-            val opening = _state.value
+            // The form as a new entry of this type opens, start method included.
+            val opening = _state.value.copy(type = TransactionType.valueOf(restored.type), accountId = defaultAccount).let {
+                if (it.type == TransactionType.EXPENSE) it.withStartChoice(ownAccount(defaultAccount), ownMethods(), keepAccount = false) else it
+            }
             val baseline = EditFormDraft(
-                type = restored.type, accountId = defaultAccount, date = opening.date.toString(), time = opening.time.toString(),
+                type = restored.type, accountId = opening.accountId, paymentMethodId = opening.paymentMethodId,
+                date = opening.date.toString(), time = opening.time.toString(),
             )
             val extras = extrasFor(restored.copy(recurringId = 0))
+            val statement = statementOf(restored.cardPaymentFor)
             applyLoaded(baselineOf = { baseline }) {
                 it.withDraft(restored.copy(editingId = 0, recurringId = 0, duplicateOfId = 0)).copy(
                     loading = false, fractionDigits = fmt.fractionDigits, currencySymbol = fmt.symbol,
                     raiseCaption = extras.raiseCaption, raiseDueMonthClosed = extras.raiseDueMonthClosed,
+                    raiseSourceId = extras.raiseSourceId,
+                    cardStatement = statement,
                 )
             }
             return
@@ -992,6 +1344,7 @@ class EditTransactionViewModel @Inject constructor(
             val nextDue = openedDueOf(facts)
             openedFirstDue = nextDue
             val option = RepeatOption.of(latest.frequency, latest.interval)
+            val all = accounts.observeAccounts().first()
             applyLoaded {
                 it.copy(
                     loading = false, fractionDigits = fmt.fractionDigits, currencySymbol = fmt.symbol,
@@ -1001,9 +1354,9 @@ class EditTransactionViewModel @Inject constructor(
                     accountId = latest.accountId, toAccountId = latest.toAccountId, categoryId = latest.categoryId,
                     isRefund = latest.isRefund, date = nextDue.toLocalDate(), time = nextDue.toLocalTime(),
                     note = latest.note, payee = latest.payee, amountMode = latest.amountMode, executionMode = facts.mode,
-                    billOffsetDays = latest.billOffsetDays, initiallyRefund = latest.isRefund,
-                    selectedFamilyMemberUids = facts.memberUids, storedMemberUids = facts.memberUids,
-                ).withRuleFacts(facts, extras.ruleName)
+                    billOffsetDays = latest.billOffsetDays, reminderDays = latest.reminderDays, initiallyRefund = latest.isRefund,
+                    selectedFamilyMemberUids = facts.memberUids, storedMemberUids = facts.memberUids, allAccounts = all,
+                ).withPaymentTypeFor(latest.cardPaymentType).withRuleFacts(facts, extras.ruleName)
             }
             return
         }
@@ -1020,10 +1373,53 @@ class EditTransactionViewModel @Inject constructor(
             }
             // D2.7: the card's default payment account when it still qualifies, else nothing (Save stays disabled).
             val source = card.card?.defaultPaymentAccountId?.takeIf { qualifiesAsSource(all, it) }
+            if (route.repeat) {
+                // "Repeat this payment": the ordinary new repeating transfer into this card.
+                applyLoaded {
+                    it.copy(
+                        loading = false, fractionDigits = fmt.fractionDigits, currencySymbol = fmt.symbol,
+                        type = TransactionType.TRANSFER, toAccountId = card.id, accountId = source, repeat = RepeatOption.MONTHLY,
+                    )
+                }
+                return
+            }
+            val statement = statementOf(card.id)
             applyLoaded {
                 it.copy(
                     loading = false, fractionDigits = fmt.fractionDigits, currencySymbol = fmt.symbol,
                     type = TransactionType.TRANSFER, cardPaymentFor = card.id, toAccountId = card.id, accountId = source,
+                    cardStatement = statement, paymentType = CardPaymentType.STATEMENT_DUE,
+                ).withSuggestion(previous = null)
+            }
+            return
+        }
+        if (route.listUids.isNotEmpty() && stockTools != null) {
+            loadFromList(fmt, defaultAccount, stockTools)
+            return
+        }
+        if (route.reloadInto > 0) {
+            // "Repeat this reload": the ordinary new repeating entry, a transfer into the card or income on it.
+            val all = accounts.observeAccounts().first()
+            val card = all.firstOrNull { it.id == route.reloadInto && it.type == AccountType.RELOADABLE_CARD && !it.archived }
+            if (card == null) {
+                _state.update { it.copy(loading = false, notFound = true) }
+                return
+            }
+            val outside = route.type == TransactionType.INCOME.name
+            val source = all.firstOrNull {
+                it.id == route.reloadFrom && it.id != card.id && !it.archived && it.type != AccountType.INVESTMENT
+            }
+            val category = categories.observeCategories().first()
+                .firstOrNull { it.id == route.reloadCategory && it.active && it.kind == CategoryKind.INCOME }
+            applyLoaded {
+                it.copy(
+                    loading = false, fractionDigits = fmt.fractionDigits, currencySymbol = fmt.symbol,
+                    type = if (outside) TransactionType.INCOME else TransactionType.TRANSFER,
+                    accountId = if (outside) card.id else source?.id,
+                    toAccountId = if (outside) null else card.id,
+                    categoryId = if (outside) category?.id else null,
+                    amountText = if (route.reloadAmount > 0) Money.toEditableText(route.reloadAmount) else "",
+                    repeat = RepeatOption.MONTHLY,
                 )
             }
             return
@@ -1034,6 +1430,8 @@ class EditTransactionViewModel @Inject constructor(
             _state.update { it.copy(loading = false, notFound = true) }
             return
         }
+        // A duplicate is a new entry: it keeps nothing.
+        if (route.id > 0) source?.let { keepAccountsOf(it); keepChoiceOf(it) }
         val sourceMemberUids = source?.let { tx ->
             transactions.memberShares(tx.id).mapTo(linkedSetOf()) { it.personUid }
         }.orEmpty()
@@ -1043,11 +1441,17 @@ class EditTransactionViewModel @Inject constructor(
         } else {
             emptySet()
         }
+        val methods = ownMethods()
+        val startAccount = ownAccount(defaultAccount)
+        // Duplicate copies a method only while it can still be chosen for that account, and an active purpose.
+        val methodCopied = PaymentMethodRules.keptByDuplicate(methods.firstOrNull { it.id == source?.paymentMethodId }, source?.accountId)
+        val purposeCopied = purposeRepository.observePurposes().first().any { it.id == source?.purposeId && it.active }
         applyLoaded { s ->
             val base = s.copy(loading = false, fractionDigits = fmt.fractionDigits, currencySymbol = fmt.symbol)
             val loaded = if (source == null) {
                 val type = runCatching { TransactionType.valueOf(route.type) }.getOrDefault(TransactionType.EXPENSE)
-                base.copy(type = type, accountId = defaultAccount, repeat = if (route.repeat) RepeatOption.MONTHLY else null)
+                val opened = base.copy(type = type, accountId = defaultAccount, repeat = if (route.repeat) RepeatOption.MONTHLY else null)
+                if (type == TransactionType.EXPENSE) opened.withStartChoice(startAccount, methods, keepAccount = route.repeat) else opened
             } else {
                 val isDuplicate = route.id == 0L
                 base.copy(
@@ -1058,6 +1462,11 @@ class EditTransactionViewModel @Inject constructor(
                     toAccountId = source.toAccountId,
                     categoryId = source.categoryId,
                     isRefund = source.isRefund,
+                    paymentMethodId = source.paymentMethodId.takeIf { !isDuplicate || methodCopied },
+                    purposeId = source.purposeId.takeIf { !isDuplicate || purposeCopied },
+                    accountPicked = !isDuplicate && source.paymentMethodId != null,
+                    methodNotCopied = isDuplicate && source.paymentMethodId != null && !methodCopied,
+                    purposeNotCopied = isDuplicate && source.purposeId != null && !purposeCopied,
                     date = if (isDuplicate) LocalDate.now() else source.occurredAt.toLocalDate(),
                     time = if (isDuplicate) LocalTime.now().truncatedTo(ChronoUnit.MINUTES) else source.occurredAt.toLocalTime(),
                     note = source.note,
@@ -1071,6 +1480,7 @@ class EditTransactionViewModel @Inject constructor(
                     storedDate = if (isDuplicate) null else source.occurredAt.toLocalDate(),
                     storedMemberUids = if (isDuplicate) emptySet() else sourceMemberUids,
                     storedLineCategories = if (isDuplicate) emptySet() else source.lines.mapTo(hashSetOf()) { it.categoryId },
+                    storedLines = savedLinesOf(source.takeUnless { isDuplicate }),
                     lines = source.lines.map { line ->
                         EditLineState(
                             uid = if (isDuplicate) java.util.UUID.randomUUID().toString() else line.uid,
@@ -1083,12 +1493,71 @@ class EditTransactionViewModel @Inject constructor(
                             unit = line.unit,
                             systemAdded = line.systemAdded,
                             groupPicked = true,
+                            link = line.link,
+                            packMilli = line.packMilli,
+                            packUnit = line.packUnit,
                         )
                     },
                 )
             }
             loaded
         }
+    }
+
+    private fun savedLinesOf(entry: Transaction?): Map<String, SavedLine> =
+        entry?.lines.orEmpty().associate { it.uid to SavedLine(it.item, it.categoryId, it.link, systemAdded = it.systemAdded) }
+
+    /** Create expense on the shopping list. An untouched form is unchanged, so the baseline has the lines too. */
+    private suspend fun loadFromList(fmt: MoneyFormatter, defaultAccount: Long?, tools: StockFormTools) {
+        val prefill = try {
+            tools.shopping.forExpense(route.listUids.toSet())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            userMessages.show("Could not load the shopping list")
+            null
+        }
+        val methods = ownMethods()
+        val startAccount = ownAccount(defaultAccount)
+        applyLoaded { s ->
+            s.copy(
+                loading = false, fractionDigits = fmt.fractionDigits, currencySymbol = fmt.symbol,
+                type = TransactionType.EXPENSE, accountId = defaultAccount,
+                lines = prefill?.lines.orEmpty().map { it.toEditLine(java.util.UUID.randomUUID().toString()) },
+            ).withStartChoice(startAccount, methods, keepAccount = false)
+        }
+        prefill?.missingText()?.let(userMessages::show)
+    }
+
+    private suspend fun ownMethods(): List<PaymentMethod> = methodRepository.observeMethods().first()
+
+    private suspend fun ownAccount(id: Long?): Account? = accounts.observeAccounts().first().firstOrNull { it.id == id }
+
+    /** What the saved expense has: it may stay, and is shown even when it belongs to the shared space. */
+    private suspend fun keepChoiceOf(entry: Transaction) {
+        val expense = entry.type == TransactionType.EXPENSE
+        keptChoice.value = entry.paymentMethodId?.let { methodRepository.forEntry(it) } to entry.purposeId?.let { purposeRepository.forEntry(it) }
+        _state.update {
+            it.copy(
+                storedPair = if (expense) StoredPair(entry.paymentMethodId, entry.accountId) else null,
+                storedPurposeId = entry.purposeId.takeIf { expense },
+            )
+        }
+    }
+
+    /** Clears a method or purpose that was deleted while the draft waited. A new expense then asks for a method again. */
+    private suspend fun withoutGoneChoices(d: EditFormDraft): EditFormDraft {
+        val methodGone = d.paymentMethodId != null && methodRepository.forEntry(d.paymentMethodId) == null
+        val purposeGone = d.purposeId != null && purposeRepository.forEntry(d.purposeId) == null
+        return d.copy(
+            paymentMethodId = d.paymentMethodId.takeIf { !methodGone },
+            purposeId = d.purposeId.takeIf { !purposeGone },
+            methodRequired = d.methodRequired || (methodGone && d.editingId == 0L),
+        )
+    }
+
+    private fun keepAccountsOf(entry: Transaction) {
+        keptAccountIds.value = setOfNotNull(entry.accountId, entry.toAccountId)
     }
 
     /** The first date a rule edit can change: the due date of the edit boundary (D3.4), never below the latest version. */
@@ -1119,22 +1588,28 @@ class EditTransactionViewModel @Inject constructor(
             v.toAccountId?.let { id -> all.firstOrNull { it.id == id && it.type == AccountType.CREDIT_CARD && !it.archived } }
         } else null
         val source: Long? = if (card != null) {
-            listOf(v.accountId, card.card?.defaultPaymentAccountId).firstOrNull { qualifiesAsSource(all, it) }
+            listOf(v.accountId, card.card?.defaultPaymentAccountId)
+                .firstOrNull { qualifiesAsSource(all, it, keptId = v.accountId) }
         } else v.accountId
         val caption = "${ruleLabel(v, cats)} · Due ${details.due.format(DateFormats.dayHeader)} · " +
             RepeatOption.label(v.frequency, v.interval)
+        // Only a Variable payment into a card is suggested again; a Fixed one keeps its amount.
+        val paymentType = if (card != null && v.amountMode == AmountMode.VARIABLE) v.cardPaymentType ?: CardPaymentType.STATEMENT_DUE else null
+        val statement = statementOf(card?.id)
+        raiseEstimate = v.amount
         applyLoaded {
             it.copy(
                 loading = false, fractionDigits = fmt.fractionDigits, currencySymbol = fmt.symbol,
-                type = v.type, amountText = v.amount?.let { a -> Money.toEditableText(a) }.orEmpty(),
+                type = v.type, amountText = if (paymentType != null) "" else v.amount?.let { a -> Money.toEditableText(a) }.orEmpty(),
                 accountId = source, toAccountId = v.toAccountId, categoryId = v.categoryId, isRefund = v.isRefund,
                 initiallyRefund = v.isRefund, date = date, time = time, note = v.note, payee = v.payee,
                 selectedFamilyMemberUids = if (v.type == TransactionType.EXPENSE) {
                     details.rule.memberUids.filterTo(linkedSetOf()) { uid -> uid in activePeople }
                 } else emptySet(),
                 cardPaymentFor = card?.id, raiseRuleId = route.raiseRuleId, raiseCycle = route.raiseCycle,
-                raiseCaption = caption, raiseDueMonthClosed = details.dueMonthClosed,
-            )
+                raiseCaption = caption, raiseDueMonthClosed = details.dueMonthClosed, raiseSourceId = v.accountId,
+                cardStatement = statement, paymentType = paymentType,
+            ).withSuggestion(previous = null)
         }
     }
 
@@ -1146,7 +1621,10 @@ class EditTransactionViewModel @Inject constructor(
         val kind = if (t == TransactionType.INCOME) CategoryKind.INCOME else CategoryKind.EXPENSE
         val keepCategory = t != TransactionType.TRANSFER && s.category?.kind == kind
         val accountId = if (t != TransactionType.TRANSFER && s.account?.type == AccountType.INVESTMENT) {
-            s.allAccounts.firstOrNull { !it.archived && it.type != AccountType.INVESTMENT }?.id
+            // The default account or none: never just the first one, which could be a gift or reloadable card.
+            s.allAccounts.firstOrNull {
+                it.id == defaultAccountId && !it.archived && it.type != AccountType.INVESTMENT && !it.type.isStoredValueCard
+            }?.id
         } else {
             s.accountId
         }
@@ -1160,19 +1638,68 @@ class EditTransactionViewModel @Inject constructor(
             leftOutMemberUids = if (t == TransactionType.TRANSFER) emptySet() else s.leftOutMemberUids,
             errors = emptyMap(),
             generalError = null,
-        )
+        ).afterTypeChange(s.type, defaultAccountId).withPaymentTypeFor(storedPaymentType())
     }
 
-    fun setAmount(text: String) = mutate {
-        if (it.monthLocked || it.billLocked) return@mutate it
+    fun setAmount(text: String) = mutateTyped {
+        if (it.monthLocked || it.billLocked) return@mutateTyped it
         it.copy(amountText = text.take(AmountExpression.MAX_LENGTH), errors = it.errors - TxField.AMOUNT)
     }
 
     /** Called when the amount field is left: a typed sum is replaced by its result. */
     fun commitAmount() = mutate { s -> s.commitAmountToLine() }
 
-    fun setAccount(id: Long) = mutate { it.copy(accountId = id, errors = it.errors - TxField.ACCOUNT - TxField.TO_ACCOUNT) }
-    fun setToAccount(id: Long) = mutate { it.copy(toAccountId = id, errors = it.errors - TxField.TO_ACCOUNT) }
+    /** The account alone: income, transfers, card payments and repeating entries. */
+    fun setAccount(id: Long) = mutate {
+        val next = it.copy(accountId = id, errors = it.errors - TxField.ACCOUNT - TxField.TO_ACCOUNT)
+        // The method belongs to the account: Repeat switched off again starts with one of the new account.
+        if (it.type != TransactionType.EXPENSE || it.isRule || id == it.accountId) next
+        else next.withStartChoice(next.account, next.paymentMethods, keepAccount = true)
+    }
+
+    /** One tap in the Account list of an expense: the account, and its method or none. */
+    fun pickAccount(accountId: Long, methodId: Long?) = mutate {
+        it.copy(
+            accountId = accountId, paymentMethodId = methodId, accountPicked = true, methodRequired = false,
+            methodNotCopied = false, errors = it.errors - TxField.ACCOUNT,
+        )
+    }
+
+    fun setPurpose(id: Long?) = mutate { it.copy(purposeId = id, purposeNotCopied = false, errors = it.errors - TxField.PURPOSE) }
+
+    /** Saves a new purpose at once and picks it; a name that exists picks that purpose. */
+    fun createPurpose(name: String) = changePurpose {
+        // The space the name was typed in, not the one selected by the time of writing.
+        when (val result = purposeRepository.create(name, if (openedInPrivateSpace) Space.PRIVATE else Space.SHARED)) {
+            is PurposeCreate.Created -> result.id.takeIf { it != 0L }
+            is PurposeCreate.Existing -> result.id
+        }
+    }
+
+    fun makePurposeActive(id: Long) = changePurpose {
+        purposeRepository.setActive(id, true)
+        // Still inactive: the change waits for approval.
+        id.takeIf { purposeRepository.observePurposes().first().any { p -> p.id == id && p.active } }
+    }
+
+    /** Runs [change] and picks the purpose it returns; null = it waits for approval. */
+    private fun changePurpose(change: suspend () -> Long?) {
+        if (_state.value.changingPurpose) return
+        _state.update { it.copy(changingPurpose = true) }
+        viewModelScope.launch {
+            try {
+                val id = change()
+                if (id != null) setPurpose(id) else userMessages.show(SENT_FOR_APPROVAL)
+            } catch (e: IntegrityException) {
+                _state.update { it.copy(errors = it.errors + (TxField.PURPOSE to e.message.orEmpty())) }
+            } finally {
+                _state.update { it.copy(changingPurpose = false) }
+            }
+        }
+    }
+    fun setToAccount(id: Long) = mutate {
+        it.copy(toAccountId = id, errors = it.errors - TxField.TO_ACCOUNT).withPaymentTypeFor(storedPaymentType())
+    }
     fun setCategory(id: Long) {
         mutate { it.copy(categoryId = id, errors = it.errors - TxField.CATEGORY) }
         setCategoryQuery("")
@@ -1189,13 +1716,15 @@ class EditTransactionViewModel @Inject constructor(
         if (r && it.billId != null && !it.initiallyRefund) it
         // Item lines first: turning Refund on would hide them and Save would delete them.
         else if (r && it.refundBlockedByLines) it
-        else it.copy(isRefund = r, amountMode = if (r) AmountMode.FIXED else it.amountMode)
+        else if (r == it.isRefund) it
+        else it.copy(isRefund = r, amountMode = if (r) AmountMode.FIXED else it.amountMode, errors = it.errors - TxField.ACCOUNT)
+            .afterRefundChange()
     }
     fun setDate(d: LocalDate) = mutate { it.copy(date = d, generalError = null, scheduleError = null) }
     fun setTime(t: LocalTime) = mutate { it.copy(time = t, scheduleError = null) }
-    fun setNote(n: String) = mutate { it.copy(note = n.take(500)) }
+    fun setNote(n: String) = mutateTyped { it.copy(note = n.take(500)) }
     fun setOptionalExpanded(expanded: Boolean) = mutate { it.copy(optionalExpanded = expanded) }
-    fun setPayee(p: String) = mutate {
+    fun setPayee(p: String) = mutateTyped {
         val payee = p.take(100)
         it.copy(payee = payee, payeeSuggestions = suggestPayees(allPayees, payee))
     }
@@ -1236,7 +1765,10 @@ class EditTransactionViewModel @Inject constructor(
         // Item lines first: turning Repeat on would hide them and Save would delete them.
         else if (r != null && s.repeatBlockedByLines) s
         else {
-            val changed = s.copy(repeat = r, customSchedule = null, scheduleError = null)
+            // An expense that starts to repeat needs an account; its method is asked for only if Repeat goes off again.
+            val based = if (r == null || s.repeat != null || s.accountId != null) s
+            else s.withDefaultAccount(defaultAccountId).let { it.withStartChoice(it.account, it.paymentMethods, keepAccount = true) }
+            val changed = based.copy(repeat = r, customSchedule = null, scheduleError = null).withPaymentTypeFor(storedPaymentType())
             val facts = ruleFacts
             // A rule's new schedule starts at the first date on or after the edit boundary (Q9).
             if (s.isRule && r != null && facts != null) {
@@ -1248,7 +1780,8 @@ class EditTransactionViewModel @Inject constructor(
 
     /** Fixed / Variable. A refund stays Fixed (a refund can't have a variable amount). */
     fun setAmountMode(mode: AmountMode) = mutate {
-        if (mode == AmountMode.VARIABLE && it.isRefund) it else it.copy(amountMode = mode, generalError = null)
+        if (mode == AmountMode.VARIABLE && it.isRefund) it
+        else it.copy(amountMode = mode, generalError = null).withPaymentTypeFor(storedPaymentType())
     }
 
     /** When due: Ask me first / Automatically add. */
@@ -1257,10 +1790,20 @@ class EditTransactionViewModel @Inject constructor(
     /** Bill date: days before the due date, or null for none. */
     fun setBillOffsetDays(days: Int?) = mutate { it.copy(billOffsetDays = days?.coerceIn(0, it.billOffsetMax), generalError = null) }
 
-    /** Record payment: fills the amount with what is owed at the moment of the tap. */
-    fun fillFullOutstanding() = mutate { s ->
-        if (!s.isCardPayment || s.cardOwed <= 0L) s
-        else s.copy(amountText = Money.toEditableText(s.cardOwed), errors = s.errors - TxField.AMOUNT)
+    /** Remind me: one of [REMINDER_CHOICES], or null for off. */
+    fun setReminderDays(days: Int?) {
+        if (days in REMINDER_CHOICES) mutate { it.copy(reminderDays = days, generalError = null) }
+    }
+
+    /** The phone's notification setting may have changed while another screen was in front. */
+    fun readNotifications() = _state.update { it.copy(notificationsOn = reminders.notificationsOn()) }
+
+    /** Statement due or Full outstanding; on a payment it also fills the suggested amount. */
+    fun setPaymentType(type: CardPaymentType) {
+        if (_state.value.paymentType == null) return
+        val previous = savedStateHandle.get<String>(LAST_SUGGESTION_KEY)
+        mutate { it.copy(paymentType = type).withSuggestion(previous) }
+        rememberSuggestion()
     }
 
     // Item lines
@@ -1298,23 +1841,29 @@ class EditTransactionViewModel @Inject constructor(
         s.copy(lines = emptyList(), lineErrors = emptyMap(), categoryId = group)
     }
 
-    private fun changeLine(uid: String, transform: (EditFormState, EditLineState) -> EditLineState) = mutate { s ->
-        // Read-only lines (closed month, or fields that come from a bill) ignore input.
-        if (s.monthLocked || s.billLocked) return@mutate s
-        s.copy(
-            lines = s.lines.map { if (it.uid == uid) transform(s, it) else it },
-            lineErrors = s.lineErrors - uid,
-        )
+    private fun changeLine(uid: String, typed: Boolean = false, transform: (EditFormState, EditLineState) -> EditLineState) {
+        val change: (EditFormState) -> EditFormState = { s ->
+            // Read-only lines (closed month, or fields that come from a bill) ignore input.
+            if (s.monthLocked || s.billLocked) {
+                s
+            } else {
+                s.copy(
+                    lines = s.lines.map { if (it.uid == uid) transform(s, it) else it },
+                    lineErrors = s.lineErrors - uid,
+                )
+            }
+        }
+        if (typed) mutateTyped(change) else mutate(change)
     }
 
-    fun setLineItem(uid: String, text: String) = changeLine(uid) { s, line ->
+    fun setLineItem(uid: String, text: String) = changeLine(uid, typed = true) { s, line ->
         val item = text.take(TransactionRepository.MAX_LINE_ITEM)
         // A group the user has not picked follows the item name (the same suggestions bill review starts from).
         val suggested = if (line.groupPicked) null else CategorySuggester.suggest(item, emptyMap(), s.allCategories)
-        line.copy(item = item, categoryId = suggested ?: line.categoryId)
+        line.copy(item = item, categoryId = suggested ?: line.categoryId).withoutStaleLink(line)
     }
 
-    fun setLineAmount(uid: String, text: String) = changeLine(uid) { _, line ->
+    fun setLineAmount(uid: String, text: String) = changeLine(uid, typed = true) { _, line ->
         line.copy(amountText = text.take(AmountExpression.MAX_LENGTH), typedText = null)
     }
 
@@ -1341,8 +1890,35 @@ class EditTransactionViewModel @Inject constructor(
     }
 
     fun setLineCategory(uid: String, id: Long) {
-        changeLine(uid) { _, line -> line.copy(categoryId = id, groupPicked = true) }
+        changeLine(uid) { _, line -> line.copy(categoryId = id, groupPicked = true).withoutStaleLink(line) }
         setCategoryQuery("")
+    }
+
+    // The item sheet's Stock part: a choice goes to the line at once, not with Done.
+
+    private fun setLineLink(uid: String, link: StockLink) = changeLine(uid) { _, line -> line.copy(link = link) }
+
+    fun addLineToStock(uid: String) = lineStock?.addToStock(uid) ?: Unit
+    fun chooseStockItem(uid: String, itemUid: String) = lineStock?.choose(uid, itemUid) ?: Unit
+    fun notAStockItem(uid: String) = lineStock?.notStock(uid) ?: Unit
+    fun loadStockChoices() = lineStock?.loadChoices() ?: Unit
+    fun onItemSheetClosed() = lineStock?.sheetClosed() ?: Unit
+
+    /** Add stock item made the item: the line that asked for it gets it, after a restored form has loaded. */
+    fun onStockItemAdded(itemUid: String) {
+        viewModelScope.launch {
+            _state.first { !it.loading }
+            lineStock?.itemAdded(itemUid)
+        }
+    }
+
+    fun takeBoughtItemsOff() = takeOff?.yes() ?: Unit
+    fun keepListAsItIs() = takeOff?.no() ?: Unit
+
+    /** A link the user didn't pick belongs to the old name and group. */
+    private fun EditLineState.withoutStaleLink(before: EditLineState): EditLineState {
+        val changed = item.trim() != before.item.trim() || categoryId != before.categoryId
+        return if (changed && !link.picked) copy(link = StockLink(null, false)) else this
     }
 
     // Confirmations on Save
@@ -1355,7 +1931,8 @@ class EditTransactionViewModel @Inject constructor(
     /** Cancel on any confirmation: nothing changes. */
     fun dismissDialog() {
         setDialog(null)
-        _state.update { it.copy(ruleConfirmText = null) }
+        _state.update { it.copy(ruleConfirmText = null, repeatedPayment = null) }
+        refreshStatement()
     }
 
     private fun appendMissedItem(): Boolean {
@@ -1397,12 +1974,26 @@ class EditTransactionViewModel @Inject constructor(
     fun confirmDuplicate() {
         setDialog(null)
         attemptSave(skipDuplicateAsk = true)
+        refreshStatement() // Figures that waited, when nothing is being saved.
+    }
+
+    /** "Save anyway" on the repeated payment question. */
+    fun confirmRepeatedPayment() {
+        // Not dismissDialog(): new figures must not change the amount that was just confirmed.
+        setDialog(null)
+        _state.update { it.copy(repeatedPayment = null) }
+        attemptSave(skipDuplicateAsk = true, skipRepeatedPaymentAsk = true)
+        refreshStatement() // Figures that waited, when nothing is being saved.
     }
 
     fun save() = attemptSave(skipDuplicateAsk = false)
 
-    private fun attemptSave(skipDuplicateAsk: Boolean, skipRuleConfirm: Boolean = false) {
-        if (_state.value.saving || _state.value.loading) return
+    private fun attemptSave(
+        skipDuplicateAsk: Boolean,
+        skipRuleConfirm: Boolean = false,
+        skipRepeatedPaymentAsk: Boolean = false,
+    ) {
+        if (_state.value.saving || _state.value.loading || _state.value.changingPurpose) return
         // Save commits what was typed: a `5*30` in a line sets its quantity, in the Amount of an expense without lines it makes one line.
         mutate { current ->
             val withLines = current.commitAmountToLine()
@@ -1436,7 +2027,7 @@ class EditTransactionViewModel @Inject constructor(
                 val others = (TransactionValidator.validate(TransactionDraft(s.type, s.amountText, s.account, s.toAccount, s.category), s.fractionDigits)
                     as? ValidationResult.Invalid)?.errors?.filter { !s.showLines || it.field != TxField.CATEGORY }
                     ?.associate { e -> e.field to e.message }.orEmpty()
-                _state.update { it.copy(errors = others + (TxField.AMOUNT to message), lineErrors = if (s.showLines) s.lineProblems() else emptyMap()) }
+                _state.update { it.copy(optionalExpanded = it.optionalExpanded || TxField.PURPOSE in s.choiceErrors(), errors = s.choiceErrors() + others + (TxField.AMOUNT to message), lineErrors = if (s.showLines) s.lineProblems() else emptyMap()) }
                 return
             }
         }
@@ -1449,8 +2040,15 @@ class EditTransactionViewModel @Inject constructor(
             .filter { !s.showLines || it.field != TxField.CATEGORY }
             .filter { !(estimateOnly && it.field == TxField.AMOUNT) }
         val lineProblems = if (s.showLines) s.lineProblems() else emptyMap()
-        if (fieldErrors.isNotEmpty() || lineProblems.isNotEmpty()) {
-            _state.update { it.copy(errors = fieldErrors.associate { e -> e.field to e.message }, lineErrors = lineProblems) }
+        val choiceErrors = s.choiceErrors()
+        if (fieldErrors.isNotEmpty() || lineProblems.isNotEmpty() || choiceErrors.isNotEmpty()) {
+            _state.update {
+                it.copy(
+                    errors = choiceErrors + fieldErrors.associate { e -> e.field to e.message }, lineErrors = lineProblems,
+                    // The Purpose field must be visible to show its problem.
+                    optionalExpanded = it.optionalExpanded || TxField.PURPOSE in choiceErrors,
+                )
+            }
             return
         }
         val amountMinor: Long? = if (estimateOnly) null
@@ -1501,7 +2099,8 @@ class EditTransactionViewModel @Inject constructor(
                 else -> check
             }
         }
-        if (!skipDuplicateAsk && isUnchangedDuplicate(s)) {
+        // A copied card payment is asked about below, so one save asks at most one of the two questions.
+        if (!skipDuplicateAsk && !s.asksRepeatedPayment && isUnchangedDuplicate(s)) {
             setDialog(SaveDialog.DUPLICATE)
             return
         }
@@ -1515,21 +2114,47 @@ class EditTransactionViewModel @Inject constructor(
                     _state.update { it.copy(generalError = closedDateMessage(s.date)) }
                     return@launch
                 }
+                if (s.asksRepeatedPayment) {
+                    val earlier = if (skipRepeatedPaymentAsk) null else repeatedPaymentOf(s, amountMinor!!)
+                    if (earlier != null) {
+                        // The details first: a dialog without them would close itself.
+                        _state.update { it.copy(repeatedPayment = earlier) }
+                        setDialog(SaveDialog.REPEATED_PAYMENT)
+                        return@launch
+                    }
+                    if (!skipDuplicateAsk && isUnchangedDuplicate(s)) {
+                        setDialog(SaveDialog.DUPLICATE)
+                        return@launch
+                    }
+                }
                 val message = when {
-                    s.isRule -> saveRuleEdit(s, facts, amountMinor)
-                    s.repeat != null && s.canRepeat -> saveNewRule(s, amountMinor)
+                    s.isRule -> reminders.changingRules { saveRuleEdit(s, facts, amountMinor) }
+                    s.repeat != null && s.canRepeat -> reminders.changingRules { saveNewRule(s, amountMinor) }
                     s.isRaise -> saveRaised(s, amountMinor!!)
-                    else -> saveEntry(s, amountMinor!!)
+                    else -> saveEntry(s, amountMinor!!) ?: return@launch
                 }
                 userMessages.show(message)
                 _done.send(Unit)
                 finished = true
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: IntegrityException) {
                 _state.update { it.copy(generalError = e.message) }
+            } catch (e: Exception) {
+                // A storage error: the form stays. Nothing is logged, the message could carry what was typed.
+                _state.update { it.copy(generalError = SAVE_FAILED) }
             } finally {
-                if (!finished) _state.update { it.copy(saving = false) }
+                if (!finished) {
+                    _state.update { it.copy(saving = false) }
+                    refreshStatement()
+                }
             }
         }
+    }
+
+    private suspend fun repeatedPaymentOf(s: EditFormState, amount: Long): RepeatedPayment? {
+        val at = transactions.recentCardPayment(s.accountId!!, s.toAccountId!!, amount, LocalDateTime.of(s.date, s.time)) ?: return null
+        return RepeatedPayment(amount, s.account?.name.orEmpty(), s.toAccount?.name.orEmpty(), at)
     }
 
     private fun repeatFrequency(s: EditFormState) = s.customSchedule?.frequency ?: s.repeat!!.frequency
@@ -1548,6 +2173,8 @@ class EditTransactionViewModel @Inject constructor(
         val firstDue = LocalDateTime.of(s.date, s.time)
         val scheduleChanged = frequency != latest.frequency || interval != latest.interval || firstDue != openedFirstDue
         val people = if (s.type == TransactionType.EXPENSE) s.selectedFamilyMemberUids else emptySet()
+        // A rule saved without a type reads as Statement due, so keeping that choice is not a change.
+        val shownPaymentType = latest.cardPaymentType ?: CardPaymentType.STATEMENT_DUE
         return RuleEdit(
             type = s.type.takeIf { it != latest.type },
             amountMode = s.amountMode.takeIf { it != latest.amountMode },
@@ -1561,6 +2188,8 @@ class EditTransactionViewModel @Inject constructor(
             billOffsetDays = Change(newBill).takeIf { newBill != latest.billOffsetDays },
             schedule = if (scheduleChanged) ScheduleChange(firstDue, frequency, interval) else null,
             memberUids = people.takeIf { it != facts.memberUids },
+            cardPaymentType = s.paymentType?.takeIf { it != shownPaymentType }?.let { Change(it) },
+            reminderDays = Change(s.reminderDays).takeIf { s.reminderDays != latest.reminderDays },
         )
     }
 
@@ -1586,8 +2215,8 @@ class EditTransactionViewModel @Inject constructor(
     private suspend fun saveRuleEdit(s: EditFormState, facts: RuleFacts?, amount: Long?): String {
         val current = facts ?: throw IntegrityException("This repeating transaction no longer exists.")
         val today = todayProvider.today.value
-        recurring.editRule(s.recurringId, buildRuleEdit(s, current, amount), today)
-        if (s.executionMode != openedMode) recurring.setMode(s.recurringId, s.executionMode)
+        // One write: a refused When due choice saves nothing of the edit.
+        recurring.editRule(s.recurringId, buildRuleEdit(s, current, amount), today, mode = s.whenDue.takeIf { it != openedMode })
         return "Repeating transaction updated"
     }
 
@@ -1607,8 +2236,10 @@ class EditTransactionViewModel @Inject constructor(
                 interval = repeatInterval(s),
                 firstDue = LocalDateTime.of(s.date, s.time),
                 billOffsetDays = if (s.type == TransactionType.INCOME) null else s.billOffsetDays,
-                mode = s.executionMode,
+                mode = s.whenDue,
                 memberUids = if (s.type == TransactionType.EXPENSE) s.selectedFamilyMemberUids else emptySet(),
+                cardPaymentType = s.paymentType,
+                reminderDays = s.reminderDays,
             ),
         )
         if (id == 0L) return "Sent to the Family Admin for approval."
@@ -1628,22 +2259,60 @@ class EditTransactionViewModel @Inject constructor(
         payee = s.payee,
         billId = s.billId,
         recurringId = s.sourceRecurringId,
+        paymentMethodId = s.paymentMethodId.takeIf { s.type == TransactionType.EXPENSE },
+        purposeId = s.purposeId.takeIf { s.type == TransactionType.EXPENSE },
         lines = if (s.showLines) s.lines.map { line ->
             ExpenseLine(
                 id = line.id, uid = line.uid, item = line.item.trim(), categoryId = line.categoryId!!,
                 amount = s.lineAmount(line)!!, quantityMilli = line.quantityMilli, unit = line.unit,
-                systemAdded = line.systemAdded,
+                systemAdded = line.systemAdded, link = line.link, packMilli = line.packMilli, packUnit = line.packUnit,
             )
         } else emptyList(),
     )
 
-    private suspend fun saveEntry(s: EditFormState, amount: Long): String {
-        transactions.save(
+    private fun membersOf(s: EditFormState): Set<String> =
+        if (s.type == TransactionType.TRANSFER) emptySet() else s.selectedFamilyMemberUids
+
+    /** The message to leave with; null when nothing was written and the form stays. */
+    private suspend fun saveEntry(s: EditFormState, amount: Long): String? {
+        val listUids = if (s.showLines) {
+            s.lines.mapNotNull { line -> line.listUid?.let { line.uid to it } }.toMap()
+        } else {
+            emptyMap()
+        }
+        val result = transactions.savePurchase(
             transactionOf(s, amount),
-            memberUids = if (s.type == TransactionType.TRANSFER) emptySet() else s.selectedFamilyMemberUids,
+            memberUids = membersOf(s),
             cardPayment = s.isCardPayment,
+            purchase = PurchaseContext(s.newUid, listUids),
         )
-        return if (s.isEdit) "Transaction updated" else "Transaction saved"
+        return when (result) {
+            is PurchaseSaveResult.Saved -> if (s.isEdit) {
+                "Transaction updated"
+            } else {
+                val taken = takeOff?.ask(result.offer)
+                expenseSavedText(result.list, taken) ?: "Transaction saved"
+            }
+            PurchaseSaveResult.AlreadySaved -> ALREADY_SAVED
+            is PurchaseSaveResult.SavedDifferently -> {
+                _state.update { it.copy(savedDifferentlyId = result.id) }
+                null
+            }
+        }
+    }
+
+    /** "Keep editing" (or leaving for the saved expense) on the saved-differently question. */
+    fun dismissSavedDifferently() = _state.update { it.copy(savedDifferentlyId = null) }
+
+    /** Whether a restored new entry was saved just before the app was killed. */
+    private suspend fun savedCheckOf(d: EditFormDraft, fractionDigits: Int): SavedCheck {
+        if (d.editingId != 0L || d.recurringId != 0L || d.raiseRuleId != 0L || d.newUid.isBlank()) return SavedCheck.NotSaved
+        val s = EditFormState(fractionDigits = fractionDigits).withDraft(d)
+        val amount = (s.amountResult as? ExpressionResult.Valid)?.minor
+        val linesComplete = !s.showLines || s.lines.all { it.categoryId != null && s.lineAmount(it) != null }
+        // A half-filled form is no transaction and never has the saved values.
+        val tx = if (amount != null && s.accountId != null && linesComplete) transactionOf(s, amount) else null
+        return transactions.savedCheck(d.newUid, tx, membersOf(s))
     }
 
     private suspend fun saveRaised(s: EditFormState, amount: Long): String {
@@ -1674,6 +2343,7 @@ class EditTransactionViewModel @Inject constructor(
      * also keeps a copy and shows "Entry discarded" with Restore.
      */
     fun onBack(): BackDecision {
+        flushDraft()
         val s = _state.value
         // A saved entry in a closed month is read-only, so nothing can have changed; a new one keeps the normal rule.
         if (s.loading || s.notFound || (s.monthLocked && s.isEdit)) return BackDecision.LEAVE
@@ -1692,6 +2362,7 @@ class EditTransactionViewModel @Inject constructor(
     }
 
     private fun requiredFieldsValid(s: EditFormState): Boolean {
+        if (s.needsMethod) return false
         val amount = s.amountResult as? ExpressionResult.Valid ?: return false
         val draft = TransactionDraft(s.type, Money.toEditableText(amount.minor), s.account, s.toAccount, s.category)
         if (s.showLines) {
@@ -1722,7 +2393,8 @@ class EditTransactionViewModel @Inject constructor(
         if (id == 0L) return
         viewModelScope.launch {
             val removed = try {
-                transactions.delete(id)
+                // Deleting a repeating transaction's entry can bring its item back.
+                reminders.changingRules { transactions.delete(id) }
             } catch (e: IntegrityException) {
                 // An expense of a scanned or kept bill is not deleted on its own: the message says why.
                 userMessages.show(e.message ?: "This transaction can't be deleted")
@@ -1768,7 +2440,7 @@ class EditTransactionViewModel @Inject constructor(
         pauseResumeBusy = true
         viewModelScope.launch {
             try {
-                recurring.resume(id, todayProvider.today.value)
+                reminders.changingRules { recurring.resume(id, todayProvider.today.value) }
                 refreshRuleFacts(id)
                 userMessages.show("Resumed.")
             } catch (e: IntegrityException) {

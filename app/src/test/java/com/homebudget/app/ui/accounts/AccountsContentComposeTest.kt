@@ -52,6 +52,7 @@ class AccountsContentComposeTest {
     @get:Rule val compose = createComposeRule()
 
     private var added = 0
+    private var closed = 0
     private var openedGroup: AccountGroup? = null
     private var recorded: Long? = null
     private var edited: Long? = null
@@ -80,7 +81,7 @@ class AccountsContentComposeTest {
                         onAdd = { added++ },
                         onOpenAccount = {},
                         onOpenGroup = { openedGroup = it },
-                        onBack = {},
+                        onBack = { closed++ },
                         onEdit = { edited = it.account.id },
                         onUpdateValue = { valueFor = it.account.id },
                         onSetDefault = { defaulted = it },
@@ -94,6 +95,14 @@ class AccountsContentComposeTest {
                 }
             }
         }
+    }
+
+    /** Accounts is no longer a tab: its first page has Back too (A5). */
+    @Test
+    fun theFirstPageHasBack() {
+        show(sample, group = null)
+        compose.onNodeWithContentDescription("Back").performClick()
+        assertEquals(1, closed)
     }
 
     private val sample = AccountsUiState(
@@ -114,9 +123,10 @@ class AccountsContentComposeTest {
     fun mainScreenShowsTheTotalCardAndBothGroups() {
         show(sample, group = null)
         compose.onNodeWithText("Total balance").assertIsDisplayed()
-        compose.onNodeWithContentDescription("Bank Accounts, 3 accounts").assertIsDisplayed()
-        compose.onNodeWithContentDescription("Credit Cards, 2 cards").assertIsDisplayed()
-        compose.onNodeWithContentDescription("Credit Cards, 2 cards").performClick()
+        compose.onNodeWithContentDescription("Bank Accounts, 3 accounts", substring = true).assertIsDisplayed()
+        // One card owes 8,200, the other is 600 in credit.
+        compose.onNodeWithContentDescription("owed", substring = true).assertIsDisplayed()
+        compose.onNodeWithContentDescription("Credit Cards, 2 cards", substring = true).performClick()
         assertEquals(AccountGroup.CARDS, openedGroup)
     }
 
@@ -125,8 +135,8 @@ class AccountsContentComposeTest {
         show(AccountsUiState(loading = false), group = null)
         compose.onNodeWithContentDescription("Bank Accounts, 0 accounts").assertIsDisplayed()
         compose.onNodeWithContentDescription("Credit Cards, 0 cards").assertIsDisplayed()
-        compose.onNodeWithText("No accounts yet").assertIsDisplayed()
-        compose.onNodeWithText("No cards yet").assertIsDisplayed()
+        compose.onNodeWithText("0 accounts").assertIsDisplayed()
+        compose.onNodeWithText("0 cards").assertIsDisplayed()
         compose.onAllNodesWithContentDescription("Add account").assertCountEquals(1)
         compose.onNodeWithTag("addAccountPlus").performClick()
         assertEquals(1, added)
@@ -198,9 +208,10 @@ class AccountsContentComposeTest {
     @Test
     fun largestFontKeepsTheGroupRowsAndTheirCountVisible() {
         show(sample, group = null, fontScale = 2f)
-        compose.onNodeWithContentDescription("Bank Accounts, 3 accounts").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Bank Accounts, 3 accounts", substring = true).assertIsDisplayed()
         compose.onNodeWithText("3 accounts").assertExists()
-        compose.onNodeWithContentDescription("Credit Cards, 2 cards").assertIsDisplayed()
+        compose.onNodeWithText("₹3,000.00").assertExists()
+        compose.onNodeWithContentDescription("Credit Cards, 2 cards", substring = true).assertIsDisplayed()
     }
 
     @Test
@@ -222,7 +233,7 @@ class AccountsContentComposeTest {
         assertTrue(use.copy(label = "").summary().startsWith("Repeating entry"))
     }
 
-    // ---- A10.2: the help icon beside Include in total ----
+    // ---- A10.2: the help icon beside Include in total balance ----
 
     private lateinit var db: AppDatabase
 
@@ -261,8 +272,8 @@ class AccountsContentComposeTest {
             }
         }
 
-        compose.onNodeWithContentDescription("Help: Include in total").assertIsDisplayed()
-        compose.onNodeWithContentDescription("Help: Include in total").performClick()
+        compose.onNodeWithContentDescription("Help: Include in total balance").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Help: Include in total balance").performClick()
         compose.onNodeWithTag("helpSheetTitle").assertIsDisplayed()
         compose.onNodeWithTag("helpSheetClose").performClick()
         compose.waitForIdle()

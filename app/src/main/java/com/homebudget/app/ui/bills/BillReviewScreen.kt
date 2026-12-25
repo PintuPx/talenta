@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Rotate90DegreesCw
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -86,6 +87,12 @@ import androidx.compose.ui.text.input.ImeAction
 import com.homebudget.app.ui.common.AmountField
 import com.homebudget.app.ui.common.ItemSheet
 import com.homebudget.app.ui.common.ItemSheetState
+import com.homebudget.app.ui.common.LineStockActions
+import com.homebudget.app.ui.common.LineStockSheetPart
+import com.homebudget.app.ui.common.StockFormEvent
+import com.homebudget.app.ui.common.StockMarkLine
+import com.homebudget.app.ui.common.TakeOffDialog
+import com.homebudget.app.domain.inventory.StockMark
 import com.homebudget.app.ui.common.itemIconDescription
 import com.homebudget.app.ui.common.itemSheetTitle
 import com.homebudget.app.ui.common.quantitySuffix
@@ -114,6 +121,10 @@ import com.homebudget.app.data.bill.BillImageStore
 import com.homebudget.app.data.bill.BillRepository
 import com.homebudget.app.domain.money.ExpressionResult
 import com.homebudget.app.domain.finance.MissedItemResult
+import com.homebudget.app.ui.common.AccountMethodField
+import com.homebudget.app.ui.common.PurposeField
+import com.homebudget.app.ui.common.methodMark
+import com.homebudget.app.ui.common.storedChoiceOf
 import com.homebudget.app.ui.edit.missedReasonText
 import com.homebudget.app.domain.model.Category
 import com.homebudget.app.domain.model.CategoryKind
@@ -123,7 +134,6 @@ import com.homebudget.app.domain.bill.SensitiveInfo
 import com.homebudget.app.ui.common.CategoryBadge
 import com.homebudget.app.ui.common.CategoryIcons
 import com.homebudget.app.ui.common.CategoryPanel
-import com.homebudget.app.ui.common.ChoiceDialog
 import com.homebudget.app.ui.common.ConfirmDialog
 import com.homebudget.app.ui.common.DateFormats
 import com.homebudget.app.ui.common.EmptyState
@@ -136,8 +146,11 @@ import java.time.Instant
 import java.time.LocalTime
 import java.time.ZoneOffset
 
+/** Reading the photo of an approved bill again only adds lines (see the view model). */
+private const val APPROVED_READ_NOTE =
+    "New lines are added as left out. Your lines, the date and the total stay as they are."
+
 private sealed interface ReviewDialog {
-    data object Account : ReviewDialog
     data object Date : ReviewDialog
     data object Time : ReviewDialog
     data class Category(val lineKey: Long) : ReviewDialog
@@ -149,6 +162,7 @@ private sealed interface ReviewDialog {
     data class BillText(val selectedItemKey: Long?) : ReviewDialog
     data object KeepUntilDate : ReviewDialog
     data object StopKeeping : ReviewDialog
+    data object Rotate : ReviewDialog
 }
 
 /** Keeps the open dialog across rotation and process death as short text (a line is named by its stable key). */
@@ -156,7 +170,6 @@ private val ReviewDialogSaver = Saver<ReviewDialog?, String>(
     save = { d ->
         when (d) {
             null -> ""
-            ReviewDialog.Account -> "Account"
             ReviewDialog.Date -> "Date"
             ReviewDialog.Time -> "Time"
             is ReviewDialog.Category -> "Category:${d.lineKey}"
@@ -168,12 +181,12 @@ private val ReviewDialogSaver = Saver<ReviewDialog?, String>(
             is ReviewDialog.BillText -> "BillText:${d.selectedItemKey ?: ""}"
             ReviewDialog.KeepUntilDate -> "KeepUntilDate"
             ReviewDialog.StopKeeping -> "StopKeeping"
+            ReviewDialog.Rotate -> "Rotate"
         }
     },
     restore = { text ->
         val (name, arg) = text.substringBefore(':') to text.substringAfter(':', "")
         when (name) {
-            "Account" -> ReviewDialog.Account
             "Date" -> ReviewDialog.Date
             "Time" -> ReviewDialog.Time
             "Category" -> arg.toLongOrNull()?.let { ReviewDialog.Category(it) }
@@ -185,6 +198,7 @@ private val ReviewDialogSaver = Saver<ReviewDialog?, String>(
             "BillText" -> ReviewDialog.BillText(arg.toLongOrNull())
             "KeepUntilDate" -> ReviewDialog.KeepUntilDate
             "StopKeeping" -> ReviewDialog.StopKeeping
+            "Rotate" -> ReviewDialog.Rotate
             else -> null
         }
     },
@@ -201,11 +215,19 @@ fun BillReviewScreen(
     vm: BillReviewViewModel = hiltViewModel(),
     /** Leaving without the bill having changed; [onDone] is for a bill that was saved, approved or deleted. */
     onClose: () -> Unit = onDone,
+    /** Set stock or Add stock item for a line; the new item comes back in [addedStockItem]. */
+    onStockScreen: (StockFormEvent) -> Unit = {},
+    addedStockItem: String? = null,
+    onAddedStockItemHandled: () -> Unit = {},
 ) {
     val state by vm.state.collectAsStateWithLifecycle()
     var dialog by rememberSaveable(stateSaver = ReviewDialogSaver) { mutableStateOf<ReviewDialog?>(null) }
     val focusManager = LocalFocusManager.current
     LaunchedEffect(vm) { vm.done.collect { onDone() } }
+    LaunchedEffect(vm) { vm.stockScreens.collect { onStockScreen(it) } }
+    LaunchedEffect(addedStockItem) {
+        addedStockItem?.let { vm.onStockItemAdded(it); onAddedStockItemHandled() }
+    }
     LaunchedEffect(createdCategoryId) {
         createdCategoryId?.let { vm.onCategoryCreated(it); onCreatedCategoryHandled() }
     }
@@ -248,14 +270,6 @@ fun BillReviewScreen(
     }
 
     when (val d = dialog) {
-        ReviewDialog.Account -> ChoiceDialog(
-            title = "Paid from",
-            options = state.selectableAccounts,
-            selected = state.account,
-            label = { it.name },
-            onSelect = { vm.setAccount(it.id); dialog = null },
-            onDismiss = { dialog = null },
-        )
         ReviewDialog.Date -> ReviewDatePicker(state.date, onPick = vm::setDate, onDismiss = { dialog = null })
         ReviewDialog.KeepUntilDate -> ReviewDatePicker(
             state.keepUntil ?: state.date.plusYears(KEEP_YEARS), onPick = vm::setKeepUntil, onDismiss = { dialog = null },
@@ -321,10 +335,20 @@ fun BillReviewScreen(
         )
         ReviewDialog.ReRead -> ConfirmDialog(
             title = "Read the bill again?",
-            message = "The current line items will be replaced by what is read from the photo.",
+            message = if (state.isPosted) APPROVED_READ_NOTE else
+                "The current line items will be replaced by what is read from the photo.",
             confirmLabel = "Read again",
             destructive = false,
             onConfirm = { dialog = null; vm.readText() },
+            onDismiss = { dialog = null },
+        )
+        ReviewDialog.Rotate -> ConfirmDialog(
+            title = "Rotate and read again?",
+            message = if (state.isPosted) "The photo is turned a quarter turn and read again. $APPROVED_READ_NOTE" else
+                "The photo is turned a quarter turn and read again. Your line items may be replaced by what is read.",
+            confirmLabel = "Rotate",
+            destructive = false,
+            onConfirm = { dialog = null; vm.rotatePhoto() },
             onDismiss = { dialog = null },
         )
         ReviewDialog.Discard -> AlertDialog(
@@ -343,7 +367,7 @@ fun BillReviewScreen(
                 }
             },
         )
-        ReviewDialog.Photo -> state.imageFile?.let { PhotoViewer(it, vm.images) { dialog = null } }
+        ReviewDialog.Photo -> state.imageFile?.let { PhotoViewer(it, state.photoVersion, vm.images) { dialog = null } }
         is ReviewDialog.BillText -> {
             val text = state.ocrText
             if (text.isNullOrBlank()) {
@@ -364,6 +388,21 @@ fun BillReviewScreen(
     }
 
     if (state.missedItemDialog) BillMissedItemDialog(state, vm)
+
+    state.takeOffOffer?.let { TakeOffDialog(it, onYes = vm::takeBoughtItemsOff, onNo = vm::keepListAsItIs) }
+
+    state.stockQuestion?.let { question ->
+        BillStockQuestionDialog(
+            lines = question.lines,
+            ticked = question.ticked,
+            onToggle = vm::toggleStockLine,
+            onSelectNone = vm::selectNoStockLines,
+            onSelectAll = vm::selectAllStockLines,
+            onAdd = vm::addToStockAndSave,
+            onSkip = vm::saveWithoutAdding,
+            onDismiss = vm::dismissStockQuestion,
+        )
+    }
 
     state.pendingCategoryChange?.let { change ->
         val learnedGroup = state.categoriesById[change.learnedCategoryId]?.name ?: "another group"
@@ -504,8 +543,18 @@ private fun ReviewContent(state: BillReviewState, vm: BillReviewViewModel, onDia
             initial = ItemSheetState.forLine(line.amountText, line.quantityMilli, line.unit, state.fractionDigits),
             currencySymbol = state.currencySymbol,
             readOnly = false,
-            onDismiss = { sheetKey = null },
-            onDone = { vm.applyItemSheet(line.key, it); sheetKey = null },
+            onDismiss = { sheetKey = null; vm.onItemSheetClosed() },
+            onDone = { vm.applyItemSheet(line.key, it); sheetKey = null; vm.onItemSheetClosed() },
+            stock = {
+                LineStockSheetPart(
+                    line.key.toString(), state.stock,
+                    LineStockActions(
+                        onAddToStock = vm::addLineToStock, onChoose = vm::chooseStockItem, onNotStock = vm::notAStockItem,
+                        onLoadChoices = vm::loadStockChoices, onSheetClosed = vm::onItemSheetClosed,
+                    ),
+                    readOnly = state.stock.monthClosed,
+                )
+            },
         )
     }
     Column(modifier.imePadding()) {
@@ -516,6 +565,8 @@ private fun ReviewContent(state: BillReviewState, vm: BillReviewViewModel, onDia
     ) {
         item { PhotoCard(state, vm.images, onOpenPhoto = { onDialog(ReviewDialog.Photo) }, onRead = {
             if (state.lines.isEmpty()) vm.readText() else onDialog(ReviewDialog.ReRead)
+        }, onRotate = {
+            if (state.userEdited) onDialog(ReviewDialog.Rotate) else vm.rotatePhoto()
         }) }
 
         if (state.sensitiveKinds.isNotEmpty()) {
@@ -584,10 +635,17 @@ private fun ReviewContent(state: BillReviewState, vm: BillReviewViewModel, onDia
                     )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
-                    SelectField(
-                        label = "Paid from", value = state.account?.name ?: "", onClick = { onDialog(ReviewDialog.Account) },
-                        leading = state.account?.let { a -> { Icon(a.type.icon(), contentDescription = null) } },
-                        error = if (state.showProblems && state.accountId == null) "Required" else null,
+                    AccountMethodField(
+                        label = "Paid from",
+                        groups = state.accountGroups,
+                        selectedAccount = state.account,
+                        selectedMethod = state.selectedMethod,
+                        selectedMark = methodMark(state.selectedMethod, state.accountId),
+                        storedChoice = storedChoiceOf(state.storedPair, state.allAccounts, state.paymentMethods),
+                        isRefund = false,
+                        error = if (!state.showProblems) null else if (state.accountId == null) "Required" else state.accountError,
+                        readOnlyReason = null,
+                        onPick = vm::pickAccount,
                         modifier = Modifier.weight(1.2f),
                     )
                     AmountField(
@@ -621,6 +679,17 @@ private fun ReviewContent(state: BillReviewState, vm: BillReviewViewModel, onDia
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                PurposeField(
+                    purposes = state.purposes,
+                    selectedId = state.purposeId,
+                    keptId = state.storedPurposeId,
+                    readOnlyReason = null,
+                    error = if (state.showProblems) state.purposeError else null,
+                    onSelect = vm::setPurpose,
+                    onCreate = vm::createPurpose,
+                    onMakeActive = vm::makePurposeActive,
+                    tag = "billPurpose",
+                )
                 KeepForWarranty(
                     state,
                     onToggle = { on ->
@@ -663,6 +732,8 @@ private fun ReviewContent(state: BillReviewState, vm: BillReviewViewModel, onDia
         itemsIndexed(state.lines, key = { _, line -> line.key }) { index, line ->
             LineCard(
                 line = line,
+                mark = state.stock.marks[line.key.toString()],
+                markReadOnly = state.stock.monthClosed,
                 lineNumber = index + 1,
                 onItemDetails = { sheetKey = line.key },
                 onAmountFocus = { vm.onAmountFocus(line.key) },
@@ -749,13 +820,20 @@ private fun KeepForWarranty(state: BillReviewState, onToggle: (Boolean) -> Unit,
 }
 
 @Composable
-private fun PhotoCard(state: BillReviewState, images: BillImageStore, onOpenPhoto: () -> Unit, onRead: () -> Unit) {
+private fun PhotoCard(
+    state: BillReviewState,
+    images: BillImageStore,
+    onOpenPhoto: () -> Unit,
+    onRead: () -> Unit,
+    onRotate: () -> Unit,
+) {
     if (state.imageFile == null) return
     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             BillThumbnail(
                 state.imageFile, images, 72,
                 Modifier.clickable(onClickLabel = "View bill photo", onClick = onOpenPhoto),
+                version = state.photoVersion,
             )
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (state.reading) {
@@ -774,6 +852,11 @@ private fun PhotoCard(state: BillReviewState, images: BillImageStore, onOpenPhot
                         Spacer(Modifier.size(6.dp))
                         Text(if (state.ocrText == null) "Read text" else "Read again")
                     }
+                    OutlinedButton(onClick = onRotate, enabled = !state.saving, modifier = Modifier.testTag("rotatePhoto")) {
+                        Icon(Icons.Filled.Rotate90DegreesCw, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.size(6.dp))
+                        Text("Rotate")
+                    }
                 }
             }
         }
@@ -784,6 +867,8 @@ private fun PhotoCard(state: BillReviewState, images: BillImageStore, onOpenPhot
 @Composable
 private fun LineCard(
     line: BillLineUi,
+    mark: StockMark?,
+    markReadOnly: Boolean,
     lineNumber: Int,
     onItemDetails: () -> Unit,
     onAmountFocus: () -> Unit,
@@ -888,6 +973,7 @@ private fun LineCard(
             if (!line.included) {
                 Text("Excluded: this line will not be added", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(start = 16.dp, top = 4.dp))
             }
+            mark?.let { StockMarkLine(it, onClick = onItemDetails, modifier = Modifier.padding(start = 16.dp), readOnly = markReadOnly) }
         }
     }
 }
@@ -1084,14 +1170,14 @@ private fun ActionBar(state: BillReviewState, vm: BillReviewViewModel) {
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (!state.isPosted) {
-                OutlinedButton(onClick = { vm.saveDraft() }, enabled = !state.saving, modifier = Modifier.weight(1f).height(48.dp)) {
+                OutlinedButton(onClick = { vm.saveDraft() }, enabled = !state.saving && !state.changingPurpose, modifier = Modifier.weight(1f).height(48.dp)) {
                     Text("Save draft", maxLines = 1)
                 }
             }
             val n = state.postingCount
             Button(
                 onClick = vm::approve,
-                enabled = !state.saving && !state.reading,
+                enabled = !state.saving && !state.reading && !state.changingPurpose,
                 colors = ButtonDefaults.buttonColors(containerColor = fc.expense, contentColor = fc.onExpense),
                 modifier = Modifier.weight(if (state.isPosted) 1f else 1.4f).height(48.dp).testTag("approve"),
             ) {
@@ -1110,8 +1196,8 @@ private fun ActionBar(state: BillReviewState, vm: BillReviewViewModel) {
 
 /** Full-screen bill photo with pinch-to-zoom and pan. */
 @Composable
-private fun PhotoViewer(imageFile: String, images: BillImageStore, onClose: () -> Unit) {
-    val bitmap by produceState<ImageBitmap?>(null, imageFile) {
+private fun PhotoViewer(imageFile: String, version: Int, images: BillImageStore, onClose: () -> Unit) {
+    val bitmap by produceState<ImageBitmap?>(null, imageFile, version) {
         value = images.loadBitmap(imageFile, BillImageStore.MAX_EDGE)?.asImageBitmap()
     }
     var scale by remember { mutableFloatStateOf(1f) }

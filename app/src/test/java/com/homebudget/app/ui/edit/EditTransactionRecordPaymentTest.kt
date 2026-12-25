@@ -2,6 +2,7 @@ package com.homebudget.app.ui.edit
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.homebudget.app.data.settings.Space
+import com.homebudget.app.domain.finance.CardPaymentType
 import com.homebudget.app.domain.model.AccountType
 import com.homebudget.app.domain.model.BillingCycle
 import com.homebudget.app.domain.model.CardDetails
@@ -75,16 +76,16 @@ class EditTransactionRecordPaymentTest {
     }
 
     @Test
-    fun fullOutstandingFillsTheOwedAmountAndDoesNothingAtZero() {
+    fun fullOutstandingSuggestsTheOwedAmountAndNothingAtZero() {
         val vm = openPayment()
-        vm.fillFullOutstanding()
+        vm.setPaymentType(CardPaymentType.FULL_OUTSTANDING)
         assertEquals(Money.toEditableText(845_000), vm.state.value.amountText)
 
         val paid = kit.account("Fake paid card", AccountType.CREDIT_CARD, opening = 0)
         val zero = kit.open(kit.handle(cardPaymentFor = paid))
         assertTrue(kit.waitUntil { zero.state.value.balances.containsKey(paid) })
         assertEquals(0L, zero.state.value.cardOwed)
-        zero.fillFullOutstanding()
+        zero.setPaymentType(CardPaymentType.FULL_OUTSTANDING)
         assertEquals("", zero.state.value.amountText)
     }
 
@@ -136,6 +137,7 @@ class EditTransactionRecordPaymentTest {
         val h = kit.handle(cardPaymentFor = card)
         val first = kit.open(h)
         first.setAmount("12")
+        first.flushDraft() // the screen's call when it pauses
         val again = kit.open(h)
         assertTrue(again.state.value.isCardPayment)
         assertEquals("12", again.state.value.amountText)
@@ -210,7 +212,9 @@ class EditTransactionRecordPaymentTest {
         vm.setDate(LocalDate.of(2026, 10, 5))
         vm.save()
         assertTrue(kit.waitUntil { vm.state.value.generalError != null })
-        assertFalse(vm.state.value.saving)
+        // The button comes back just after the message, on another thread.
+        assertTrue(kit.waitUntil { !vm.state.value.saving })
+        assertTrue(vm.state.value.generalError != null)
         assertTrue(kit.allTransactions().isEmpty())
     }
 }

@@ -44,10 +44,10 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.homebudget.app.FeatureFlags
 import com.homebudget.app.domain.model.Account
 import com.homebudget.app.domain.model.AccountType
 import com.homebudget.app.domain.money.AmountExpression
+import com.homebudget.app.ui.accounts.accountTypeChoices
 import com.homebudget.app.ui.common.AmountField
 import com.homebudget.app.ui.common.AmountOperatorRow
 import com.homebudget.app.ui.common.AmountOperatorRowUnderField
@@ -308,7 +308,7 @@ internal fun CardSetupContent(state: CardSetupUiState, actions: CardSetupActions
     if (pickType) {
         ChoiceDialog(
             title = "Account type",
-            options = AccountType.entries.filter { FeatureFlags.INVESTMENTS || it != AccountType.INVESTMENT },
+            options = accountTypeChoices(AccountType.CREDIT_CARD),
             selected = AccountType.CREDIT_CARD,
             label = { it.label() },
             onSelect = { t -> pickType = false; actions.changeType(t) },

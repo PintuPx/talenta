@@ -121,7 +121,7 @@ class FamilyMembersRestoreComposeTest : RestoreComposeBase() {
     @Test
     fun theMakeInactiveQuestionForAMemberSurvivesRecreation() {
         runBlocking { repos.expenseFamily.addPerson("Fake Person A") }
-        val vm = viewModels.track(ExpenseFamilyMembersViewModel(repos.expenseFamily, UserMessages(), repos.recurring()))
+        val vm = viewModels.track(ExpenseFamilyMembersViewModel(repos.expenseFamily, UserMessages(), repos.recurring(), androidx.lifecycle.SavedStateHandle()))
         val restoration = StateRestorationTester(compose)
         restoration.setContent { AppTheme { ExpenseFamilyMembersScreen(onBack = {}, viewModel = vm) } }
 
@@ -137,7 +137,7 @@ class FamilyMembersRestoreComposeTest : RestoreComposeBase() {
     @Test
     fun theMakeInactiveQuestionForATagSurvivesRecreation() {
         runBlocking { repos.expenseFamily.addTag("Fake Tag") }
-        val vm = viewModels.track(ExpenseFamilyMembersViewModel(repos.expenseFamily, UserMessages(), repos.recurring()))
+        val vm = viewModels.track(ExpenseFamilyMembersViewModel(repos.expenseFamily, UserMessages(), repos.recurring(), androidx.lifecycle.SavedStateHandle()))
         val restoration = StateRestorationTester(compose)
         restoration.setContent { AppTheme { ExpenseFamilyMembersScreen(onBack = {}, viewModel = vm) } }
 
@@ -166,7 +166,7 @@ class ReportsRestoreComposeTest : RestoreComposeBase() {
             override suspend fun delete(target: String) {}
         }
         val vm = viewModels.track(ReportsViewModel(
-            repos.transactions(), repos.accounts(), repos.categories(), PurchaseRepository(db), settings,
+            repos.transactions(), repos.accounts(), repos.categories(), PurchaseRepository(db), repos.paymentMethods(), settings,
             noStorage, UserMessages(), repos.expenseFamily, SharedSpaceProvider, androidx.lifecycle.SavedStateHandle(),
         ))
         val restoration = StateRestorationTester(compose)

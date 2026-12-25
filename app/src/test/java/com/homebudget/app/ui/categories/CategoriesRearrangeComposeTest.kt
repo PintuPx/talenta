@@ -18,6 +18,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.homebudget.app.domain.model.Category
 import com.homebudget.app.domain.model.CategoryKind
 import com.homebudget.app.ui.theme.AppTheme
+import com.homebudget.app.ui.common.movedItem
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test

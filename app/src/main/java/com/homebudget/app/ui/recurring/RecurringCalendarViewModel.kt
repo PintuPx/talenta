@@ -7,23 +7,31 @@ import com.homebudget.app.data.repository.AccountRepository
 import com.homebudget.app.data.repository.CategoryRepository
 import com.homebudget.app.data.repository.IntegrityException
 import com.homebudget.app.data.repository.RecurringRepository
+import com.homebudget.app.data.repository.CycleReminder
+import com.homebudget.app.data.repository.ReminderRepository
+import com.homebudget.app.data.settings.Space
 import com.homebudget.app.data.settings.SpaceProvider
 import com.homebudget.app.data.time.TodayProvider
 import com.homebudget.app.domain.family.ExpenseFamilyRepository
 import com.homebudget.app.domain.model.Account
 import com.homebudget.app.domain.model.Category
+import com.homebudget.app.domain.model.TransactionType
 import com.homebudget.app.domain.recurring.CalendarGroup
 import com.homebudget.app.domain.recurring.CalendarGroupKind
 import com.homebudget.app.domain.recurring.CalendarItem
 import com.homebudget.app.domain.recurring.CalendarRanges
 import com.homebudget.app.domain.recurring.CalendarView
-import com.homebudget.app.domain.recurring.DotKind
+import com.homebudget.app.domain.recurring.DayMark
 import com.homebudget.app.domain.recurring.RuleFacts
+import com.homebudget.app.domain.recurring.SnoozeOption
+import com.homebudget.app.reminder.ReminderRunner
 import com.homebudget.app.ui.common.UserMessages
+import com.homebudget.app.ui.navigation.CycleToOpen
 import com.homebudget.app.ui.navigation.NavigationRequest
 import com.homebudget.app.ui.navigation.NavigationRequests
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -31,9 +39,12 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -53,8 +64,8 @@ data class CalendarUiState(
     val view: CalendarView = CalendarView.UPCOMING,
     val heading: String = "",
     val headingSubtitle: String = "",
-    val dots: Map<LocalDate, DotKind> = emptyMap(),
-    val itemCounts: Map<LocalDate, Int> = emptyMap(),
+    /** The badges of [month]; a date without items has no entry. */
+    val marks: Map<LocalDate, DayMark> = emptyMap(),
     val groups: List<GroupUi> = emptyList(),
     val sheet: CycleSheetUi? = null,
 ) {
@@ -64,8 +75,8 @@ data class CalendarUiState(
 
 /**
  * The repeating calendar (row 256). Browsing only reads: selecting a date, changing the month, opening groups and the
- * sheet change view state, never data (acceptance 4). The only writes are Skip and Undo skip on the cycle sheet, each
- * through [RecurringRepository]. The selected date, month, opened groups and the open sheet live in
+ * sheet change view state, never data (acceptance 4). The only writes are Skip, Undo skip and Snooze on the cycle
+ * sheet, each through a repository; a notification tap only opens details. The selected date, month, opened groups and the open sheet live in
  * [SavedStateHandle], so they survive recreation. No amounts, payees or notes are logged.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -75,18 +86,29 @@ class RecurringCalendarViewModel @Inject constructor(
     accounts: AccountRepository,
     categories: CategoryRepository,
     family: ExpenseFamilyRepository,
+    private val reminders: ReminderRepository,
+    private val reminderRunner: ReminderRunner,
     private val todayProvider: TodayProvider,
     spaceProvider: SpaceProvider,
     private val messages: UserMessages,
     private val saved: SavedStateHandle,
-    navigationRequests: NavigationRequests,
+    private val navigationRequests: NavigationRequests,
 ) : ViewModel() {
 
     init {
         // The start-up snackbar's Review and the upgrade notice open the calendar on today (M050-22, D3.7), also when
-        // it is already open on another date (launchSingleTop reuses it, so the arrival must move it).
+        // it is already open on another date (launchSingleTop reuses it, so the arrival must move it). A request for
+        // the calendar alone also closes open details; one for a tapped item leaves them to openRequestedCycle.
         viewModelScope.launch {
-            navigationRequests.requests.collect { if (it == NavigationRequest.RepeatingCalendar) goToToday() }
+            navigationRequests.requests.collect { request ->
+                when (request) {
+                    NavigationRequest.RepeatingCalendar -> {
+                        closeSheet()
+                        goToToday()
+                    }
+                    NavigationRequest.RepeatingCalendarItem -> goToToday()
+                }
+            }
         }
     }
 
@@ -104,8 +126,13 @@ class RecurringCalendarViewModel @Inject constructor(
 
     private val retryTick = MutableStateFlow(0)
 
-    private val source: StateFlow<Source> = combine(spaceProvider.current, retryTick) { space, _ -> space }
-        .flatMapLatest { space ->
+    /** The space and retry count whose data [source] last showed. Used only by the flow of [source]. */
+    @Volatile
+    private var loadedKey: Pair<Space, Int>? = null
+
+    private val source: StateFlow<Source> = combine(spaceProvider.current, retryTick) { space, tick -> space to tick }
+        .flatMapLatest { key ->
+            val space = key.first
             val today = todayProvider.today.value
             val ready: Flow<Source> = combine(
                 recurring.observeCalendar(space, today.minusYears(1), today.plusYears(2), today),
@@ -118,8 +145,17 @@ class RecurringCalendarViewModel @Inject constructor(
                     Lookups(accs.associateBy { it.id }, cats.associateBy { it.id }, people.associate { it.uid to it.name }),
                 )
             }
-            ready.onStart { emit(Source.Loading) }.catch { emit(Source.Failed) }
+            // Coming back after the flows stopped keeps the shown content while the same data loads again, so no
+            // loading circle and no lost scroll position. Another space or a retry shows loading.
+            ready.onEach { loadedKey = key }
+                .onStart { if (loadedKey != key) emit(Source.Loading) }
+                .catch {
+                    loadedKey = null
+                    emit(Source.Failed)
+                }
         }
+        // Years of cycles are worked out here, off the main thread.
+        .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), Source.Loading)
 
     private val selectedDay = saved.getStateFlow<Long?>(KEY_SELECTED, null)
@@ -139,7 +175,7 @@ class RecurringCalendarViewModel @Inject constructor(
         Browse(d, m, t, e)
     }
 
-    /** False for a Reviewer on shared repeating transactions (existing text, family flag off until 0.10.0). */
+    /** False for a Reviewer on shared repeating transactions (existing text, family flag off until 0.11.0). */
     private val canRecord: Flow<Boolean> = recurring.observeCanRecordDueInCurrentSpace().catch { emit(false) }
 
     private val sheet: Flow<CycleSheetUi?> = combine(sheetKey, source, todayProvider.today, canRecord) { k, s, t, c ->
@@ -150,12 +186,17 @@ class RecurringCalendarViewModel @Inject constructor(
         if (id == null || ready == null) {
             flowOf(null)
         } else {
-            recurring.cycleDetails(id.first, id.second, input.today)
-                .map { details ->
-                    details?.let {
-                        buildCycleSheet(it, ready.lookups.categories, ready.lookups.accounts, ready.lookups.people, input.canRecord)
-                    }
+            val reminder = reminders.observeCycleReminder(id.first, id.second, input.today)
+                .catch { emit(CycleReminder()) }
+            combine(recurring.cycleDetails(id.first, id.second, input.today), reminder) { details, r ->
+                details?.let {
+                    buildCycleSheet(it, ready.lookups.categories, ready.lookups.accounts, ready.lookups.people, input.canRecord)
+                        .copy(
+                            snoozeOptions = r.options,
+                            remindsAgain = r.snoozedUntil?.let { date -> CalendarText.remindsAgain(date, input.today) },
+                        )
                 }
+            }
                 .catch { emit(null) }
         }
     }
@@ -165,12 +206,45 @@ class RecurringCalendarViewModel @Inject constructor(
     /** A refused or failed sheet action, shown inside the sheet (the global snackbar is hidden behind it). */
     private val sheetError = MutableStateFlow<String?>(null)
 
-    val state: StateFlow<CalendarUiState> = combine(source, todayProvider.today, browse, sheet, sheetError) { src, today, b, sheetUi0, error ->
-        val sheetUi = sheetUi0?.copy(error = error)
-        val selected = b.selectedDay?.let(LocalDate::ofEpochDay) ?: today
-        val month = b.month?.let(YearMonth::parse) ?: YearMonth.from(selected)
-        buildState(src, today, selected, month, b, sheetUi)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), initialState())
+    /** The cycles (rule id to cycle) with a snoozed reminder waiting. */
+    private val snoozed: StateFlow<Set<Pair<Long, Int>>> =
+        combine(spaceProvider.current, todayProvider.today) { space, today -> space to today }
+            .flatMapLatest { (space, today) ->
+                reminders.observeSnoozed(space, today)
+                    .map { records -> records.mapTo(HashSet()) { it.ruleId to it.cycle }.toSet() }
+                    .catch { emit(emptySet()) }
+            }
+            .flowOn(Dispatchers.Default)
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
+
+    private val browsed = combine(browse, snoozed) { b, s -> b to s }
+
+    /** Built off the main thread: it works out every date of the shown ranges. */
+    val state: StateFlow<CalendarUiState> =
+        combine(source, todayProvider.today, browsed, sheet, sheetError) { src, today, (b, snoozedCycles), sheetUi0, error ->
+            val sheetUi = sheetUi0?.copy(error = error)
+            val selected = b.selectedDay?.let(LocalDate::ofEpochDay) ?: today
+            val month = b.month?.let(YearMonth::parse) ?: YearMonth.from(selected)
+            buildState(src, today, selected, month, b, sheetUi, snoozedCycles)
+        }
+            .flowOn(Dispatchers.Default)
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), initialState())
+
+    private class Marks(
+        val rules: List<RuleFacts>,
+        val month: YearMonth,
+        val today: LocalDate,
+        val byDate: Map<LocalDate, DayMark>,
+    )
+
+    @Volatile
+    private var lastMarks: Marks? = null
+
+    /** The badges of [month], worked out once for the same data, month and day, however often dates are tapped. */
+    private fun marksOf(rules: List<RuleFacts>, month: YearMonth, today: LocalDate): Map<LocalDate, DayMark> {
+        lastMarks?.let { if (it.rules === rules && it.month == month && it.today == today) return it.byDate }
+        return CalendarRanges.monthMarks(rules, month, today).also { lastMarks = Marks(rules, month, today, it) }
+    }
 
     private fun initialState(): CalendarUiState {
         val today = todayProvider.today.value
@@ -186,6 +260,7 @@ class RecurringCalendarViewModel @Inject constructor(
         month: YearMonth,
         b: Browse,
         sheetUi: CycleSheetUi?,
+        snoozedCycles: Set<Pair<Long, Int>>,
     ): CalendarUiState {
         val view = CalendarRanges.view(selected, today)
         val base = CalendarUiState(
@@ -202,26 +277,25 @@ class RecurringCalendarViewModel @Inject constructor(
             Source.Failed -> base.copy(phase = CalendarPhase.ERROR)
             is Source.Ready -> {
                 if (src.rules.isEmpty()) return base.copy(phase = CalendarPhase.EMPTY)
-                val dots = CalendarRanges.dots(src.rules, month, today)
-                val counts = LinkedHashMap<LocalDate, Int>()
-                for (day in 1..month.lengthOfMonth()) {
-                    val date = month.atDay(day)
-                    val n = CalendarRanges.itemsOn(src.rules, date, today).size
-                    if (n > 0) counts[date] = n
-                }
                 val groups = CalendarRanges.calendarGroups(src.rules, selected, today)
-                    .map { buildGroup(it, src.lookups, today, b) }
-                base.copy(phase = CalendarPhase.READY, dots = dots, itemCounts = counts, groups = groups)
+                    .map { buildGroup(it, src.lookups, today, b, snoozedCycles) }
+                base.copy(phase = CalendarPhase.READY, marks = marksOf(src.rules, month, today), groups = groups)
             }
         }
     }
 
-    private fun buildGroup(group: CalendarGroup, lookups: Lookups, today: LocalDate, b: Browse): GroupUi {
+    private fun buildGroup(
+        group: CalendarGroup,
+        lookups: Lookups,
+        today: LocalDate,
+        b: Browse,
+        snoozedCycles: Set<Pair<Long, Int>>,
+    ): GroupUi {
         val kind = group.range.kind
         val expanded = (kind in DEFAULT_EXPANDED) != (kind.name in b.toggled)
-        val itemRows = group.items.map { toItemRow(it, lookups, today, group.showsTimeLabels) }
+        val itemRows = group.items.map { toItemRow(it, lookups, today, group.showsTimeLabels, snoozedCycles) }
         val rows: List<CalendarRowUi> = if (kind == CalendarGroupKind.OVERDUE) {
-            // Several overdue cycles of one rule are one row "N overdue", oldest first (D3.12); the group keeps item order.
+            // Several overdue cycles of one rule are one row "N overdue" ("N late" for income), oldest first (D3.12); the group keeps item order.
             val byRule = LinkedHashMap<Long, MutableList<ItemRow>>()
             for (row in itemRows) byRule.getOrPut(row.ruleId) { ArrayList() } += row
             byRule.values.map { list -> if (list.size == 1) list.first() else fold(list, ruleOpen = list.first().ruleId.toString() in b.expandedRules) }
@@ -240,11 +314,12 @@ class RecurringCalendarViewModel @Inject constructor(
 
     private fun fold(list: List<ItemRow>, ruleOpen: Boolean): FoldedRow {
         val first = list.first()
+        val income = first.type == TransactionType.INCOME
         val fixed = list.map { (it.amount as? AmountDisplay.Exact)?.minor }
         val amount = if (fixed.all { it != null && it == fixed.first() }) {
             AmountDisplay.Multiple(list.size, fixed.first()!!)
         } else {
-            AmountDisplay.Count(list.size)
+            AmountDisplay.Count(list.size, late = income)
         }
         return FoldedRow(
             key = "fold:${first.ruleId}",
@@ -255,14 +330,22 @@ class RecurringCalendarViewModel @Inject constructor(
             type = first.type,
             status = first.status,
             amount = amount,
-            dateLine = "${list.size} overdue · oldest ${first.dateLine.substringBefore(" · ").removePrefix("Due ")}",
+            dateLine = "${list.size} ${if (income) "late" else "overdue"} · oldest " +
+                first.dateLine.substringBefore(" · ").removePrefix("Due "),
             count = list.size,
             expanded = ruleOpen,
             subs = list,
+            snoozed = list.any { it.snoozed },
         )
     }
 
-    private fun toItemRow(item: CalendarItem, lookups: Lookups, today: LocalDate, timeLabels: Boolean): ItemRow {
+    private fun toItemRow(
+        item: CalendarItem,
+        lookups: Lookups,
+        today: LocalDate,
+        timeLabels: Boolean,
+        snoozedCycles: Set<Pair<Long, Int>>,
+    ): ItemRow {
         val v = item.version
         val category = v.categoryId?.let { lookups.categories[it] }
         val paidOn = item.linked?.date
@@ -279,11 +362,12 @@ class RecurringCalendarViewModel @Inject constructor(
             status = item.status,
             amount = CalendarText.amountOf(v, item.linked?.amount),
             dateLine = if (item.cycle == null) {
-                "Paid " + CalendarText.rowDate(item.due, today)
+                (if (v.type == TransactionType.INCOME) "Received " else "Paid ") + CalendarText.rowDate(item.due, today)
             } else {
                 CalendarText.dateLine(item.due, item.billDate, item.status, v.type, v, paidOn, today)
             },
             timeLabel = if (timeLabels) CalendarRanges.timeLabel(item.due, today) else null,
+            snoozed = item.cycle?.let { (item.ruleId to it) in snoozedCycles } == true,
         )
     }
 
@@ -341,22 +425,53 @@ class RecurringCalendarViewModel @Inject constructor(
         saved[KEY_SHEET] = null
     }
 
-    // ---- The only writes: Skip and Undo skip (no money). ----
+    // ---- A tapped notification. ----
+
+    /** The item a tapped notification asked for, until [openRequestedCycle] takes it. */
+    val requestedCycle: StateFlow<CycleToOpen?> get() = navigationRequests.cycleToOpen
+
+    /**
+     * Takes the requested item once and opens its details over the calendar on today. An item that doesn't exist or
+     * isn't shown in this space leaves the calendar on today, without a message.
+     */
+    fun openRequestedCycle() {
+        val request = navigationRequests.takeCycleToOpen() ?: return
+        closeSheet()
+        goToToday()
+        viewModelScope.launch {
+            val shown = try {
+                recurring.cycleDetails(request.ruleId, request.cycle, todayProvider.today.value).first() != null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                false
+            }
+            if (shown) openSheet(request.ruleId, request.cycle)
+        }
+    }
+
+    // ---- The only writes: Skip, Undo skip and Snooze (no money). ----
 
     private var acting = false
 
     fun skip(ruleId: Long, cycle: Int) = act { recurring.skip(ruleId, cycle) }
 
-    fun undoSkip(ruleId: Long, cycle: Int) = act { recurring.undoSkip(ruleId, cycle) }
+    /** Undo skip can bring back a reminder of today, so what was due before is dealt with first. */
+    fun undoSkip(ruleId: Long, cycle: Int) = act { reminderRunner.changingRules { recurring.undoSkip(ruleId, cycle) } }
 
-    private fun act(block: suspend () -> Unit) {
+    /** The details stay open and show when the reminder comes again. */
+    fun snooze(ruleId: Long, cycle: Int, option: SnoozeOption) = act(closes = false) {
+        reminders.snooze(ruleId, cycle, option, todayProvider.today.value)
+    }
+
+    private fun act(closes: Boolean = true, block: suspend () -> Unit) {
         if (acting) return
         acting = true
         sheetError.value = null
         viewModelScope.launch {
             try {
                 block()
-                closeSheet()
+                if (closes) closeSheet()
             } catch (e: IntegrityException) {
                 sheetError.value = e.message ?: "This could not be saved."
             } catch (e: CancellationException) {

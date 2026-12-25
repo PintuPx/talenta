@@ -19,7 +19,7 @@ import com.homebudget.app.domain.model.TransactionType
 import com.homebudget.app.domain.recurring.CalendarGroupKind
 import com.homebudget.app.domain.recurring.CalendarView
 import com.homebudget.app.domain.recurring.CycleStatus
-import com.homebudget.app.domain.recurring.DotKind
+import com.homebudget.app.domain.recurring.DayMark
 import com.homebudget.app.ui.theme.AppTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -68,7 +68,7 @@ class RepeatingCalendarComposeTest {
             phase = CalendarPhase.READY, today = today, selected = selected, month = YearMonth.of(2026, 12), view = view,
             heading = CalendarText.heading(view, selected, java.util.Locale.ENGLISH),
             headingSubtitle = CalendarText.headingSubtitle(view, today, java.util.Locale.ENGLISH),
-            dots = mapOf(tenth to DotKind.ITEMS), itemCounts = mapOf(tenth to 1), groups = groups, sheet = sheet,
+            marks = mapOf(tenth to DayMark(1, CycleStatus.OVERDUE)), groups = groups, sheet = sheet,
         )
     }
 
@@ -127,7 +127,7 @@ class RepeatingCalendarComposeTest {
         compose.onNodeWithText("History view").assertIsDisplayed()
         compose.onNodeWithText("Nothing on this date.").assertIsDisplayed()
         compose.onNodeWithTag("day_2026-12-13").assertContentDescriptionEquals("Sunday 13 December, today")
-        compose.onNodeWithTag("day_2026-12-10").assertContentDescriptionEquals("Thursday 10 December, selected, 1 item")
+        compose.onNodeWithTag("day_2026-12-10").assertContentDescriptionEquals("Thursday 10 December, selected, 1 repeating item, overdue")
     }
 
     @Test
@@ -204,16 +204,9 @@ class RepeatingCalendarComposeTest {
         show(ready(sampleGroups))
         compose.onNodeWithContentDescription("Help: Status labels").assertIsDisplayed().performClick()
         compose.onNodeWithTag("helpSheetTitle").assertIsDisplayed()
-        val body = compose.onNodeWithTag("helpSheetBody")
         for (word in listOf("Forecast", "Open", "Overdue", "Paid", "Skipped", "Paused")) {
-            body.assertTextContainsWord(word)
+            compose.onNodeWithTag("helpStatusRow_$word").assertExists()
         }
-    }
-
-    private fun androidx.compose.ui.test.SemanticsNodeInteraction.assertTextContainsWord(word: String) {
-        val texts = fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.Text]
-            .joinToString("") { it.text }
-        assertTrue("help text lists $word", texts.contains(word))
     }
 
     // ---- sizes ----

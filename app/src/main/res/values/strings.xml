@@ -1,42 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="wallet_widget_description">Shows how much of this month\'s budget is left.</string>
-
-    <!-- Core Help (0.5.0, M050-26): one title and one text per help ID. Name = help_<id with dots as underscores>_title / _text. -->
-    <string name="help_repeating_when_due_title">When due</string>
-    <string name="help_repeating_when_due_text">Ask me first: on the due date the entry waits for you to add it. Nothing is added on its own.\n\nAutomatically add: the app adds the entry on its due date, once. If more than one date is due, it asks you instead.</string>
-    <string name="help_repeating_amount_mode_title">Fixed / Variable</string>
-    <string name="help_repeating_amount_mode_text">Fixed: the same amount every time.\n\nVariable: the amount changes, for example a power bill. You type it each time; the estimate only fills the box first.</string>
-    <string name="help_repeating_bill_date_title">Bill date</string>
-    <string name="help_repeating_bill_date_text">How many days before the due date the bill usually arrives. Before that day the entry shows as Forecast; from it, as Open until it is due.</string>
-    <string name="help_card_balance_date_title">Balance date</string>
-    <string name="help_card_balance_date_text">The day your opening debt was correct. Card entries dated before it may already be inside that debt, so the app warns you when you add one.</string>
-    <string name="help_card_statement_day_title">Statement day</string>
-    <string name="help_card_statement_day_text">The day of the month your card statement is made. In shorter months, the last day of the month is used.</string>
-    <string name="help_card_due_after_title">Payment due after</string>
-    <string name="help_card_due_after_text">How many days after the statement the payment is due, from 0 to 60. Talenta uses it to show the next due date. Leave both empty if you don\'t want due dates.</string>
-    <string name="help_accounts_include_in_total_title">Include in total</string>
-    <string name="help_accounts_include_in_total_text">When on, this account\'s balance counts in Total balance. Turn it off for accounts you only want to watch.</string>
-    <string name="help_payment_full_outstanding_title">Full outstanding</string>
-    <string name="help_payment_full_outstanding_text">Fills the amount with everything owed on the card today. You can still change it before saving.</string>
-    <string name="help_settings_private_mode_title">Private mode</string>
-    <string name="help_settings_private_mode_text">Private mode shows only this phone\'s private data, excludes it from shared totals and blocks screenshots. It turns off when you leave Talenta.</string>
-    <string name="help_calendar_status_title">Status labels</string>
-    <string name="help_calendar_status_text">Forecast: not due yet\nOpen: due now\nOverdue: past its due date and not paid\nPaid: an entry was saved for it\nSkipped: you skipped this date\nPaused: inside a pause, nothing is owed</string>
-    <string name="help_expense_refund_title">Refunds</string>
-    <string name="help_expense_refund_text">Money returned to you for a purchase. It increases the account balance and reduces spending in this group.</string>
-    <string name="help_accounts_credit_card_title">Credit card accounts</string>
-    <string name="help_accounts_credit_card_text">A credit card account tracks what you owe. You can set an optional credit limit and the amount owed when you started, with its Balance date.\n\nPurchases on the card add to what you owe. Statement day and Payment due after are optional and give the next due date.</string>
-    <string name="help_accounts_record_payment_title">Record payment</string>
-    <string name="help_accounts_record_payment_text">Use Record payment on a card to pay it from a Cash, Savings, Current or Other account. It is saved as a transfer: the paying account goes down and the amount owed on the card goes down.\n\nIt is not counted as an expense, because the card purchases were already counted.</string>
-    <string name="help_transactions_move_private_shared_title">Make private / Move to shared</string>
-    <string name="help_transactions_move_private_shared_text">In a saved transaction, the ⋮ menu offers Make private or Move to shared. A private entry shows only in Private mode and leaves shared balances, budgets and reports. Moving it to shared does the opposite.\n\nIts people and item lines move with it, and a bill moves with all its entries. The move is recorded in History. It is refused for entries added by a repeating transaction, entries that use a private account (when moving to shared) and months that are closed.</string>
-    <string name="help_repeating_ask_or_auto_title">Ask me first or Automatically add</string>
-    <string name="help_repeating_ask_or_auto_text">Ask me first: when an entry falls due it waits in Repeating transactions until you raise or skip it.\n\nAutomatically add: Talenta adds the entry when you open the app, if it is the only one due. It needs a Fixed amount. If several are due, or the month is closed, nothing is added and the entry stays due. You are told how many repeating entries are due.</string>
-    <string name="help_repeating_calendar_title">Repeating calendar</string>
-    <string name="help_repeating_calendar_text">Repeating transactions shows a month calendar and a list below it. Today shows Upcoming Items in groups: Overdue, Coming Soon, Within One Week, Within One Month and Within One Year.\n\nTap another date to see Repeating Items As on that date. A date before today is the History view, and a later date is the Forecast view. Tap Today to come back. Tap an item to see its details, raise or skip it.</string>
-    <string name="help_settings_backup_and_data_title">Backup and data</string>
-    <string name="help_settings_backup_and_data_text">Export backup saves all your data to a file you choose. Keep it somewhere private. Bill photos are not included.\n\nRestore from backup replaces all current data on this phone with the file, after you confirm. Restoring the same file again does not create duplicates.\n\nClear all data deletes every transaction, account, category, budget, repeating transaction and bill on this phone. It asks you to confirm first and cannot be undone. Default categories and a Cash account are created again.</string>
-    <string name="help_settings_core_help_title">Show contextual help</string>
-    <string name="help_settings_core_help_text">The small (i) icons beside fields and screens open short explanations. Under Show contextual help you choose which groups of icons you see: Financial concepts, Statuses and indicators, Processes and workflows, Fields and options, and Privacy and permissions.\n\nThe checkbox at the left turns all groups on or off. Settings, Help always lists every topic, whatever you choose here.</string>
 </resources>

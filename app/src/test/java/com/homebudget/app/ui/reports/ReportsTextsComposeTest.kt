@@ -78,7 +78,7 @@ class ReportsTextsComposeTest {
             override suspend fun delete(target: String) {}
         }
         val vm = viewModels.track(ReportsViewModel(
-            repos.transactions(), repos.accounts(), repos.categories(), PurchaseRepository(db), settings,
+            repos.transactions(), repos.accounts(), repos.categories(), PurchaseRepository(db), repos.paymentMethods(), settings,
             noStorage, UserMessages(), repos.expenseFamily, SharedSpaceProvider, SavedStateHandle(),
         ))
         compose.setContent { AppTheme { ReportsScreen(onOpenBudgets = {}, vm = vm) } }

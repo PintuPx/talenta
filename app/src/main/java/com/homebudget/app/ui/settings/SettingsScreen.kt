@@ -14,11 +14,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.CalendarToday
 import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Paid
 import androidx.compose.material.icons.filled.PrivacyTip
@@ -54,6 +56,8 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.homebudget.app.BuildConfig
 import com.homebudget.app.FeatureFlags
@@ -66,6 +70,7 @@ import com.homebudget.app.ui.common.ConfirmDialog
 import com.homebudget.app.ui.common.DeviceAuthResult
 import com.homebudget.app.ui.common.LoadingState
 import com.homebudget.app.ui.common.LocalDeviceAuthenticator
+import com.homebudget.app.ui.common.LocalOwnPickerMarker
 import com.homebudget.app.ui.common.help.HelpIcon
 import com.homebudget.app.ui.common.help.HelpIds
 import com.homebudget.app.ui.common.help.HelpListSheet
@@ -83,15 +88,22 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 
 /**
  * Returns a function that runs an action after the phone's lock check, when "Ask for device lock" is on
- * (`withDeviceLock(askForDeviceLock, title) { action }`). A confirmation not used before the screen is left is
- * dropped, but it is kept when the screen is only recreated (rotation) so a pending export still goes through (A9.1).
+ * (`withDeviceLock(askForDeviceLock, title) { action }`). A confirmation not used before the screen is left or
+ * stopped is dropped. It is kept when the screen is only recreated (rotation), and when it stops for the app's own
+ * picker, so a pending export still goes through (A9.1).
  */
 @Composable
 internal fun rememberWithDeviceLock(vm: SettingsViewModel): (Boolean, String, () -> Unit) -> Unit {
     val authenticator = LocalDeviceAuthenticator.current
     val context = LocalContext.current
+    val ownPickerMarker = LocalOwnPickerMarker.current
     DisposableEffect(vm) {
         onDispose { if (context.findActivity()?.isChangingConfigurations != true) vm.clearDeviceConfirmation() }
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+        if (context.findActivity()?.isChangingConfigurations != true && !ownPickerMarker.isActive()) {
+            vm.clearDeviceConfirmation()
+        }
     }
     return remember(authenticator, vm) {
         { askForDeviceLock, title, action ->
@@ -119,6 +131,7 @@ internal fun rememberWithDeviceLock(vm: SettingsViewModel): (Boolean, String, ()
 fun SettingsScreen(
     onManageCategories: () -> Unit,
     onOpenPrivacy: () -> Unit,
+    onOpenAccounts: () -> Unit = {},
     onOpenBugReports: () -> Unit = {},
     onOpenBudgets: () -> Unit = {},
     onOpenRecurring: () -> Unit = {},
@@ -129,6 +142,7 @@ fun SettingsScreen(
     onOpenMonthClose: () -> Unit = {},
     onOpenMode: () -> Unit = {},
     onOpenBackupAndData: () -> Unit = {},
+    onOpenTrackStock: () -> Unit = {},
     onRequestPrivateMode: () -> Unit,
     vm: SettingsViewModel = hiltViewModel(),
 ) {
@@ -147,11 +161,13 @@ fun SettingsScreen(
             Section("Household and money")
 
             SubSection("Financial setup")
+            SettingRow(Icons.Filled.AccountBalanceWallet, "Accounts", "Balances, cards and payments", onClick = onOpenAccounts)
             SettingRow(Icons.Filled.Paid, "Currency", currencyLabel(s.currencyCode)) { dialog = SettingsDialog.CURRENCY }
             SettingRow(Icons.Filled.Category, "Categories", "Add, edit or deactivate categories", onClick = onManageCategories)
             if (FeatureFlags.FAMILY_EXPENSES) {
                 SettingRow(Icons.Filled.Info, "Expense members and tags", "Assign income and expenses to people", onClick = onManageExpenseMembers)
             }
+            SettingRow(Icons.Filled.Inventory2, "Household stock", "Track stock settings", onClick = onOpenTrackStock)
 
             // Hidden while it has no rows.
             if (FeatureFlags.FAMILY_SHARING) {
@@ -333,8 +349,11 @@ fun PrivacyScreen(onBack: () -> Unit) {
         ) {
             listOf(
                 "Your data stays on this device" to
-                    "All transactions, accounts, categories, budgets, repeating transactions, bills, bill photos and settings are stored only in this app's private " +
-                    "storage on your device. No account or registration is needed.",
+                    "All your records are stored only in this app's private storage on your device: transactions, accounts, categories, " +
+                    "budgets, repeating transactions, bills and bill photos, payment methods, purposes, stock, the shopping list, " +
+                    "vouchers, reward points, expense members and tags, History, saved bug reports, the last crash report and settings. " +
+                    "Copies leave the app only when you export or share them yourself, such as a backup, a CSV export or a bug report. " +
+                    "No account or registration is needed.",
                 "Bill photos and text reading" to
                     "Bill photos are taken with your camera app or chosen with the system photo picker, so the app needs no camera " +
                     "or storage permission. Each photo is copied into the app's private storage (re-saved without its original " +
@@ -343,16 +362,21 @@ fun PrivacyScreen(onBack: () -> Unit) {
                 "No internet access" to
                     "The app does not request the Internet permission, so it cannot send your data anywhere. " +
                     "There is no advertising, analytics or crash-reporting software in the app.",
+                "Reminders" to
+                    "Reminders for repeating entries are made on your device. They use two Android permissions: showing notifications, " +
+                    "asked for when you first turn on Remind me, and starting after a phone restart, to set the reminders again. " +
+                    "A notification never shows an amount. For a private entry it shows only \"A repeating entry is coming up\".",
                 "No Android cloud backup" to
                     "Automatic Android cloud backup is turned off for this app. Your data is only copied off the device when you " +
-                    "export a backup file yourself.",
+                    "export or share it yourself.",
                 "Backup and export files" to
-                    "Backups (JSON) and transaction exports (CSV) are created only when you ask, in a place you choose. " +
+                    "Backups (compressed .zip files) and transaction exports (CSV) are created only when you ask, in a place you choose. " +
                     "They are not encrypted: anyone who can open the file can read your financial records. " +
                     "Keep them private. Bill photos are not included in backups.",
                 "Deleting your data" to
-                    "Delete a bill to remove it, its photo and the expenses created from it. Use Settings → Clear all data, " +
-                    "or uninstall the app, to delete all data from this device.",
+                    "Delete a bill to remove it, its photo and the expenses created from it. Use Settings → Backup and data → Clear all data " +
+                    "to delete all your records from this device; your settings, such as currency and theme, stay. " +
+                    "Uninstalling the app deletes everything.",
                 "Storage encryption" to
                     "The app's database is protected by Android's app sandbox and the device's own storage encryption. " +
                     "The app does not add its own database encryption in this version.",

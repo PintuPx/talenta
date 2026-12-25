@@ -1,7 +1,14 @@
 package com.homebudget.app.ui.edit
 
+import android.Manifest
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
 import android.content.res.Configuration
-import androidx.activity.compose.BackHandler
+import android.os.Build
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -19,6 +26,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -32,6 +41,7 @@ import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.RemoveCircleOutline
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.AlertDialog
@@ -60,6 +70,12 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.State
+import androidx.compose.runtime.MutableState
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -78,6 +94,7 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -91,6 +108,8 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.homebudget.app.FeatureFlags
+import com.homebudget.app.domain.finance.CardPaymentType
+import com.homebudget.app.domain.finance.CardStatementFigures
 import com.homebudget.app.domain.recurring.AmountMode
 import com.homebudget.app.domain.recurring.ExecutionMode
 import com.homebudget.app.ui.common.help.HelpIcon
@@ -115,9 +134,16 @@ import com.homebudget.app.domain.model.TransactionType
 import com.homebudget.app.domain.money.ExpressionResult
 import com.homebudget.app.domain.recurring.RepeatOption
 import com.homebudget.app.domain.validation.TxField
+import com.homebudget.app.ui.common.AccountMethodField
 import com.homebudget.app.ui.common.AmountField
+import com.homebudget.app.ui.common.BackGuardWithDuplicate
 import com.homebudget.app.ui.common.ItemSheet
 import com.homebudget.app.ui.common.ItemSheetState
+import com.homebudget.app.ui.common.LineStockActions
+import com.homebudget.app.ui.common.LineStockSheetPart
+import com.homebudget.app.ui.common.StockFormEvent
+import com.homebudget.app.ui.common.StockMarkLine
+import com.homebudget.app.ui.common.TakeOffDialog
 import com.homebudget.app.ui.common.itemIconDescription
 import com.homebudget.app.ui.common.itemSheetTitle
 import com.homebudget.app.ui.common.quantitySuffix
@@ -134,11 +160,15 @@ import com.homebudget.app.ui.common.DateFormats
 import com.homebudget.app.ui.common.EmptyState
 import com.homebudget.app.ui.common.LoadingState
 import com.homebudget.app.ui.common.LocalMoneyFormatter
+import com.homebudget.app.ui.common.PurposeField
 import com.homebudget.app.ui.common.SelectField
 import com.homebudget.app.domain.category.categoryNames
+import com.homebudget.app.domain.inventory.StockMark
 import com.homebudget.app.ui.common.amountPreview
 import com.homebudget.app.ui.common.icon
+import com.homebudget.app.ui.common.methodMark
 import com.homebudget.app.ui.common.rememberAmountInputController
+import com.homebudget.app.ui.common.storedChoiceOf
 import com.homebudget.app.ui.monthclose.LockedMonthNotice
 import com.homebudget.app.ui.common.RepeatingName
 import com.homebudget.app.ui.theme.LocalFinanceColors
@@ -162,8 +192,16 @@ fun EditTransactionScreen(
     billChanged: Boolean = false,
     onBillChangedHandled: () -> Unit = {},
     onOpenRecurring: (Long) -> Unit = {},
+    /** "Repeat this payment" for that credit card. */
+    onRepeatPayment: (Long) -> Unit = {},
     onOpenHistory: (String) -> Unit = {},
     onManageMembers: () -> Unit = {},
+    /** Opens the expense this form's entry was already saved as. */
+    onOpenSaved: (Long) -> Unit = {},
+    /** Set stock or Add stock item for a line; the new item comes back in [addedStockItem]. */
+    onStockScreen: (StockFormEvent) -> Unit = {},
+    addedStockItem: String? = null,
+    onAddedStockItemHandled: () -> Unit = {},
     vm: EditTransactionViewModel = hiltViewModel(),
 ) {
     val state by vm.state.collectAsStateWithLifecycle()
@@ -171,6 +209,15 @@ fun EditTransactionScreen(
     var confirmDelete by rememberSaveable { mutableStateOf(false) }
     var moveMenuOpen by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(vm) { vm.done.collect { onDone() } }
+    LaunchedEffect(vm) { vm.stockScreens.collect { onStockScreen(it) } }
+    LaunchedEffect(addedStockItem) {
+        addedStockItem?.let { vm.onStockItemAdded(it); onAddedStockItemHandled() }
+    }
+    // Going to the background or to another screen: typing not yet written to the saved state is written now.
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { vm.flushDraft() }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { vm.readNotifications() }
+    val context = LocalContext.current
+    val askForNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { vm.readNotifications() }
     LaunchedEffect(billChanged) {
         if (billChanged) { vm.reloadAfterBillChange(); onBillChangedHandled() }
     }
@@ -248,12 +295,29 @@ fun EditTransactionScreen(
                         onLineItem = vm::setLineItem, onLineAmount = vm::setLineAmount, onCommitLineAmount = vm::commitLineAmount,
                         onLineAmountFocus = vm::onLineAmountFocus, onApplyItemSheet = vm::applyItemSheet,
                         onLineCategory = vm::setLineCategory, onLineFocusHandled = vm::onLineFocusHandled,
+                        onPickAccount = vm::pickAccount, onPurpose = vm::setPurpose,
+                        onCreatePurpose = vm::createPurpose, onMakePurposeActive = vm::makePurposeActive,
                         onMissedAddAndSave = vm::addMissedItemAndSave, onMissedAdd = vm::addMissedItem,
                         onUseLinesTotal = vm::useLinesTotal, onConfirmDuplicate = vm::confirmDuplicate,
                         onDismissDialog = vm::dismissDialog,
                         onAmountMode = vm::setAmountMode, onExecutionMode = vm::setExecutionMode, onBillOffset = vm::setBillOffsetDays,
-                        onFullOutstanding = vm::fillFullOutstanding, onPause = vm::pauseRule, onResume = vm::resumeRule,
+                        onReminder = { days ->
+                            val turnedOn = state.reminderDays == null && days != null
+                            vm.setReminderDays(days)
+                            // Asked when Remind me is turned on, never at app start. After a refusal the choice is still saved.
+                            if (turnedOn && !state.notificationsOn && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                askForNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            }
+                        },
+                        onNotificationSettings = { openNotificationSettings(context) },
+                        onPaymentType = vm::setPaymentType, onConfirmRepeatedPayment = vm::confirmRepeatedPayment,
+                        onRepeatPayment = { state.cardPaymentFor?.let(onRepeatPayment) },
+                        onPause = vm::pauseRule, onResume = vm::resumeRule,
                         onConfirmRuleChanges = vm::confirmRuleChanges,
+                        stock = LineStockActions(
+                            onAddToStock = vm::addLineToStock, onChoose = vm::chooseStockItem, onNotStock = vm::notAStockItem,
+                            onLoadChoices = vm::loadStockChoices, onSheetClosed = vm::onItemSheetClosed,
+                        ),
                     ),
                     modifier = Modifier.padding(padding),
                 )
@@ -301,6 +365,15 @@ fun EditTransactionScreen(
         )
     }
 
+    state.takeOffOffer?.let { TakeOffDialog(it, onYes = vm::takeBoughtItemsOff, onNo = vm::keepListAsItIs) }
+
+    state.savedDifferentlyId?.let { id ->
+        SavedDifferentlyDialog(
+            onOpen = { vm.dismissSavedDifferently(); onOpenSaved(id) },
+            onKeepEditing = vm::dismissSavedDifferently,
+        )
+    }
+
     state.moveDialog?.let { d ->
         AlertDialog(
             onDismissRequest = vm::dismissMoveDialog,
@@ -332,74 +405,16 @@ internal fun outstandingText(dates: List<LocalDate>): String {
     return "$head: $joined. Transactions already added are kept."
 }
 
-/**
- * Handles Back (the system gesture and the top-bar arrow) for the Expense screen. [onBack] says what to do;
- * "Discard changes?" is remembered across rotation and process death. Save and Delete never come here.
- */
-@Composable
-fun BackGuard(
-    onBack: () -> BackDecision,
-    onLeave: () -> Unit,
-    content: @Composable (requestBack: () -> Unit) -> Unit,
-) = BackGuardWithDuplicate(onBack, onLeave, onDuplicate = onLeave) { requestBack, _ -> content(requestBack) }
-
-/**
- * [BackGuard] plus Duplicate: [requestDuplicate] asks the same question as Back ("Discard changes?" when
- * something changed) and calls [onDuplicate] only after Discard, or at once when nothing would be lost.
- */
-@Composable
-fun BackGuardWithDuplicate(
-    onBack: () -> BackDecision,
-    onLeave: () -> Unit,
-    onDuplicate: () -> Unit,
-    /** False while the form is still loading: Discard from a Duplicate question then does nothing and the dialog stays. */
-    canDuplicate: () -> Boolean = { true },
-    content: @Composable (requestBack: () -> Unit, requestDuplicate: () -> Unit) -> Unit,
-) {
-    // 0 = not asking, 1 = asking before Back, 2 = asking before Duplicate; kept across rotation and process death.
-    var asking by rememberSaveable { mutableStateOf(0) }
-    val requestBack = {
-        when (onBack()) {
-            BackDecision.ASK_DISCARD -> asking = 1
-            BackDecision.LEAVE, BackDecision.LEAVE_AND_KEEP -> onLeave()
-        }
-    }
-    val requestDuplicate = {
-        when (onBack()) {
-            BackDecision.ASK_DISCARD -> asking = 2
-            BackDecision.LEAVE, BackDecision.LEAVE_AND_KEEP -> onDuplicate()
-        }
-    }
-    BackHandler { requestBack() }
-    content(requestBack, requestDuplicate)
-    if (asking != 0) {
-        AlertDialog(
-            onDismissRequest = { asking = 0 },
-            title = { Text("Discard changes?") },
-            text = { Text("What you changed on this screen will be lost.") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val then = asking
-                        if (then == 2 && !canDuplicate()) return@TextButton
-                        asking = 0
-                        if (then == 2) onDuplicate() else onLeave()
-                    },
-                    modifier = Modifier.testTag("discard"),
-                ) { Text("Discard") }
-            },
-            dismissButton = {
-                TextButton(onClick = { asking = 0 }, modifier = Modifier.testTag("keepEditing")) { Text("Keep editing") }
-            },
-        )
-    }
-}
-
 data class EditFormActions(
     val onType: (TransactionType) -> Unit = {},
     val onAmount: (String) -> Unit = {},
     val onCommitAmount: () -> Unit = {},
     val onAccount: (Long) -> Unit = {},
+    /** A tap in the Account list of an expense: the account, and its method or none. */
+    val onPickAccount: (accountId: Long, methodId: Long?) -> Unit = { _, _ -> },
+    val onPurpose: (Long?) -> Unit = {},
+    val onCreatePurpose: (String) -> Unit = {},
+    val onMakePurposeActive: (Long) -> Unit = {},
     val onToAccount: (Long) -> Unit = {},
     val onCategory: (Long) -> Unit = {},
     val onCategoryQuery: (String) -> Unit = {},
@@ -419,7 +434,13 @@ data class EditFormActions(
     val onExecutionMode: (ExecutionMode) -> Unit = {},
     /** Bill date chosen: days before the due date, or null for none. */
     val onBillOffset: (Int?) -> Unit = {},
-    val onFullOutstanding: () -> Unit = {},
+    /** Remind me chosen: days before the dates, or null for off. */
+    val onReminder: (Int?) -> Unit = {},
+    val onNotificationSettings: () -> Unit = {},
+    val onPaymentType: (CardPaymentType) -> Unit = {},
+    /** "Save anyway" on the repeated payment question. */
+    val onConfirmRepeatedPayment: () -> Unit = {},
+    val onRepeatPayment: () -> Unit = {},
     val onPause: () -> Unit = {},
     val onResume: () -> Unit = {},
     /** "Save" on the "Save changes?" confirmation of a rule edit. */
@@ -446,13 +467,30 @@ data class EditFormActions(
     val onConfirmDuplicate: () -> Unit = {},
     /** Cancel on the Missed item or Duplicate dialog. */
     val onDismissDialog: () -> Unit = {},
+    /** The Stock part of the item sheet. */
+    val stock: LineStockActions = LineStockActions(),
 )
 
-private enum class FormDialog { ACCOUNT, TO_ACCOUNT, CATEGORY, DATE, TIME, REPEAT, LINE_CATEGORY, BILL_DATE }
+private enum class FormDialog { ACCOUNT, TO_ACCOUNT, CATEGORY, DATE, TIME, REPEAT, LINE_CATEGORY, BILL_DATE, REMINDER }
 
 internal const val READ_ONLY_MONTH_CLOSED = "Read-only: month closed"
 internal const val REMOVE_ITEM_LINES_FIRST = "Remove the item lines first."
 private val FormPadding = 16.dp
+
+/** Save found this new entry stored already with other values; nothing was written. */
+@Composable
+internal fun SavedDifferentlyDialog(onOpen: () -> Unit, onKeepEditing: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onKeepEditing,
+        text = { Text("This expense was already saved with different details. Your changes here haven't been saved.") },
+        confirmButton = {
+            TextButton(onClick = onOpen, modifier = Modifier.testTag("openSaved")) { Text("Open saved expense") }
+        },
+        dismissButton = {
+            TextButton(onClick = onKeepEditing, modifier = Modifier.testTag("savedKeepEditing")) { Text("Keep editing") }
+        },
+    )
+}
 
 /** Label of the Save button; the first matching rule wins. */
 internal fun saveLabel(state: EditFormState): String = when {
@@ -462,6 +500,7 @@ internal fun saveLabel(state: EditFormState): String = when {
     state.type == TransactionType.EXPENSE && state.isRefund -> "Save refund"
     state.type == TransactionType.INCOME -> "Save income"
     state.type == TransactionType.EXPENSE -> "Save expense"
+    state.isCardPayment -> "Save payment"
     else -> "Save transfer"
 }
 
@@ -498,7 +537,7 @@ fun EditTransactionForm(state: EditFormState, actions: EditFormActions, modifier
 
     val scroll = rememberScrollState()
     LaunchedEffect(state.errors) {
-        if (state.errors.isNotEmpty()) scroll.animateScrollTo(0)
+        if (state.errors.isNotEmpty() && state.errors.keys != setOf(TxField.PURPOSE)) scroll.animateScrollTo(0)
     }
 
     val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -621,6 +660,14 @@ fun EditTransactionForm(state: EditFormState, actions: EditFormActions, modifier
             onSelect = { actions.onRepeat(it); close() },
             onDismiss = { close() },
         )
+        FormDialog.REMINDER -> ChoiceDialog(
+            title = "Remind me",
+            options = REMINDER_CHOICES,
+            selected = state.reminderDays,
+            label = ::reminderLabel,
+            onSelect = { actions.onReminder(it); close() },
+            onDismiss = { close() },
+        )
         FormDialog.BILL_DATE -> {
             var none by rememberSaveable { mutableStateOf(state.billOffsetDays == null) }
             var days by rememberSaveable { mutableStateOf(state.billOffsetDays?.toString().orEmpty()) }
@@ -649,6 +696,7 @@ fun EditTransactionForm(state: EditFormState, actions: EditFormActions, modifier
         SaveDialog.MISSED_ITEM -> MissedItemDialog(state, actions)
         SaveDialog.DUPLICATE -> DuplicateDialog(state, actions)
         SaveDialog.RULE_CHANGES -> RuleChangesDialog(state, actions)
+        SaveDialog.REPEATED_PAYMENT -> RepeatedPaymentDialog(state, actions)
         null -> Unit
     }
 }
@@ -721,6 +769,30 @@ private fun RuleChangesDialog(state: EditFormState, actions: EditFormActions) {
         },
         dismissButton = {
             TextButton(onClick = actions.onDismissDialog, modifier = Modifier.testTag("ruleChangesCancel")) { Text("Cancel") }
+        },
+    )
+}
+
+/** Asked before an equal card payment is saved a second time within 24 hours. */
+@Composable
+private fun RepeatedPaymentDialog(state: EditFormState, actions: EditFormActions) {
+    val earlier = state.repeatedPayment
+    if (earlier == null) {
+        // After process death the details are gone: close the stale dialog.
+        LaunchedEffect(Unit) { actions.onDismissDialog() }
+        return
+    }
+    val amount = LocalMoneyFormatter.current.format(earlier.amount)
+    val at = "${earlier.at.format(DateFormats.date)}, ${earlier.at.format(DateFormats.time)}"
+    AlertDialog(
+        onDismissRequest = actions.onDismissDialog,
+        title = { Text("Save this payment again?") },
+        text = { Text("A payment of $amount from ${earlier.sourceName} to ${earlier.cardName} was already saved on $at. Save another?") },
+        confirmButton = {
+            TextButton(onClick = actions.onConfirmRepeatedPayment, modifier = Modifier.testTag("repeatedPaymentSave")) { Text("Save anyway") }
+        },
+        dismissButton = {
+            TextButton(onClick = actions.onDismissDialog, modifier = Modifier.testTag("repeatedPaymentCancel")) { Text("Cancel") }
         },
     )
 }
@@ -865,6 +937,7 @@ private fun RequiredFields(
                 )
             }
         }
+        CardPaymentTypeField(state, actions, locked, onRepeatForm = true)
         if (state.estimateMode) {
             Surface(
                 tonalElevation = 2.dp, shape = MaterialTheme.shapes.medium,
@@ -873,12 +946,21 @@ private fun RequiredFields(
                 Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Icon(Icons.Filled.Info, contentDescription = null, modifier = Modifier.size(20.dp))
                     Text(
-                        "This transaction will repeat with a variable amount. The estimate only fills the amount when you raise it.",
+                        if (state.paymentType != null) {
+                            "This transaction will repeat with a variable amount. The estimate is used only when the statement figure is not available."
+                        } else {
+                            "This transaction will repeat with a variable amount. The estimate only fills the amount when you raise it."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
             }
         }
+    }
+
+    if (state.isCardPayment) {
+        CardPaymentPanel(state)
+        CardPaymentTypeField(state, actions, locked)
     }
 
     AmountField(
@@ -896,15 +978,6 @@ private fun RequiredFields(
         readOnly = locked,
     )
     AmountOperatorRowUnderField(amountInput, "amount")
-    if (state.isCardPayment && state.cardOwed > 0L && !locked) {
-        // The help icon is a separate target beside the button: the button keeps its own action.
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            OutlinedButton(onClick = actions.onFullOutstanding, modifier = Modifier.heightIn(min = 48.dp).testTag("fullOutstanding")) {
-                Text("Full outstanding")
-            }
-            HelpIcon(HelpIds.PAYMENT_FULL_OUTSTANDING)
-        }
-    }
 
     if (state.type != TransactionType.TRANSFER && !state.showLines) {
         val cat = state.category
@@ -925,7 +998,22 @@ private fun RequiredFields(
     ItemLinesSection(state, actions, amountInput, locked, openLineGroup)
 
     val noSource = state.isCardPayment && state.paymentSources.isEmpty()
-    SelectField(
+    if (state.offersMethods) {
+        AccountMethodField(
+            label = "Account",
+            groups = state.accountGroups,
+            selectedAccount = state.account,
+            selectedMethod = state.selectedMethod,
+            selectedMark = methodMark(state.selectedMethod, state.accountId),
+            storedChoice = storedChoiceOf(state.storedPair, state.allAccounts, state.paymentMethods),
+            isRefund = state.isRefund,
+            error = state.errors[TxField.ACCOUNT],
+            readOnlyReason = readOnlyReason,
+            onPick = actions.onPickAccount,
+            modifier = Modifier.testTag("account"),
+        )
+        if (state.methodNotCopied) FormNote(METHOD_NOT_COPIED, "methodNotCopied")
+    } else SelectField(
         label = if (state.isCardPayment) "Paid from" else if (state.type == TransactionType.TRANSFER) "From account" else "Account",
         value = state.account?.name ?: "",
         onClick = { open(FormDialog.ACCOUNT) },
@@ -946,7 +1034,7 @@ private fun RequiredFields(
             onClick = { open(FormDialog.TO_ACCOUNT) },
             error = state.errors[TxField.TO_ACCOUNT],
             supporting = if (state.isCardPayment) {
-                "Owed ${moneyFormatter.format(state.cardOwed)}" + (state.cardDue?.let { " · Due ${it.format(DateFormats.dayHeader)}" } ?: "")
+                "Owed ${moneyFormatter.format(state.cardOwed)}" + (state.cardDue?.takeIf { state.cardStatement !is CardStatementFigures.Available }?.let { " · Due ${it.format(DateFormats.dayHeader)}" } ?: "")
             } else null,
             leading = state.toAccount?.let { { Icon(it.type.icon(), contentDescription = null) } },
             modifier = Modifier.testTag("toAccount"),
@@ -999,6 +1087,7 @@ private fun RequiredFields(
             modifier = Modifier.testTag("balanceDateWarning"),
         )
     }
+    if (state.isCardPayment && !state.isRaise) RepeatPaymentRow(actions, locked)
 }
 
 /** Paused rule: "Paused since Tue, 10 Nov 2026. Nothing is due while paused." with Resume (48 dp). */
@@ -1071,18 +1160,25 @@ private fun ItemLines(
     val formatter = LocalMoneyFormatter.current
     val count = state.lines.size
     val groups = remember(state.allCategories) { LineCategoryLookup(state.allCategories) }
-    // Each line is worked out once, for its field and for the footer.
-    val results = state.lines.map { LineQuantity.evaluate(it.amountText, state.fractionDigits) }
-    val linesSum = FinanceRules.linesTotal(results.map { (it as? ExpressionResult.Valid)?.minor ?: 0L })
-    var sheetUid by rememberSaveable { mutableStateOf<String?>(null) }
+    val linesSum = FinanceRules.linesTotal(
+        state.lines.map { (LineQuantity.evaluate(it.amountText, state.fractionDigits) as? ExpressionResult.Valid)?.minor ?: 0L },
+    )
+    // Nothing can be saved into a closed month, so the stock choices are locked while the date is in one.
+    val stockLocked = locked || state.dateMonthClosed
+    val sheetUidState = rememberSaveable { mutableStateOf<String?>(null) }
+    var sheetUid by sheetUidState
+    // Stable holders, so a line card is recomposed only when its own values change (not on every key press elsewhere).
+    val currentActions = rememberUpdatedState(actions)
+    val currentOpenGroup = rememberUpdatedState(openLineGroup)
     state.lines.withIndex().firstOrNull { it.value.uid == sheetUid }?.let { (index, line) ->
         ItemSheet(
             title = itemSheetTitle(line.item, index + 1),
             initial = ItemSheetState.forLine(line.amountText, line.quantityMilli, line.unit, state.fractionDigits),
             currencySymbol = state.currencySymbol,
             readOnly = locked,
-            onDismiss = { sheetUid = null },
-            onDone = { actions.onApplyItemSheet(line.uid, it); sheetUid = null },
+            onDismiss = { sheetUid = null; actions.stock.onSheetClosed() },
+            onDone = { actions.onApplyItemSheet(line.uid, it); sheetUid = null; actions.stock.onSheetClosed() },
+            stock = { LineStockSheetPart(line.uid, state.stock, actions.stock, readOnly = stockLocked) },
         )
     }
     Column(Modifier.fillMaxWidth().testTag("itemLines"), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -1092,93 +1188,23 @@ private fun ItemLines(
             modifier = Modifier.testTag("linesHeader"),
         )
         state.lines.forEachIndexed { index, line ->
-            val n = index + 1
-            val focus = remember(line.uid) { FocusRequester() }
-            LaunchedEffect(state.pendingFocusUid, line.uid) {
-                if (state.pendingFocusUid == line.uid) {
-                    runCatching { focus.requestFocus() }
-                    actions.onLineFocusHandled()
-                }
-            }
-            Surface(tonalElevation = 1.dp, shape = MaterialTheme.shapes.medium, modifier = Modifier.fillMaxWidth().testTag("line$n")) {
-                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (line.systemAdded) {
-                        Text("Added by the app", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        OutlinedTextField(
-                            value = line.item,
-                            onValueChange = { actions.onLineItem(line.uid, it) },
-                            label = { Text("Item") },
-                            singleLine = true,
-                            readOnly = locked,
-                            modifier = Modifier
-                                .weight(1f)
-                                .focusRequester(focus)
-                                .semantics { contentDescription = "Line $n item" }
-                                .testTag("line${n}Item"),
-                        )
-                        IconButton(
-                            onClick = { sheetUid = line.uid },
-                            modifier = Modifier.size(48.dp).padding(top = 4.dp).testTag("line${n}ItemDetails"),
-                        ) {
-                            Icon(Icons.Filled.Inventory2, contentDescription = itemIconDescription(n))
-                        }
-                        if (!locked) {
-                            IconButton(
-                                onClick = { actions.onRemoveLine(line.uid) },
-                                modifier = Modifier.size(48.dp).padding(top = 4.dp).testTag("line${n}Remove"),
-                            ) {
-                                Icon(Icons.Filled.RemoveCircleOutline, contentDescription = "Remove line $n")
-                            }
-                        }
-                    }
-                    val result = results[index]
-                    val suffix = quantitySuffix(line.quantityMilli, line.unit)
-                    Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        AmountField(
-                            value = line.amountText,
-                            onValueChange = { actions.onLineAmount(line.uid, it) },
-                            onCommit = { actions.onCommitLineAmount(line.uid) },
-                            label = "Amount",
-                            prefix = state.currencySymbol,
-                            error = if (result is ExpressionResult.Unfinished || result is ExpressionResult.NotPositive || result is ExpressionResult.Empty) null
-                            else com.homebudget.app.ui.common.amountWarning(result, state.fractionDigits),
-                            preview = amountPreview(result) { formatter.format(it) },
-                            decimalKeyboard = state.fractionDigits > 0,
-                            controller = amountInput,
-                            modifier = Modifier.weight(1f).semantics { contentDescription = "Line $n amount" },
-                            testTag = "line${n}Amount",
-                            readOnly = locked,
-                            onFocus = { actions.onLineAmountFocus(line.uid) },
-                            operatorRowKey = "line:${line.uid}",
-                        )
-                        if (suffix != null) {
-                            Text(
-                                suffix,
-                                style = MaterialTheme.typography.bodyLarge,
-                                modifier = Modifier.padding(top = 20.dp).testTag("line${n}Quantity"),
-                            )
-                        }
-                    }
-                    AmountOperatorRowUnderField(amountInput, "line:${line.uid}")
-                    val cat = groups.category(line.categoryId)
-                    val names = groups.names(line.categoryId)
-                    SelectField(
-                        label = "Group",
-                        value = names?.name.orEmpty(),
-                        supporting = names?.main,
-                        spokenValue = names?.takeIf { it.main != null }?.spoken,
-                        wrap = true,
-                        onClick = { actions.onCategoryQuery(""); openLineGroup(line.uid) },
-                        leading = cat?.let { { CategoryBadge(CategoryIcons.of(it.iconKey), Color(it.colorArgb), null, size = 28) } },
-                        modifier = Modifier.semantics { contentDescription = "Line $n group" }.testTag("line${n}Group"),
-                        readOnlyReason = if (locked) READ_ONLY_MONTH_CLOSED else null,
-                    )
-                    state.lineErrors[line.uid]?.let {
-                        Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("line${n}Error"))
-                    }
-                }
+            key(line.uid) {
+                ItemLineCard(
+                    line = line,
+                    mark = state.stock.marks[line.uid],
+                    n = index + 1,
+                    error = state.lineErrors[line.uid],
+                    requestFocus = state.pendingFocusUid == line.uid,
+                    locked = locked,
+                    stockLocked = stockLocked,
+                    fractionDigits = state.fractionDigits,
+                    currencySymbol = state.currencySymbol,
+                    groups = groups,
+                    amountInput = amountInput,
+                    actions = currentActions,
+                    onOpenGroup = currentOpenGroup,
+                    openSheetUid = sheetUidState,
+                )
             }
         }
         if (!locked) {
@@ -1210,6 +1236,115 @@ private fun ItemLines(
     }
 }
 
+/** One item line. Its parameters are compared, so typing in another field or line leaves it as it is. */
+@Composable
+private fun ItemLineCard(
+    line: EditLineState,
+    mark: StockMark?,
+    n: Int,
+    error: String?,
+    requestFocus: Boolean,
+    locked: Boolean,
+    stockLocked: Boolean,
+    fractionDigits: Int,
+    currencySymbol: String,
+    groups: LineCategoryLookup,
+    amountInput: com.homebudget.app.ui.common.AmountInputController,
+    actions: State<EditFormActions>,
+    onOpenGroup: State<(String) -> Unit>,
+    openSheetUid: MutableState<String?>,
+) {
+    val formatter = LocalMoneyFormatter.current
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(requestFocus) {
+        if (requestFocus) {
+            runCatching { focus.requestFocus() }
+            actions.value.onLineFocusHandled()
+        }
+    }
+    Surface(tonalElevation = 1.dp, shape = MaterialTheme.shapes.medium, modifier = Modifier.fillMaxWidth().testTag("line$n")) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (line.systemAdded) {
+                Text("Added by the app", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                OutlinedTextField(
+                    value = line.item,
+                    onValueChange = { actions.value.onLineItem(line.uid, it) },
+                    label = { Text("Item") },
+                    singleLine = true,
+                    readOnly = locked,
+                    modifier = Modifier
+                        .weight(1f)
+                        .focusRequester(focus)
+                        .semantics { contentDescription = "Line $n item" }
+                        .testTag("line${n}Item"),
+                )
+                IconButton(
+                    onClick = { openSheetUid.value = line.uid },
+                    modifier = Modifier.size(48.dp).padding(top = 4.dp).testTag("line${n}ItemDetails"),
+                ) {
+                    Icon(Icons.Filled.Inventory2, contentDescription = itemIconDescription(n))
+                }
+                if (!locked) {
+                    IconButton(
+                        onClick = { actions.value.onRemoveLine(line.uid) },
+                        modifier = Modifier.size(48.dp).padding(top = 4.dp).testTag("line${n}Remove"),
+                    ) {
+                        Icon(Icons.Filled.RemoveCircleOutline, contentDescription = "Remove line $n")
+                    }
+                }
+            }
+            val result = LineQuantity.evaluate(line.amountText, fractionDigits)
+            val suffix = quantitySuffix(line.quantityMilli, line.unit)
+            Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                AmountField(
+                    value = line.amountText,
+                    onValueChange = { actions.value.onLineAmount(line.uid, it) },
+                    onCommit = { actions.value.onCommitLineAmount(line.uid) },
+                    label = "Amount",
+                    prefix = currencySymbol,
+                    error = if (result is ExpressionResult.Unfinished || result is ExpressionResult.NotPositive || result is ExpressionResult.Empty) null
+                    else com.homebudget.app.ui.common.amountWarning(result, fractionDigits),
+                    preview = amountPreview(result) { formatter.format(it) },
+                    decimalKeyboard = fractionDigits > 0,
+                    controller = amountInput,
+                    modifier = Modifier.weight(1f).semantics { contentDescription = "Line $n amount" },
+                    testTag = "line${n}Amount",
+                    readOnly = locked,
+                    onFocus = { actions.value.onLineAmountFocus(line.uid) },
+                    operatorRowKey = "line:${line.uid}",
+                )
+                if (suffix != null) {
+                    Text(
+                        suffix,
+                        style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier.padding(top = 20.dp).testTag("line${n}Quantity"),
+                    )
+                }
+            }
+            AmountOperatorRowUnderField(amountInput, "line:${line.uid}")
+            val cat = groups.category(line.categoryId)
+            val names = groups.names(line.categoryId)
+            SelectField(
+                label = "Group",
+                value = names?.name.orEmpty(),
+                supporting = names?.main,
+                spokenValue = names?.takeIf { it.main != null }?.spoken,
+                wrap = true,
+                onClick = { actions.value.onCategoryQuery(""); onOpenGroup.value(line.uid) },
+                leading = cat?.let { { CategoryBadge(CategoryIcons.of(it.iconKey), Color(it.colorArgb), null, size = 28) } },
+                modifier = Modifier.semantics { contentDescription = "Line $n group" }.testTag("line${n}Group"),
+                readOnlyReason = if (locked) READ_ONLY_MONTH_CLOSED else null,
+            )
+            error?.let {
+                Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("line${n}Error"))
+            }
+            mark?.let { StockMarkLine(it, onClick = { openSheetUid.value = line.uid }, readOnly = stockLocked) }
+        }
+    }
+}
+
 private fun Modifier.readOnlySemantics(reason: String?): Modifier =
     if (reason == null) this else semantics { stateDescription = reason }
 
@@ -1227,7 +1362,7 @@ private fun ActionBar(state: EditFormState, actions: EditFormActions, modifier: 
     val save: @Composable (Modifier) -> Unit = { m ->
         Button(
             onClick = actions.onSave,
-            enabled = !state.saving && !state.saveBlocked,
+            enabled = !state.saving && !state.saveBlocked && !state.changingPurpose,
             colors = saveColors,
             modifier = m.heightIn(min = 52.dp).testTag("save"),
         ) { Text(saveLabel(state)) }
@@ -1441,6 +1576,30 @@ private fun OptionalSection(
             LeftOutNote(state)
         }
     }
+    if (state.offersMethods) {
+        // The form scrolls to its top for every other problem; this field is far below it.
+        val purposeInView = remember { BringIntoViewRequester() }
+        LaunchedEffect(state.errors) {
+            if (state.errors.keys == setOf(TxField.PURPOSE)) purposeInView.bringIntoView()
+        }
+        Row(Modifier.bringIntoViewRequester(purposeInView), verticalAlignment = Alignment.CenterVertically) {
+            PurposeField(
+                purposes = state.purposes,
+                selectedId = state.purposeId,
+                keptId = state.storedPurposeId,
+                readOnlyReason = readOnlyReason ?: billReason,
+                error = state.errors[TxField.PURPOSE],
+                onSelect = actions.onPurpose,
+                onCreate = actions.onCreatePurpose,
+                onMakeActive = actions.onMakePurposeActive,
+                modifier = Modifier.weight(1f),
+            )
+            HelpIcon(HelpIds.EXPENSE_PURPOSE)
+        }
+        if (state.purposeNotCopied) FormNote(PURPOSE_NOT_COPIED, "purposeNotCopied")
+    } else if (state.type == TransactionType.EXPENSE) {
+        FormNote(SET_ON_EACH_EXPENSE, "setOnEachExpense")
+    }
     OutlinedTextField(
         value = state.note,
         onValueChange = actions.onNote,
@@ -1480,6 +1639,16 @@ private fun OptionalSection(
     }
 }
 
+@Composable
+private fun FormNote(text: String, tag: String) {
+    Text(
+        text,
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.testTag(tag),
+    )
+}
+
 /** Bill date (not on income) and When due of a repeating entry or rule. */
 @Composable
 private fun RuleFields(state: EditFormState, actions: EditFormActions, readOnlyReason: String?, open: (FormDialog) -> Unit) {
@@ -1506,24 +1675,65 @@ private fun RuleFields(state: EditFormState, actions: EditFormActions, readOnlyR
         "Choose whether Talenta asks before adding the entry or adds it automatically.",
     )
     SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-        ExecutionMode.entries.forEachIndexed { i, mode ->
+        val modes = if (state.asksFirstOnly) listOf(ExecutionMode.ASK) else ExecutionMode.entries
+        modes.forEachIndexed { i, mode ->
             SegmentedButton(
-                selected = state.executionMode == mode,
+                selected = state.whenDue == mode,
                 onClick = { actions.onExecutionMode(mode) },
                 enabled = readOnlyReason == null,
-                shape = SegmentedButtonDefaults.itemShape(i, ExecutionMode.entries.size),
+                shape = SegmentedButtonDefaults.itemShape(i, modes.size),
                 label = { Text(if (mode == ExecutionMode.ASK) "Ask me first" else "Automatically add") },
                 modifier = Modifier.testTag(if (mode == ExecutionMode.ASK) "whenAsk" else "whenAuto"),
             )
         }
     }
     Text(
-        if (state.executionMode == ExecutionMode.AUTO) "Added on the due date when only one is due." else "Waits for you to raise it.",
+        if (state.whenDue == ExecutionMode.AUTO) "Added on the due date when only one is due." else "Waits for you to raise it.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Text(
+        "Decides what happens on the due date, for all open cycles.",
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
     if (state.autoNeedsFixed) {
         Text(AUTO_NEEDS_FIXED, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("autoNeedsFixed"))
+    }
+    LabeledControlHeader(
+        Icons.Filled.Notifications, "Remind me", HelpIds.REPEATING_REMIND_ME,
+        "Applies from the next cycle. Paid and skipped cycles don't change.",
+    )
+    SelectField(
+        label = "",
+        value = reminderLabel(state.reminderDays),
+        onClick = { open(FormDialog.REMINDER) },
+        modifier = Modifier.testTag("remindMe"),
+        readOnlyReason = readOnlyReason,
+    )
+    if (state.reminderDays != null && !state.notificationsOn) {
+        Text(
+            "Notifications are off, so reminders won't show. Your choice is saved.",
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.testTag("notificationsOff"),
+        )
+        TextButton(onClick = actions.onNotificationSettings, modifier = Modifier.testTag("notificationSettings")) { Text("Open settings") }
+    }
+}
+
+internal fun reminderLabel(days: Int?): String = when (days) {
+    null -> "Off"
+    0 -> "On the day"
+    1 -> "1 day before"
+    else -> "$days days before"
+}
+
+private fun openNotificationSettings(context: Context) {
+    val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+    try {
+        context.startActivity(intent)
+    } catch (_: ActivityNotFoundException) {
+        // A phone without that screen: the text above still says that notifications are off.
     }
 }
 

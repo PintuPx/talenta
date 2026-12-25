@@ -86,6 +86,7 @@ class BillReviewCategoryPanelTest {
         val vm = viewModels.track(BillReviewViewModel(
             handle, bills, repos.accounts(), repos.categories(), settings,
             BillImageStore(ApplicationProvider.getApplicationContext()), UserMessages(),
+            methodRepository = repos.paymentMethods(), purposeRepository = repos.purposes(),
         ))
         val deadline = System.currentTimeMillis() + 10_000
         while (System.currentTimeMillis() < deadline) {

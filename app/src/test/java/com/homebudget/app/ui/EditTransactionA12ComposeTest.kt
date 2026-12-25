@@ -14,6 +14,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.homebudget.app.domain.finance.CardPaymentType
 import com.homebudget.app.domain.model.Account
 import com.homebudget.app.domain.model.AccountType
 import com.homebudget.app.domain.model.BillingCycle
@@ -30,6 +31,7 @@ import com.homebudget.app.ui.edit.billOffsetOf
 import com.homebudget.app.ui.edit.EditFormActions
 import com.homebudget.app.ui.edit.EditFormState
 import com.homebudget.app.ui.edit.EditTransactionForm
+import com.homebudget.app.ui.edit.RepeatedPayment
 import com.homebudget.app.ui.edit.SaveDialog
 import com.homebudget.app.ui.theme.AppTheme
 import org.junit.Assert.assertEquals
@@ -88,22 +90,67 @@ class EditTransactionA12ComposeTest {
         compose.onNodeWithTag("repeat").assertDoesNotExist()
         compose.onNodeWithText("Balance ", substring = true).assertExists()
         compose.onNodeWithText("Owed ", substring = true).assertExists()
-        compose.onNodeWithText("Save transfer").assertExists()
+        compose.onNodeWithText("Save payment").assertExists()
     }
 
     @Test
-    fun fullOutstandingIsShownOnlyWhenSomethingIsOwedAndRunsItsAction() {
-        var taps = 0
-        show(mutableStateOf(payment()), extra = { it.copy(onFullOutstanding = { taps++ }) })
-        compose.onNodeWithTag("fullOutstanding").performClick()
-        assertEquals(1, taps)
-        compose.onNodeWithContentDescription("Help: Full outstanding").assertExists()
+    fun paymentTypeAndRepeatThisPaymentRunTheirActions() {
+        val done = mutableListOf<String>()
+        show(
+            mutableStateOf(payment().copy(paymentType = CardPaymentType.STATEMENT_DUE)),
+            extra = { it.copy(onPaymentType = { t -> done += t.name }, onRepeatPayment = { done += "repeat" }) },
+        )
+        compose.onNodeWithTag("paymentType_FULL_OUTSTANDING").performScrollTo().performClick()
+        compose.onNodeWithTag("repeatThisPayment").performScrollTo().performClick()
+        assertEquals(listOf("FULL_OUTSTANDING", "repeat"), done)
     }
 
     @Test
-    fun fullOutstandingIsHiddenAtZero() {
-        show(mutableStateOf(payment(owed = 0)))
-        compose.onNodeWithTag("fullOutstanding").assertDoesNotExist()
+    fun remindMeSaysWhenNotificationsAreOffOnlyWhileItIsOn() {
+        val holder = mutableStateOf(base().copy(repeat = RepeatOption.MONTHLY, notificationsOn = false))
+        var opened = 0
+        show(holder, extra = { it.copy(onNotificationSettings = { opened++ }) })
+        compose.onNodeWithTag("remindMe").assertExists()
+        compose.onNodeWithTag("notificationsOff").assertDoesNotExist()
+        holder.value = holder.value.copy(reminderDays = 3)
+        compose.waitForIdle()
+        compose.onNodeWithTag("notificationsOff").assertExists()
+        compose.onNodeWithTag("notificationSettings").performScrollTo().performClick()
+        assertEquals(1, opened)
+    }
+
+    @Test
+    fun aNewRepeatingCardPaymentOffersOnlyAskMeFirst() {
+        show(mutableStateOf(base().copy(type = TransactionType.TRANSFER, toAccountId = 2, repeat = RepeatOption.MONTHLY, amountText = "150")))
+        compose.onNodeWithTag("whenAsk").assertExists()
+        compose.onNodeWithTag("whenAuto").assertDoesNotExist()
+    }
+
+    @Test
+    fun aRepeatedPaymentQuestionWithoutItsDetailsClosesItself() {
+        var closed = 0
+        show(mutableStateOf(payment().copy(pendingDialog = SaveDialog.REPEATED_PAYMENT)), extra = { it.copy(onDismissDialog = { closed++ }) })
+        compose.waitForIdle()
+        assertEquals(1, closed)
+        compose.onNodeWithText("Save this payment again?").assertDoesNotExist()
+    }
+
+    @Test
+    fun theRepeatedPaymentQuestionNamesTheEarlierPayment() {
+        var saved = 0
+        show(
+            mutableStateOf(
+                payment().copy(
+                    pendingDialog = SaveDialog.REPEATED_PAYMENT,
+                    repeatedPayment = RepeatedPayment(500_000, "Fake bank", "Fake card", LocalDate.of(2026, 11, 20).atTime(9, 0)),
+                ),
+            ),
+            extra = { it.copy(onConfirmRepeatedPayment = { saved++ }) },
+        )
+        compose.onNodeWithText("Save this payment again?").assertExists()
+        compose.onNodeWithText("from Fake bank to Fake card was already saved on", substring = true).assertExists()
+        compose.onNodeWithTag("repeatedPaymentSave").performClick()
+        assertEquals(1, saved)
     }
 
     @Test

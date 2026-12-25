@@ -24,9 +24,9 @@ import com.homebudget.app.domain.model.Category
 import com.homebudget.app.domain.model.CategoryKind
 import com.homebudget.app.ui.common.AmountField
 import com.homebudget.app.ui.common.AmountOperatorRow
+import com.homebudget.app.ui.common.BackDecision
+import com.homebudget.app.ui.common.BackGuardWithDuplicate
 import com.homebudget.app.ui.common.rememberAmountInputController
-import com.homebudget.app.ui.edit.BackDecision
-import com.homebudget.app.ui.edit.BackGuardWithDuplicate
 import com.homebudget.app.ui.edit.EditFormState
 import com.homebudget.app.ui.edit.EditLineState
 import com.homebudget.app.ui.edit.REMOVE_ITEM_LINES_FIRST

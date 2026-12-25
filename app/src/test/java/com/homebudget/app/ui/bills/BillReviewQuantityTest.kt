@@ -91,6 +91,7 @@ class BillReviewQuantityTest {
         val vm = viewModels.track(BillReviewViewModel(
             SavedStateHandle(mapOf("id" to billId)),
             bills, repos.accounts(), repos.categories(), settings, BillImageStore(ApplicationProvider.getApplicationContext()), UserMessages(),
+            methodRepository = repos.paymentMethods(), purposeRepository = repos.purposes(),
         ))
         val deadline = System.currentTimeMillis() + 10_000
         while (System.currentTimeMillis() < deadline) {

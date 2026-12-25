@@ -28,9 +28,9 @@ class BackupMessagesTest {
     }
 
     @Test
-    fun overTheLimitSaysNothingWasMadeAndNamesTheLimit() {
+    fun overTheLimitSaysNothingWasSaved() {
         assertEquals(
-            "Can't create this backup. It is over the size limit (50 MB). Nothing was saved.",
+            "Can't create this backup. It is over the size limit. Nothing was saved.",
             BackupMessages.tooLarge(),
         )
     }
@@ -50,6 +50,18 @@ class BackupMessagesTest {
             BackupMessages.saved(result),
         )
         assertTrue(BackupMessages.saved(ExportResult.Saved(1, BackupCodec.MAX_BYTES)).contains("100 %"))
+    }
+
+    @Test
+    fun theUnpackedSizeSetsThePercentWhenItIsNearerItsLimit() {
+        // The limits are 50 MB for the file and 200 MB unpacked; 180 MB unpacked is 90 % of 200 MB.
+        val result = ExportResult.Saved(7, 1000, 180L * 1024 * 1024)
+        assertEquals(
+            "Backup saved (7 transactions). This backup is 90 % of the size limit. It may stop working when your data grows.",
+            BackupMessages.saved(result),
+        )
+        // Exactly 80 % of the unpacked limit gets no note.
+        assertEquals("Backup saved (7 transactions)", BackupMessages.saved(ExportResult.Saved(7, 1000, 160L * 1024 * 1024)))
     }
 
     @Test

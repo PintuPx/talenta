@@ -55,11 +55,11 @@ fun BackupAndDataScreen(onBack: () -> Unit, vm: SettingsViewModel = hiltViewMode
     var dialog by rememberSaveable { mutableStateOf<BackupDialog?>(null) }
     val withDeviceLock = rememberWithDeviceLock(vm)
 
-    val exportLauncher = rememberOwnPickerLauncher(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+    val exportLauncher = rememberOwnPickerLauncher(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
         if (uri == null) vm.clearDeviceConfirmation() else vm.export(uri.toString())
     }
     val importLauncher = rememberOwnPickerLauncher(ActivityResultContracts.OpenDocument()) { uri ->
-        uri?.let { vm.inspectBackup(it.toString()) }
+        if (uri == null) vm.clearDeviceConfirmation() else vm.inspectBackup(uri.toString())
     }
 
     Scaffold(
@@ -80,27 +80,37 @@ fun BackupAndDataScreen(onBack: () -> Unit, vm: SettingsViewModel = hiltViewMode
                 }
             }
             SettingRow(Icons.Filled.FileDownload, "Restore from backup", "Replace current data with a backup file", chevron = true) {
-                try {
-                    importLauncher.launch(arrayOf("application/json", "application/octet-stream", "text/plain"))
-                } catch (e: ActivityNotFoundException) {
-                    vm.showMessage(PICKER_UNAVAILABLE)
-                } catch (e: SecurityException) {
-                    vm.showMessage(PICKER_UNAVAILABLE)
+                val ask = settings?.askForDeviceLock ?: true
+                withDeviceLock(ask, "Restore from backup") {
+                    try {
+                        // Zip for today's backups; the other types keep older plain JSON backups pickable.
+                        importLauncher.launch(arrayOf("application/zip", "application/json", "application/octet-stream", "text/plain"))
+                    } catch (e: ActivityNotFoundException) {
+                        vm.clearDeviceConfirmation()
+                        vm.showMessage(PICKER_UNAVAILABLE)
+                    } catch (e: SecurityException) {
+                        vm.clearDeviceConfirmation()
+                        vm.showMessage(PICKER_UNAVAILABLE)
+                    }
                 }
             }
             SettingRow(
                 Icons.Filled.DeleteForever,
                 "Clear all data",
-                "Delete every transaction, account, category and bill",
+                "Delete all your records on this phone",
                 danger = true,
-            ) { dialog = BackupDialog.CLEAR }
+            ) {
+                val ask = settings?.askForDeviceLock ?: true
+                withDeviceLock(ask, "Clear all data") { dialog = BackupDialog.CLEAR }
+            }
         }
     }
 
     when (dialog) {
         BackupDialog.EXPORT_WARNING -> ConfirmDialog(
             title = "Export backup",
-            message = "The backup file contains all your financial records, including bill items, in readable (unencrypted) form. " +
+            message = "The backup is a compressed .zip file with all your financial records, including bill items. " +
+                "It is not encrypted: anyone who opens it can read them. " +
                 "Store it somewhere private and only share it with people you trust.\n\n" +
                 "Bill photos are not included in the backup; they stay on this device." +
                 // Only when the size could be worked out; it never blocks the export.
@@ -111,7 +121,7 @@ fun BackupAndDataScreen(onBack: () -> Unit, vm: SettingsViewModel = hiltViewMode
                 dialog = null
                 vm.clearExportEstimate()
                 try {
-                    exportLauncher.launch("talenta-backup-${LocalDate.now()}.json")
+                    exportLauncher.launch("talenta-backup-${LocalDate.now()}.zip")
                 } catch (e: ActivityNotFoundException) {
                     vm.clearDeviceConfirmation()
                     vm.showMessage(PICKER_UNAVAILABLE)
@@ -126,13 +136,24 @@ fun BackupAndDataScreen(onBack: () -> Unit, vm: SettingsViewModel = hiltViewMode
             var understood by rememberSaveable { mutableStateOf(false) }
             ConfirmDialog(
                 title = "Clear all data?",
-                message = "This permanently deletes all transactions, accounts, categories, budgets, repeating transactions, bills and bill photos on this device. " +
+                message = "This permanently deletes all your records on this device: transactions, accounts, categories, budgets, repeating transactions, " +
+                    "bills and bill photos, payment methods, purposes, stock, the shopping list, vouchers, reward points, " +
+                    "expense members and tags, History and saved bug reports. " +
                     "Default categories and a Cash account will be recreated. This cannot be undone. " +
                     "Export a backup first if you may need this data.",
                 confirmLabel = "Delete everything",
                 confirmEnabled = understood,
-                onConfirm = { dialog = null; understood = false; vm.clearAllData() },
-                onDismiss = { dialog = null; understood = false },
+                onConfirm = {
+                    val ask = settings?.askForDeviceLock ?: true
+                    // Ask again when no confirmation is held; cancelling the prompt leaves this dialog open.
+                    // While a job is running there is no prompt: the view model says it is busy.
+                    withDeviceLock(ask && !vm.busy.value && !vm.hasDeviceConfirmation(), "Clear all data") {
+                        dialog = null
+                        understood = false
+                        vm.clearAllData()
+                    }
+                },
+                onDismiss = { dialog = null; understood = false; vm.clearDeviceConfirmation() },
                 extraContent = {
                     Row(
                         Modifier.fillMaxWidth().clickable(role = Role.Checkbox) { understood = !understood },
@@ -154,7 +175,14 @@ fun BackupAndDataScreen(onBack: () -> Unit, vm: SettingsViewModel = hiltViewMode
                 "${p.file.accounts.size} accounts and ${p.file.categories.size} categories (currency ${p.file.currencyCode}).\n\n" +
                 "Restoring REPLACES all current data on this device. Restoring the same file again will not create duplicates.",
             confirmLabel = "Replace and restore",
-            onConfirm = vm::confirmRestore,
+            onConfirm = {
+                val ask = settings?.askForDeviceLock ?: true
+                // Ask again when no confirmation is held; cancelling the prompt leaves this dialog open.
+                // While a job is running there is no prompt: the view model says it is busy.
+                withDeviceLock(ask && !vm.busy.value && !vm.hasDeviceConfirmation(), "Restore from backup") {
+                    vm.confirmRestore()
+                }
+            },
             onDismiss = vm::cancelRestore,
         )
     }

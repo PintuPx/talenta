@@ -12,6 +12,7 @@ import com.homebudget.app.domain.model.Category
 import com.homebudget.app.domain.model.CategoryKind
 import com.homebudget.app.ui.common.UserMessages
 import com.homebudget.app.ui.TestViewModels
+import com.homebudget.app.ui.common.movedItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first

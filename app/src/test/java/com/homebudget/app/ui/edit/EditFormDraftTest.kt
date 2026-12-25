@@ -4,6 +4,7 @@ import com.homebudget.app.domain.model.Frequency
 import com.homebudget.app.domain.recurring.AmountMode
 import com.homebudget.app.domain.recurring.ExecutionMode
 import com.homebudget.app.domain.recurring.RepeatOption
+import com.homebudget.app.ui.common.BackDecision
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue

@@ -210,6 +210,7 @@ class DefaultAccountTest {
         val vm = viewModels.track(EditTransactionViewModel(
             handle, repos.transactions(), recurring, accounts, repos.categories(),
             settings, UserMessages(), repos.monthLocks, repos.expenseFamily, repos.bills(),
+            methodRepository = repos.paymentMethods(), purposeRepository = repos.purposes(),
         ))
         val deadline = System.currentTimeMillis() + 10_000
         while (System.currentTimeMillis() < deadline && vm.state.value.loading) Thread.sleep(10)
@@ -234,6 +235,7 @@ class DefaultAccountTest {
         val vm = viewModels.track(BillReviewViewModel(
             SavedStateHandle(mapOf("id" to billId)),
             bills, accounts, repos.categories(), settings, BillImageStore(ApplicationProvider.getApplicationContext()), UserMessages(),
+            methodRepository = repos.paymentMethods(), purposeRepository = repos.purposes(),
         ))
         val deadline = System.currentTimeMillis() + 10_000
         while (System.currentTimeMillis() < deadline && vm.state.value.loading) Thread.sleep(10)

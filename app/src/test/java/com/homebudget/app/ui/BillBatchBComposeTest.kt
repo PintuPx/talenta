@@ -96,6 +96,7 @@ abstract class BillBatchBBase : RestoreComposeBase() {
     protected fun reviewVm(id: Long) = viewModels.track(BillReviewViewModel(
         SavedStateHandle(mapOf("id" to id)), bills, repos.accounts(), repos.categories(), settings,
         BillImageStore(ApplicationProvider.getApplicationContext<Context>()), UserMessages(),
+        methodRepository = repos.paymentMethods(), purposeRepository = repos.purposes(),
     ))
 }
 
@@ -329,6 +330,7 @@ class BillCardComposeTest : BillBatchBBase() {
             repos.transactions(),
             RecurringRepository(db, repos.transactions(), clock, repos.writer, SharedSpaceProvider, repos.monthLocks),
             repos.accounts(), repos.categories(), settings, UserMessages(), repos.monthLocks, repos.expenseFamily, bills, DiscardedEntryStore(),
+            methodRepository = repos.paymentMethods(), purposeRepository = repos.purposes(),
         ))
         var opened = 0L
         compose.setContent {
@@ -368,6 +370,7 @@ class EditTransactionDuplicateScreenComposeTest : BillBatchBBase() {
             repos.transactions(),
             RecurringRepository(db, repos.transactions(), clock, repos.writer, SharedSpaceProvider, repos.monthLocks),
             repos.accounts(), repos.categories(), settings, UserMessages(), repos.monthLocks, repos.expenseFamily, bills, DiscardedEntryStore(),
+            methodRepository = repos.paymentMethods(), purposeRepository = repos.purposes(),
         ))
         var duplicatedOf = -1L
         compose.setContent {

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The wallet of ic_wallet_mono without the launcher icon's margin, for the status bar. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="64"
+    android:viewportHeight="64">
+    <group
+        android:translateX="-23"
+        android:translateY="-21">
+        <path
+            android:fillColor="#FF000000"
+            android:pathData="M45,52L45,24L65,24L65,52zM32,46h44a6,6 0,0 1,6 6v24a6,6 0,0 1,-6 6h-44a6,6 0,0 1,-6 -6v-24a6,6 0,0 1,6 -6zM60,58h20a4,4 0,0 1,4 4v6a4,4 0,0 1,-4 4h-20a6,6 0,0 1,-6 -6v-2a6,6 0,0 1,6 -6z" />
+    </group>
+</vector>

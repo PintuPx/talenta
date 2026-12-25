@@ -24,6 +24,8 @@ import androidx.compose.runtime.CompositionLocalProvider
 import com.homebudget.app.domain.family.ExpensePerson
 import com.homebudget.app.domain.help.HelpCategory
 import com.homebudget.app.domain.help.HelpSelection
+import com.homebudget.app.ui.common.BackDecision
+import com.homebudget.app.ui.common.BackGuard
 import com.homebudget.app.ui.common.help.LocalEnabledHelpCategories
 import com.homebudget.app.domain.family.ExpensePersonTag
 import com.homebudget.app.domain.family.ExpenseTag
@@ -31,8 +33,6 @@ import com.homebudget.app.domain.model.Account
 import com.homebudget.app.domain.model.AccountType
 import com.homebudget.app.domain.model.Category
 import com.homebudget.app.domain.model.CategoryKind
-import com.homebudget.app.ui.edit.BackDecision
-import com.homebudget.app.ui.edit.BackGuard
 import com.homebudget.app.ui.edit.EditFormState
 import com.homebudget.app.ui.edit.READ_ONLY_MONTH_CLOSED
 import com.homebudget.app.ui.theme.AppTheme

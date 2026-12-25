@@ -135,7 +135,7 @@ class ReportsCsvExportSpaceTest {
         // The repositories follow the selected space, as in the app.
         val vm = viewModels.track(ReportsViewModel(
             TransactionRepository(db, clock, repos.writer, repos.expenseFamily, space), repos.accounts(space), repos.categories(space),
-            PurchaseRepository(db), settings, storage, messages, repos.expenseFamily, space, handle,
+            PurchaseRepository(db), repos.paymentMethods(space), settings, storage, messages, repos.expenseFamily, space, handle,
         ))
         if (!waitUntilLoaded) return vm
         collectors += scope.launch { vm.state.collect { } }

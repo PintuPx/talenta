@@ -135,7 +135,7 @@ class CategoriesViewModelTest {
         v.editor.value = CategoryEditor(id = id, name = "Fake used", kind = CategoryKind.INCOME)
         v.save()
         waitUntil { v.editor.value?.error != null }
-        assertEquals("Used by 1 budget. Change those first.", v.editor.value?.error)
+        assertEquals("This category is in use and can't change type.", v.editor.value?.error)
         assertEquals(CategoryKind.EXPENSE, repos.categories().observeCategories().first().first { it.id == id }.kind)
     }
 

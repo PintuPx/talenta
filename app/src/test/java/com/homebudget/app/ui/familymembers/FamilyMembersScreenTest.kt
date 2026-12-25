@@ -7,6 +7,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.lifecycle.SavedStateHandle
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -71,7 +72,7 @@ class FamilyMembersScreenTest {
     }
 
     private fun show() {
-        val vm = viewModels.track(ExpenseFamilyMembersViewModel(repos.expenseFamily, UserMessages(), repos.recurring()))
+        val vm = viewModels.track(ExpenseFamilyMembersViewModel(repos.expenseFamily, UserMessages(), repos.recurring(), SavedStateHandle()))
         compose.setContent { AppTheme { ExpenseFamilyMembersScreen(onBack = {}, viewModel = vm) } }
         compose.waitUntil(5_000) {
             compose.onAllNodesWithTextCount("Members") > 0
@@ -123,7 +124,7 @@ class FamilyMembersScreenTest {
             names.forEach { repos.expenseFamily.setTagMember(tag, repos.expenseFamily.addPerson(it), true) }
         }
         show()
-        waitForText("Fake Tag")
+        waitForText("Fake Tag (8)")
 
         // Each name shows twice: the Members row and the chip on the tag card.
         names.forEach { name ->
@@ -152,12 +153,12 @@ class FamilyMembersScreenTest {
         compose.onAllNodes(androidx.compose.ui.test.hasText("Make inactive") and androidx.compose.ui.test.hasClickAction())
             .onLast().performClick()
         waitForText("Inactive")
-        waitForText("Member: Fake Person A")
+        waitForText("Member: Fake Person A (inactive)")
         assertTrue(runBlocking { repos.expenseFamily.observeActivePeople().first() }.isEmpty())
 
         compose.onNodeWithText("Make active").performClick()
         compose.waitUntil(5_000) { compose.onAllNodesWithTextCount("Make active") == 0 }
-        assertEquals(0, compose.onAllNodesWithTextCount("Member: Fake Person A"))
+        assertEquals(0, compose.onAllNodesWithTextCount("Member: Fake Person A (inactive)"))
         assertEquals(1, runBlocking { repos.expenseFamily.observeActivePeople().first() }.size)
     }
 

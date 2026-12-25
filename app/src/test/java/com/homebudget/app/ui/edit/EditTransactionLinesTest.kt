@@ -22,6 +22,7 @@ import com.homebudget.app.domain.model.Transaction
 import com.homebudget.app.domain.model.TransactionType
 import com.homebudget.app.domain.recurring.RepeatOption
 import com.homebudget.app.domain.validation.TxField
+import com.homebudget.app.ui.common.BackDecision
 import com.homebudget.app.ui.common.UserMessages
 import com.homebudget.app.ui.TestViewModels
 import kotlinx.coroutines.CoroutineScope
@@ -119,6 +120,7 @@ class EditTransactionLinesTest {
         val vm = viewModels.track(EditTransactionViewModel(
             handle, repos.transactions(), recurring, repos.accounts(), repos.categories(),
             settings, messages, repos.monthLocks, repos.expenseFamily, repos.bills(), store,
+            methodRepository = repos.paymentMethods(), purposeRepository = repos.purposes(),
         ))
         val deadline = System.currentTimeMillis() + 10_000
         while (System.currentTimeMillis() < deadline) {

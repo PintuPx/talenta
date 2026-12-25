@@ -23,10 +23,14 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.homebudget.app.domain.money.MoneyFormatter
+import com.homebudget.app.domain.recurring.SnoozeOption
 import com.homebudget.app.ui.common.LocalMoneyFormatter
+import com.homebudget.app.ui.common.SnoozedChip
+import com.homebudget.app.ui.common.StatusChip
 
 /** What the sheet's buttons do. The screen closes the sheet before it navigates. */
 data class CycleSheetActions(
@@ -36,20 +40,21 @@ data class CycleSheetActions(
     val onUndoSkip: (ruleId: Long, cycle: Int) -> Unit,
     val onOpenTransaction: (transactionId: Long) -> Unit,
     val onEditRule: (ruleId: Long) -> Unit,
+    val onSnooze: (ruleId: Long, cycle: Int, option: SnoozeOption) -> Unit = { _, _, _ -> },
 )
 
-/** "₹15,000.00", "about ₹4,500.00", "Variable amount", "2 × ₹15,000.00", "3 overdue". */
+/** "₹15,000.00", "about ₹4,500.00", "Variable amount", "2 × ₹15,000.00", "3 overdue" (income: "3 late"). */
 fun amountText(amount: AmountDisplay, fmt: MoneyFormatter): String = when (amount) {
     is AmountDisplay.Exact -> fmt.format(amount.minor)
     is AmountDisplay.Estimate -> "about " + fmt.format(amount.minor)
     AmountDisplay.Variable -> "Variable amount"
     is AmountDisplay.Multiple -> "${amount.count} × " + fmt.format(amount.minor)
-    is AmountDisplay.Count -> "${amount.count} overdue"
+    is AmountDisplay.Count -> "${amount.count} " + if (amount.late) "late" else "overdue"
 }
 
 /**
  * Cycle details (M050-20, § 3.4): name, status in words, the cycle's facts and the actions of its status. Closed due
- * month: only Add to current month. Never writes by itself; Skip and Undo skip go to the view model.
+ * month: only Add to current month. Never writes by itself; Skip, Undo skip and Snooze go to the view model.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -67,7 +72,13 @@ fun CycleDetailsSheet(sheet: CycleSheetUi, actions: CycleSheetActions) {
                 style = MaterialTheme.typography.titleLarge,
                 modifier = Modifier.semantics { heading() }.testTag("cycleSheetTitle"),
             )
-            StatusChip(sheet.status, Modifier.testTag("cycleSheetStatus"))
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                StatusChip(sheet.status, Modifier.testTag("cycleSheetStatus"))
+                if (sheet.snoozed) SnoozedChip(Modifier.testTag("cycleSheetSnoozed"))
+            }
+            sheet.remindsAgain?.let {
+                Text(it, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.testTag("cycleSheetRemindsAgain"))
+            }
             sheet.rows.forEach { row ->
                 val value = listOfNotNull(row.text, row.amount?.let { amountText(it, fmt) }).joinToString(" · ")
                 FlowRow(
@@ -92,6 +103,20 @@ fun CycleDetailsSheet(sheet: CycleSheetUi, actions: CycleSheetActions) {
                     color = MaterialTheme.colorScheme.error,
                     modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }.testTag("cycleSheetError"),
                 )
+            }
+            if (sheet.snoozeOptions.isNotEmpty()) {
+                Text("Snooze", style = MaterialTheme.typography.titleSmall, modifier = Modifier.testTag("sheetSnoozeCaption"))
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    sheet.snoozeOptions.forEach { option ->
+                        OutlinedButton(
+                            onClick = { actions.onSnooze(sheet.ruleId, sheet.cycle, option) },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                                // TalkBack: "Tomorrow, button, double tap to snooze".
+                                .semantics { onClick(label = "snooze", action = null) }
+                                .testTag("sheetSnooze_$option"),
+                        ) { Text(CalendarText.snoozeWord(option)) }
+                    }
+                }
             }
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (a.raise != RaiseKind.NONE) {

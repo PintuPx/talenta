@@ -9,8 +9,9 @@ import com.homebudget.app.domain.recurring.CalendarGroupKind
 import com.homebudget.app.domain.recurring.CalendarRanges
 import com.homebudget.app.domain.recurring.CalendarView
 import com.homebudget.app.domain.recurring.CycleStatus
-import com.homebudget.app.domain.recurring.DotKind
+import com.homebudget.app.domain.recurring.DayMark
 import com.homebudget.app.domain.recurring.RuleFacts
+import com.homebudget.app.domain.recurring.SnoozeOption
 import com.homebudget.app.domain.recurring.VersionFacts
 import com.homebudget.app.ui.common.RepeatingName
 import org.junit.Assert.assertEquals
@@ -164,12 +165,12 @@ class CalendarModelsTest {
         assertEquals("Due Tue, 15 Dec · paid Sat, 12 Dec", paid)
     }
 
-    // ---- day cells: dots, today outlined, selected filled (acceptances 2 and 3) ----
+    // ---- day cells: badges, today outlined, selected tinted, TalkBack ----
 
     @Test
     fun todayStaysMarkedWhenAnotherDateIsSelected() {
         val selected = LocalDate.of(2026, 12, 10)
-        val cells = dayCells(YearMonth.of(2026, 12), DayOfWeek.MONDAY, selected, today, emptyMap(), emptyMap())
+        val cells = dayCells(YearMonth.of(2026, 12), DayOfWeek.MONDAY, selected, today, emptyMap())
         val c13 = cells.filterNotNull().first { it.date == today }
         val c10 = cells.filterNotNull().first { it.date == selected }
         assertTrue(c13.isToday)
@@ -182,8 +183,8 @@ class CalendarModelsTest {
 
     @Test
     fun gridStartsOnTheLocalesFirstDayAndFillsWholeWeeks() {
-        val monday = dayCells(YearMonth.of(2026, 12), DayOfWeek.MONDAY, today, today, emptyMap(), emptyMap())
-        val sunday = dayCells(YearMonth.of(2026, 12), DayOfWeek.SUNDAY, today, today, emptyMap(), emptyMap())
+        val monday = dayCells(YearMonth.of(2026, 12), DayOfWeek.MONDAY, today, today, emptyMap())
+        val sunday = dayCells(YearMonth.of(2026, 12), DayOfWeek.SUNDAY, today, today, emptyMap())
         assertEquals(0, monday.size % 7)
         assertEquals(0, sunday.size % 7)
         assertEquals(1, monday.takeWhile { it == null }.size) // 1 Dec 2026 is a Tuesday
@@ -191,19 +192,55 @@ class CalendarModelsTest {
     }
 
     @Test
-    fun dotAndCountSitExactlyOnDatesWithItems() {
-        val rules = listOf(rule())
+    fun aBadgeSitsExactlyOnDatesWithItems() {
         val month = YearMonth.of(2026, 12)
-        val dots = CalendarRanges.dots(rules, month, today)
-        val counts = month.atDay(1).datesUntil(month.atEndOfMonth().plusDays(1)).toList()
-            .associateWith { CalendarRanges.itemsOn(rules, it, today).size }.filterValues { it > 0 }
-        val cells = dayCells(month, DayOfWeek.MONDAY, today, today, dots, counts).filterNotNull()
-        val withDot = cells.filter { it.dot != null }.map { it.date }
-        assertEquals(listOf(LocalDate.of(2026, 12, 10)), withDot)
-        assertEquals(DotKind.ITEMS, cells.first { it.date == LocalDate.of(2026, 12, 10) }.dot)
-        assertEquals(1, cells.first { it.date == LocalDate.of(2026, 12, 10) }.itemCount)
-        assertEquals(withDot, cells.filter { it.itemCount > 0 }.map { it.date })
-        assertEquals("Thursday 10 December, 1 item", CalendarText.dayDescription(cells.first { it.dot != null }, en))
+        val marks = CalendarRanges.monthMarks(listOf(rule()), month, today)
+        val cells = dayCells(month, DayOfWeek.MONDAY, today, today, marks).filterNotNull()
+        assertEquals(listOf(LocalDate.of(2026, 12, 10)), cells.filter { it.mark != null }.map { it.date })
+        assertEquals(31, cells.size)
+        assertEquals(
+            "Thursday 10 December, 1 repeating item, overdue",
+            CalendarText.dayDescription(cells.first { it.mark != null }, en),
+        )
+    }
+
+    @Test
+    fun talkBackNamesTheNumberAndTheMostUrgentStatus() {
+        val monday = LocalDate.of(2026, 5, 4)
+        fun said(mark: DayMark, isToday: Boolean = false, isSelected: Boolean = false) =
+            CalendarText.dayDescription(DayCell(monday, isToday, isSelected, mark), en)
+        assertEquals("Monday 4 May, 3 repeating items, includes overdue items", said(DayMark(3, CycleStatus.OVERDUE)))
+        assertEquals(
+            "Monday 4 May, today, selected, 12 repeating items, includes not received items",
+            said(DayMark(12, CycleStatus.NOT_RECEIVED), isToday = true, isSelected = true),
+        )
+        assertEquals("Monday 4 May, 1 repeating item, paused", said(DayMark(1, CycleStatus.PAUSED)))
+        for (status in CycleStatus.entries) {
+            val word = CalendarText.statusWord(status).lowercase()
+            assertEquals("Monday 4 May, 2 repeating items, includes $word items", said(DayMark(2, status)))
+        }
+    }
+
+    @Test
+    fun theBadgeShowsNinePlusAboveNine() {
+        assertEquals("1", CalendarText.badgeText(1))
+        assertEquals("9", CalendarText.badgeText(9))
+        assertEquals("9+", CalendarText.badgeText(10))
+        assertEquals("9+", CalendarText.badgeText(31))
+    }
+
+    @Test
+    fun theKeyNamesTheSixStatusesWithoutSnoozed() {
+        assertEquals(
+            listOf("Forecast", "Open", "Overdue", "Paid", "Skipped", "Paused"),
+            CalendarText.KEY_STATUSES.map(CalendarText::statusWord),
+        )
+    }
+
+    @Test
+    fun snoozeWords() {
+        assertEquals(listOf("Tomorrow", "In 3 days", "Next week"), SnoozeOption.entries.map(CalendarText::snoozeWord))
+        assertEquals("Reminds again Thu, 24 Dec", CalendarText.remindsAgain(LocalDate.of(2026, 12, 24), today, en))
     }
 
     // ---- sheet actions (D3.4, D3.11) ----
@@ -277,6 +314,21 @@ class CalendarModelsTest {
         val a = actions(CycleStatus.OVERDUE, deleted = true)
         assertFalse(a.edit)
         assertEquals(RaiseKind.RAISE, a.raise)
+        assertFalse(a.skip)
+    }
+
+    @Test
+    fun deletedRuleOffersSkipOnlyForAKeptCycleAndNeverUndoSkip() {
+        val kept = sheetActions(CycleStatus.OVERDUE, false, true, true, false, nov, en, cycleKept = true)
+        assertTrue(kept.skip)
+        assertFalse(kept.edit)
+        val skipped = actions(CycleStatus.SKIPPED, deleted = true)
+        assertFalse(skipped.undoSkip)
+        assertFalse(skipped.skip)
+        assertFalse(skipped.edit)
+        val paid = actions(CycleStatus.PAID, deleted = true, linked = true)
+        assertTrue(paid.openTransaction)
+        assertFalse(paid.edit)
     }
 
     @Test

@@ -18,6 +18,8 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -65,6 +67,31 @@ class EditTransactionLinesComposeTest {
     }
 
     private fun text(t: String) = compose.onNodeWithText(t, substring = true)
+
+    // Many lines: each card changes on its own
+
+    @Test
+    fun editingAndRemovingAmongManyLinesChangesTheRightLine() {
+        val h = mutableStateOf(expense().copy(amountText = "40", lines = lines(*Array(40) { "1" })))
+        show(h)
+
+        compose.onNodeWithTag("line2Remove").performScrollTo().performClick()
+        compose.onNodeWithTag("line2Item").performScrollTo().performTextReplacement("Renamed")
+
+        compose.runOnIdle {
+            assertEquals(39, h.value.lines.size)
+            assertEquals("u3", h.value.lines[1].uid)
+            assertEquals("Renamed", h.value.lines[1].item)
+            assertEquals("Item 4", h.value.lines[2].item)
+        }
+        compose.onNodeWithTag("line2Item").assertTextContains("Renamed")
+        compose.onNodeWithTag("line3Item").assertTextContains("Item 4")
+
+        compose.onNodeWithTag("line39Amount").performScrollTo().performTextReplacement("2")
+        compose.runOnIdle { assertEquals("2", h.value.lines.last().amountText) }
+        compose.onNodeWithTag("linesFooter").performScrollTo()
+        text("Lines match the total").assertExists()
+    }
 
     // Add items and the reason line
 
