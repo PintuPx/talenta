@@ -96,6 +96,7 @@ class BillReviewDraftSpaceTest {
         val vm = viewModels.track(BillReviewViewModel(
             handle, bills, repos.accounts(), repos.categories(), settings,
             BillImageStore(ApplicationProvider.getApplicationContext()), UserMessages(), space,
+            methodRepository = repos.paymentMethods(space), purposeRepository = repos.purposes(space),
         ))
         val deadline = System.currentTimeMillis() + 10_000
         while (System.currentTimeMillis() < deadline) {

@@ -5,7 +5,6 @@ plugins {
     id("talenta.compose")
     alias(libs.plugins.kotlin.serialization)
     id("talenta.hilt")
-    alias(libs.plugins.room)
 }
 
 // Release signing is read from <project>/keystore.properties, which is git-ignored.
@@ -53,6 +52,9 @@ android {
         }
     }
 
+    // Test helpers shared with :core:data, where the repositories and their tests live.
+    sourceSets.getByName("test").kotlin.directories.add("../core/data/src/sharedTest/java")
+
     buildFeatures {
         resValues = true
         buildConfig = true
@@ -72,12 +74,19 @@ android {
     }
 }
 
-room {
-    schemaDirectory("$projectDir/schemas")
+// Tests moved with their code to the :core modules; the app's test command still runs them.
+tasks.matching { it.name == "testDebugUnitTest" }.configureEach {
+    dependsOn(":core:domain:test", ":core:data:testDebugUnitTest", ":core:ui:testDebugUnitTest")
+}
+tasks.matching { it.name == "connectedDebugAndroidTest" }.configureEach {
+    dependsOn(":core:data:connectedDebugAndroidTest")
 }
 
 dependencies {
     implementation(project(":core:model"))
+    implementation(project(":core:domain"))
+    implementation(project(":core:ui"))
+    implementation(project(":core:data"))
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
@@ -100,17 +109,11 @@ dependencies {
 
     implementation(libs.room.runtime)
     implementation(libs.room.ktx)
-    ksp(libs.room.compiler)
 
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.coroutines.android)
 
-    // On-device bill text recognition. Bundled model: works offline, nothing is downloaded.
-    implementation(libs.mlkit.text.recognition)
-    implementation(libs.androidx.exifinterface)
     implementation(libs.androidx.biometric)
-    implementation(libs.play.services.auth)
-    implementation(libs.kotlinx.coroutines.play.services)
 
     // JVM tests (run on this machine, including Robolectric-based Room and Compose tests)
     testImplementation(libs.junit)
@@ -118,14 +121,12 @@ dependencies {
     testImplementation(libs.androidx.test.core)
     testImplementation(libs.androidx.test.ext.junit)
     testImplementation(libs.robolectric)
-    testImplementation(libs.room.testing)
     testImplementation(platform(libs.compose.bom))
     testImplementation(libs.compose.ui.test.junit4)
 
     // Instrumented tests (require an emulator or device)
     androidTestImplementation(libs.androidx.test.ext.junit)
     androidTestImplementation(libs.androidx.test.runner)
-    androidTestImplementation(libs.room.testing)
     androidTestImplementation(platform(libs.compose.bom))
     androidTestImplementation(libs.compose.ui.test.junit4)
 }

@@ -21,7 +21,7 @@ No step is skipped. GitHub code-scanning and dependency alerts (gate 4) are revi
 
 ## 3. Gates (all must pass)
 1. [ ] `./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug` passes (includes `GuardrailTest`).
-2. [ ] `./gradlew :app:connectedDebugAndroidTest` on an emulator or device: the result XML shows tests > 0 and failures = 0.
+2. [ ] `./gradlew :app:connectedDebugAndroidTest` on an emulator or device: the result XML (under `app` and `core/data`) shows tests > 0 and failures = 0.
 3. [ ] Privacy and integrity review of every code change since the last tag (only changed code; nothing to review when only docs, tests or CI changed) against the guardrails in [CONTRIBUTING.md](../CONTRIBUTING.md). Findings are handled privately as described in [SECURITY.md](../SECURITY.md). Findings are graded P0 to P4 as in CONTRIBUTING "Review findings".
 4. [ ] `THIRD_PARTY_NOTICES.md` covers every dependency added since the last tag; GitHub code-scanning and dependency alerts are reviewed; the lockfiles and `gradle/verification-metadata.xml` changed only for intended dependency changes.
 5. [ ] `sh scripts/pii-check.sh` passes on the tree, the commits since the last tag, the signed APK and AAB, the release notes and the tag message; the signing certificate holds no personal data.
@@ -32,7 +32,7 @@ No step is skipped. GitHub code-scanning and dependency alerts (gate 4) are revi
 ## 4. Signed build
 - [ ] The signing key and its passwords have a copy off the build machine.
 - [ ] `./gradlew :app:assembleRelease :app:bundleRelease`; `apksigner verify` passes.
-- [ ] The merged release manifest has no `INTERNET` or other new permission and no analytics, ads or crash-reporter components.
+- [ ] The merged release manifest has no `INTERNET` permission, no permission beyond the approved ones (`POST_NOTIFICATIONS` and `RECEIVE_BOOT_COMPLETED` for reminders) and no analytics, ads or crash-reporter components.
 - [ ] APK and AAB sizes and SHA-256 recorded; the R8 mapping file kept privately.
 - [ ] Smoke test of the release APK on an emulator: start, add an entry, scan a bill, back up and restore, and every feature new in this release.
 - [ ] New screens checked at the largest font size, in dark mode and with TalkBack.
@@ -42,6 +42,7 @@ No step is skipped. GitHub code-scanning and dependency alerts (gate 4) are revi
 - [ ] `docs/STATUS.md`: a section for this version with the real test counts, lint result, devices used and what is still unverified.
 - [ ] `docs/FEATURES.md`: this release's rows moved to the shipped tables with **Released in**, each naming its test classes; **Known issues** lists every open bug that affects this version.
 - [ ] Every doc that describes a changed screen, label, setting or rule is checked against the code (`USER_GUIDE.md`, `README.md`, `CONTRIBUTING.md`, `ACCOUNTING_RULES.md`, `ARCHITECTURE.md`, `DECISIONS.md`, `SYNC.md`, `privacy-policy.md`, `RELEASE.md`, `VERSIONING.md`) and the in-app Help texts. A stale doc blocks the release.
+- [ ] When the release changes what the app stores: the exported schema (`core/data/schemas`) is compared with the last release's, new and older tables and columns both. The list of stored data on the in-app Privacy page and in `privacy-policy.md` names every kind of record, and the two agree.
 - [ ] The release ends with a short review of the time spent, kept with the release records.
 
 ## 6. Publish (each step needs the maintainer's OK)

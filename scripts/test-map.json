@@ -1,0 +1,370 @@
+{
+  "comment": "Map for scripts/test-feature.py. Test patterns are relative to com.homebudget.app: * stays in one package, a final .* takes a package with its subpackages. Source patterns match the path from the repository root, or the part after src/main/java/com/homebudget/app/ (* stays in one folder, ** crosses folders). pending: tests of a later batch, allowed to match nothing.",
+  "maxSelectedTests": 1200,
+  "maxCommandLength": 7000,
+  "always": {
+    "app": ["guardrails.GuardrailTest"]
+  },
+  "features": {
+    "accounts": {
+      "title": "Accounts and balances",
+      "source": ["ui/accounts/*", "data/repository/AccountContracts.kt", "data/settings/DefaultAccountStore.kt", "domain/finance/OpeningSign.kt"],
+      "tests": {
+        "domain": ["domain.finance.FinanceRulesAccountsTest", "domain.finance.OpeningSignTest"],
+        "data": ["data.repository.AccountDeleteInUseTest", "data.repository.AccountFollowUpsTest", "data.repository.KeptAccountOtherSpaceTest", "data.RepeatingArchivedAccountTest"],
+        "app": ["ui.accounts.Account*", "data.repository.DefaultAccountTest", "ui.bills.BillsViewModelDefaultAccountTest", "ui.edit.EditTransactionKeptAccountTest"]
+      },
+      "alsoRun": ["cards", "stored-value", "dashboard"]
+    },
+    "cards": {
+      "title": "Credit cards and payments",
+      "source": ["ui/accounts/card/**", "ui/edit/CardPaymentPanel.kt", "domain/finance/CardPaymentType.kt", "domain/finance/CardStatement.kt", "data/repository/CardPaymentModes.kt"],
+      "tests": {
+        "domain": ["domain.finance.FinanceRulesCardStatementTest"],
+        "data": ["data.repository.AccountCardRepositoryTest", "data.repository.CardStatementRepositoryTest", "data.repository.CardPaymentModesTest", "data.RepeatingCardPaymentTest", "data.repository.TransactionCardAndMoveTest"],
+        "app": ["ui.accounts.card.*", "ui.edit.CardPaymentPanelComposeTest", "ui.edit.EditTransactionRepeatedPaymentTest", "ui.edit.EditTransactionRecordPaymentTest"]
+      },
+      "alsoRun": ["accounts", "recurring"]
+    },
+    "stored-value": {
+      "title": "Gift and reloadable cards, vouchers, rewards",
+      "source": ["domain/rewards/**", "data/repository/RewardRepositories.kt", "ui/accounts/AccountTypeChoices.kt", "ui/accounts/rewards/**"],
+      "tests": {
+        "domain": ["domain.backup.BackupValidationRewardsTest", "domain.rewards.*"],
+        "data": ["data.repository.RewardStorageTest", "data.backup.BackupRewardsTest", "data.repository.RewardRepositoriesTest"],
+        "app": ["ui.accounts.AccountTypeChoicesTest", "ui.accounts.AccountGroupTest", "ui.accounts.AddNewScreenComposeTest", "ui.accounts.Rewards*", "ui.accounts.rewards.*", "ui.edit.EditTransactionRewardsTest"]
+      },
+      "alsoRun": ["accounts"]
+    },
+    "transactions": {
+      "title": "Income, expenses, transfers, entry list",
+      "source": ["ui/edit/**", "ui/transactions/**", "domain/validation/**", "domain/finance/ExpenseLineRules.kt", "domain/finance/LineQuantity.kt", "domain/finance/MissedItem.kt", "data/repository/ExpenseLinesText.kt"],
+      "tests": {
+        "domain": ["domain.validation.*", "domain.finance.ExpenseLineRulesTest", "domain.finance.LineQuantityTest", "domain.finance.MissedItemTest", "domain.finance.FinanceRulesLinesTest"],
+        "data": ["data.TransactionIntegrityTest", "data.TransactionSearchTest", "data.ExpenseLinesRepositoryTest", "data.PurchaseRepositoryQuantityTest", "data.repository.TransactionCardAndMoveTest"],
+        "ui": ["ui.common.ItemSheetStateTest", "ui.common.TransactionRowLinesLabelTest"],
+        "app": ["ui.edit.*", "ui.transactions.*", "ui.EditTransaction*", "ui.ItemSheetComposeTest", "ui.RepeatFieldTest", "ui.OperatorRowPlacementComposeTest", "ui.*RestoreComposeTest", "ui.BillCardComposeTest", "data.RepositoryTest"]
+      },
+      "alsoRun": ["cards", "bills", "reports"]
+    },
+    "recurring": {
+      "title": "Recurring and calendar",
+      "source": ["domain/recurring/**", "ui/recurring/**"],
+      "tests": {
+        "domain": ["domain.recurring.*"],
+        "data": ["data.PlanningRepositoryTest", "data.RecurringIntegrityTest", "data.RecurringReviewFixesTest", "data.Repeating*Test"],
+        "app": ["ui.recurring.*", "ui.edit.EditTransactionRaiseTest", "ui.edit.EditTransactionRepeatScheduleTest", "ui.RepeatFieldTest", "MainViewModelTest"]
+      },
+      "alsoRun": ["cards", "approval", "members", "dashboard", "reminders"]
+    },
+    "reminders": {
+      "title": "Reminders",
+      "source": ["data/db/ReminderDaos.kt", "data/repository/ReminderRepository.kt", "reminder/**"],
+      "tests": {
+        "domain": ["domain.recurring.ReminderRulesTest"],
+        "data": ["data.repository.StorageV8RepositoryTest", "data.ReminderRepositoryTest", "data.ReminderApprovalTest", "data.ReminderEditTest"],
+        "app": ["reminder.*", "ui.edit.EditTransactionReminderTest"]
+      },
+      "alsoRun": ["recurring", "approval"]
+    },
+    "payment-methods": {
+      "title": "Payment methods and purposes",
+      "source": ["data/db/PaymentMethodDaos.kt", "data/db/PurposeDaos.kt", "data/repository/PaymentMethodRepository.kt", "data/repository/PurposeRepository.kt", "data/repository/MethodPurposeChecks.kt", "domain/payment/**", "domain/purpose/**", "ui/purposes/**"],
+      "tests": {
+        "domain": ["domain.payment.*", "domain.purpose.*", "domain.**.*MethodPurpose*Test"],
+        "data": ["data.repository.StorageV8RepositoryTest", "data.repository.UnchangedSaveTest", "data.repository.PaymentMethod*Test", "data.repository.Purpose*Test", "data.**.*MethodPurpose*Test", "data.backup.MethodPurposeBackupTest"],
+        "app": ["ui.ExpenseFormMethodComposeTest", "ui.accounts.PaymentMethod*Test", "ui.purposes.*", "ui.common.AccountMethodListComposeTest", "ui.common.PurposePickerComposeTest", "ui.common.PageTitleComposeTest", "ui.edit.AccountChoiceTest", "ui.**.*Method*Test"]
+      },
+      "alsoRun": ["accounts", "transactions", "bills", "reports"],
+      "pending": {
+        "ui": ["ui.common.AccountMethodListComposeTest", "ui.common.PurposePickerComposeTest", "ui.common.PageTitleComposeTest"],
+        "app": ["ui.edit.PurposePickerComposeTest", "ui.edit.AccountMethodListComposeTest"]
+      }
+    },
+    "household": {
+      "title": "Shopping list and stock",
+      "source": ["ui/household/**", "domain/inventory/**", "domain/shopping/**", "data/db/StockDaos.kt", "data/db/ShoppingDaos.kt", "data/repository/PurchaseStockSteps.kt", "data/repository/RoomStockRepository.kt", "data/repository/RoomShoppingRepository.kt", "ui/shopping/**", "ui/stock/**"],
+      "tests": {
+        "domain": ["domain.inventory.*", "domain.shopping.*"],
+        "data": ["data.repository.StorageV8RepositoryTest", "data.repository.StockRepositoryTest", "data.repository.RoomShoppingRepositoryTest", "data.repository.Purchase*Test"],
+        "app": ["ui.categories.CategoriesTrackStockViewModelTest", "ui.navigation.AppNavigationTest", "ui.navigation.TopLevelsTest", "ui.household.*", "ui.edit.EditFormPurchaseDraftTest", "ui.edit.EditTransactionPurchaseSaveTest", "ui.bills.BillReviewStockLinkTest", "ui.stock.*", "ui.shopping.*", "ui.navigation.OpenExpenseFromListTest", "ui.common.LineStockFormTest", "ui.common.LineStockMarksTest", "ui.common.LineStockPartComposeTest", "ui.common.LineStockSheetPartComposeTest", "ui.common.LineStockTest", "ui.common.StockItemPickerComposeTest", "ui.common.StockMarkLineComposeTest", "ui.common.TakeOffDialogComposeTest", "ui.common.TakeOffQuestionTest"]
+      },
+      "alsoRun": ["categories", "transactions", "bills"]
+    },
+    "reports": {
+      "title": "Reports, item prices, CSV",
+      "source": ["domain/report/**", "domain/export/**", "ui/reports/**", "ui/pricechecks/**"],
+      "tests": {
+        "domain": ["domain.report.*", "domain.export.*"],
+        "data": ["data.ReportAllocationRangeTest", "data.PurchaseRepositoryQuantityTest"],
+        "app": ["ui.reports.*", "ui.ReportsRestoreComposeTest", "ui.reports.Method*Test", "ui.reports.ReportsMethodTest"]
+      }
+    },
+    "bills": {
+      "title": "Bills",
+      "source": ["domain/bill/**", "data/bill/**", "ui/bills/**", "ui/edit/BillCard.kt", "data/repository/BillLinks.kt"],
+      "tests": {
+        "domain": ["domain.bill.*", "domain.finance.MissedItemTest"],
+        "data": ["data.BillRepositoryTest", "data.bill.*", "data.repository.AdminReviewBillApprovalTest"],
+        "app": ["ui.bills.*", "ui.BillCardComposeTest", "ui.BillReviewKeepComposeTest", "ui.BillsListKeptComposeTest", "ui.BillTextPickerTest", "ui.EditTransactionBill*Test", "ui.edit.EditTransactionBill*Test", "ui.bills.BillReviewStockLinkTest", "ui.bills.BillReviewMethod*Test"]
+      },
+      "alsoRun": ["transactions", "approval", "reports"]
+    },
+    "categories": {
+      "title": "Categories",
+      "source": ["domain/category/**", "ui/categories/**", "core/ui/src/main/java/com/homebudget/app/ui/common/Category*.kt"],
+      "tests": {
+        "domain": ["domain.category.*"],
+        "data": ["data.repository.CategoryReorderTest", "data.repository.CategoryUsageTest", "data.bill.PastCategory*Test"],
+        "ui": ["ui.common.CategoryPanelComposeTest", "ui.common.CategoryLabelComposeTest"],
+        "app": ["ui.categories.*", "ui.edit.EditTransactionCategoryPanelTest", "ui.bills.BillReviewCategoryPanelTest", "ui.BudgetsRestoreComposeTest"]
+      },
+      "alsoRun": ["budgets", "bills", "transactions"]
+    },
+    "budgets": {
+      "title": "Budgets",
+      "source": ["domain/budget/**", "ui/budgets/**"],
+      "tests": {
+        "domain": ["domain.budget.*"],
+        "data": ["data.PlanningRepositoryTest"],
+        "app": ["ui.budgets.*", "ui.BudgetsRestoreComposeTest"]
+      }
+    },
+    "dashboard": {
+      "title": "Home, wallet and widget",
+      "source": ["domain/budget/**", "ui/dashboard/**", "ui/wallet/**"],
+      "tests": {
+        "domain": ["domain.budget.*"],
+        "data": ["data.PlanningRepositoryTest"],
+        "app": ["ui.dashboard.*", "ui.wallet.*", "MainViewModelTest"]
+      }
+    },
+    "members": {
+      "title": "Members and tags",
+      "source": ["domain/family/**", "data/repository/RoomExpenseFamilyRepository.kt", "data/repository/TransactionShares.kt", "ui/familymembers/**"],
+      "tests": {
+        "domain": ["domain.family.*"],
+        "data": ["data.ExpenseFamilyActivationTest", "data.FamilyMember*Test"],
+        "app": ["ui.familymembers.*", "ui.FamilyMembersRestoreComposeTest", "ui.edit.EditTransactionFamilyTagTest"]
+      },
+      "alsoRun": ["recurring", "reports", "transactions", "bills", "approval"]
+    },
+    "history": {
+      "title": "History",
+      "source": ["domain/history/**", "data/repository/HistoryRepository.kt", "data/repository/HistoryFieldFormatter.kt", "ui/history/**"],
+      "tests": {
+        "domain": ["domain.history.*"],
+        "data": ["data.repository.History*Test", "data.repository.HistoryStockLabelsTest"],
+        "app": ["ui.history.*", "data.repository.History*Test"]
+      },
+      "alsoRun": ["approval"]
+    },
+    "approval": {
+      "title": "Approval, roles, shared and private",
+      "source": ["domain/review/**", "data/repository/AdminReviewRepository.kt", "data/repository/ApprovalChecks.kt", "data/repository/RoomFamilyRepository.kt", "data/repository/IdentityProvider.kt", "data/repository/SpaceTransitionRepository.kt", "ui/adminreview/**", "ui/family/**"],
+      "tests": {
+        "data": ["data.repository.ApprovalChecksTest", "data.repository.AdminReview*Test", "data.repository.SpaceTransition*Test", "data.repository.SpaceMergeV8Test", "data.repository.KeptAccountOtherSpaceTest"],
+        "app": ["ui.adminreview.*"]
+      },
+      "alsoRun": ["history", "bills", "month-close"]
+    },
+    "month-close": {
+      "title": "Closed months",
+      "source": ["domain/monthclose/**", "data/repository/MonthLockRepository.kt", "ui/monthclose/**"],
+      "tests": {
+        "data": ["data.repository.MonthLockRepositoryTest", "data.repository.SpaceTransitionClosedMonthTest"],
+        "app": ["ui.monthclose.*", "ui.edit.EditTransactionClosedMonthTest"]
+      },
+      "alsoRun": ["transactions", "bills", "recurring", "approval"]
+    },
+    "investments": {
+      "title": "Investments",
+      "source": ["domain/investment/**", "data/repository/RoomInvestmentRepository.kt", "ui/investments/**"],
+      "tests": {
+        "data": ["data.repository.InvestmentRepositoryTest"]
+      },
+      "alsoRun": ["accounts"]
+    },
+    "backup": {
+      "title": "Backup and restore",
+      "source": ["domain/backup/**", "data/backup/**", "ui/settings/BackupMessages.kt", "ui/settings/BackupAndDataScreen.kt"],
+      "tests": {
+        "domain": ["domain.backup.*"],
+        "data": ["data.backup.*", "data.repository.StorageV8RepositoryTest", "data.repository.DataMaintenanceAdminTest"],
+        "app": ["ui.settings.BackupMessagesTest", "ui.settings.SettingsViewModelBackupTest", "data.RepositoryTest"]
+      }
+    },
+    "settings": {
+      "title": "Settings",
+      "source": ["ui/settings/**", "domain/AppVersionLabel.kt", "data/settings/SettingsRepository.kt", "data/settings/CurrencyProvider.kt", "data/settings/SpaceProvider.kt"],
+      "tests": {
+        "domain": ["domain.AppVersionLabelTest"],
+        "data": ["data.settings.SettingsRepositoryTest"],
+        "ui": ["ui.common.DeviceLock*Test"],
+        "app": ["ui.settings.*", "FeatureFlagsTest"]
+      }
+    },
+    "help": {
+      "title": "Help",
+      "source": ["domain/help/**", "ui/common/help/**"],
+      "tests": {
+        "domain": ["domain.help.*"],
+        "ui": ["ui.common.help.*"],
+        "app": ["ui.settings.*"]
+      }
+    },
+    "bugreport": {
+      "title": "Bug report and crash report",
+      "source": ["domain/bugreport/**", "ui/bugreport/**", "data/bugreport/**", "crash/**"],
+      "tests": {
+        "domain": ["domain.bugreport.*"],
+        "data": ["data.bugreport.BugReportStoreTest"],
+        "app": ["ui.bugreport.*", "crash.*"]
+      }
+    }
+  },
+  "shared": {
+    "money": {
+      "source": ["domain/money/**", "domain/finance/FinanceRules.kt", "domain/finance/CardStatement.kt"],
+      "why": "money and totals",
+      "level": 2,
+      "tests": {
+        "domain": ["domain.money.MoneyTest", "domain.money.AmountExpressionTest", "domain.finance.FinanceRulesTest", "domain.finance.FinanceInvariantsTest"],
+        "data": ["data.TransactionIntegrityTest", "data.PlanningRepositoryTest", "data.ReportAllocationRangeTest"],
+        "ui": ["ui.common.AmountField*Test", "ui.AmountFieldComposeTest"]
+      },
+      "runs": {"domain": ["domain.**.*"]},
+      "features": ["accounts", "cards", "transactions", "budgets", "dashboard", "reports", "month-close", "bills"]
+    },
+    "line-and-stock-rules": {
+      "source": ["domain/finance/LineQuantity.kt", "domain/finance/ExpenseLineRules.kt", "data/repository/ExpenseLinesText.kt", "domain/finance/CardPaymentType.kt", "domain/inventory/**", "domain/shopping/**"],
+      "why": "entry line, unit and stock rules",
+      "level": 2,
+      "runs": {"domain": ["domain.**.*"]},
+      "features": ["transactions", "cards", "bills", "reports", "household", "backup", "approval", "history"]
+    },
+    "account-contracts": {
+      "source": ["data/repository/AccountContracts.kt"],
+      "why": "account types and errors used by the repositories",
+      "level": 2,
+      "tests": {
+        "data": ["data.repository.ApprovalChecksTest", "data.TransactionIntegrityTest", "data.PlanningRepositoryTest", "data.backup.BackupFormatRestoreTest"],
+        "app": ["data.repository.DefaultAccountTest"]
+      }
+    },
+    "report-rules": {
+      "source": ["domain/report/**"],
+      "why": "report rules are used by budgets, home and stock",
+      "level": 2,
+      "features": ["reports", "budgets", "dashboard", "household"]
+    },
+    "family-roles": {
+      "source": ["domain/family/Family.kt"],
+      "why": "family roles are used everywhere",
+      "level": 3
+    },
+    "domain-models": {
+      "source": ["core/model/**"],
+      "why": "domain models are used everywhere",
+      "level": 3
+    },
+    "recurring-engine": {
+      "source": ["domain/recurring/**"],
+      "why": "recurring rules and state",
+      "level": 2,
+      "tests": {
+        "data": ["data.repository.StorageV8RepositoryTest", "data.db.SnapshotMapperTest"],
+        "app": ["MainViewModelTest"]
+      },
+      "features": ["recurring", "cards", "reminders", "approval", "members", "dashboard", "backup", "history"]
+    },
+    "planning-repositories": {
+      "source": ["data/repository/PlanningRepositories.kt"],
+      "why": "budgets, recurring and purchases share one file",
+      "level": 3,
+      "tests": {
+        "data": ["data.repository.StorageV8RepositoryTest", "data.db.SnapshotMapperTest"],
+        "app": ["MainViewModelTest"]
+      },
+      "features": ["recurring", "cards", "reminders", "approval", "members", "dashboard", "backup", "budgets", "reports", "household", "history"]
+    },
+    "repositories": {
+      "source": ["data/repository/Repositories.kt"],
+      "why": "accounts, categories, entries and clear-all share one file",
+      "level": 3,
+      "tests": {
+        "data": ["data.RepositoryNameLengthTest"]
+      }
+    },
+    "versioned-writes": {
+      "source": ["data/repository/VersionedWriter.kt", "data/repository/SnapshotJsonCodec.kt"],
+      "why": "every write goes through versioned writes",
+      "level": 3,
+      "tests": {
+        "data": ["data.repository.VersionedWriterTest", "data.repository.UnchangedSaveTest", "data.repository.SnapshotJsonCodecTest"]
+      }
+    },
+    "approval-checks": {
+      "source": ["data/repository/ApprovalChecks.kt", "data/repository/AdminReviewRepository.kt", "data/repository/CardPaymentModes.kt"],
+      "why": "approval checks of versioned writes",
+      "level": 2,
+      "runs": {"data": ["data.**.*"]},
+      "features": ["approval", "history", "bills", "recurring", "month-close", "transactions", "cards"]
+    },
+    "database": {
+      "source": ["data/db/**", "**/schemas/**", "core/data/src/androidTest/**"],
+      "why": "storage schema or migration",
+      "level": 3,
+      "refuse": true,
+      "device": true,
+      "tests": {
+        "data": ["data.db.AppDatabaseMigrationCoverageTest", "data.db.SnapshotMapperTest"],
+        "device": ["MigrationTest"]
+      }
+    },
+    "backup-format": {
+      "source": ["domain/backup/**", "data/backup/**"],
+      "why": "backup format or restore",
+      "level": 3,
+      "refuse": true
+    },
+    "settings-and-space": {
+      "source": ["data/settings/**", "data/time/**"],
+      "why": "settings, space and clock are used everywhere",
+      "level": 3,
+      "tests": {
+        "data": ["data.time.ClockTodayProviderTest"]
+      }
+    },
+    "shared-screen-parts": {
+      "source": ["core/ui/src/main/**"],
+      "exclude": ["core/ui/src/main/java/com/homebudget/app/ui/common/Category*.kt"],
+      "why": "shared screen parts",
+      "level": 2,
+      "runs": {"ui": ["**.*"], "app": ["**.*"]},
+      "tests": {
+        "ui": ["ui.common.AmountField*Test", "ui.AmountFieldComposeTest", "ui.common.ConfirmDialogComposeTest", "ui.common.OperatorRowPlaceTest", "ui.common.OwnPickerMarkerAndroidTest", "ui.ShareLabelTest", "ui.navigation.NavigationRequestsTest"],
+        "app": ["ui.common.OwnPickerMarkerTest"]
+      }
+    },
+    "app-screen-parts": {
+      "source": ["app/src/main/java/com/homebudget/app/ui/common/**"],
+      "why": "screen parts shared inside the app",
+      "level": 2,
+      "runs": {"app": ["ui.**.*"]}
+    },
+    "app-shell": {
+      "source": ["di/**", "ui/navigation/AppNavigation.kt", "MainActivity.kt", "HomeBudgetApp.kt", "FeatureFlags.kt", "app/src/main/AndroidManifest.xml", "app/src/main/res/**"],
+      "why": "app wiring, manifest or resources",
+      "level": 3,
+      "lint": true
+    },
+    "build-files": {
+      "source": ["**/*.gradle.kts", "build-logic/**", "gradle/**", "gradle.properties", "**/*.lockfile", "**/*.pro"],
+      "why": "build files, libraries or R8 rules",
+      "level": 3,
+      "lint": true
+    }
+  },
+  "noOwnTests": ["domain/household/**", "domain/proposal/**", "domain/sync/**", "data/sync/**", "data/net/**", "ui/investments/**", "ui/pricechecks/**", "ui/privateMode/**", "ui/archive/**", "ui/connections/**", "ui/place/**", "ui/encryptedbackup/**", "ui/locksettings/**", "ui/family/**"]
+}

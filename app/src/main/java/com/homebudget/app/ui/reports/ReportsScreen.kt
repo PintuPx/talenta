@@ -1,6 +1,8 @@
 package com.homebudget.app.ui.reports
 
 import android.content.ActivityNotFoundException
+import com.homebudget.app.ui.common.help.HelpIcon
+import com.homebudget.app.ui.common.help.HelpIds
 import com.homebudget.app.ui.common.rememberOwnPickerLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -83,6 +85,7 @@ import com.homebudget.app.ui.common.GroupedBarChart
 import com.homebudget.app.ui.common.LineChart
 import com.homebudget.app.ui.common.LoadingState
 import com.homebudget.app.ui.common.LocalMoneyFormatter
+import com.homebudget.app.ui.navigation.PaymentMethodExpensesRoute
 import com.homebudget.app.ui.theme.LocalFinanceColors
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
@@ -96,6 +99,8 @@ fun ReportsScreen(
     onOpenBudgets: () -> Unit,
     onOpenBill: (Long) -> Unit = {},
     onOpenExpense: (Long) -> Unit = {},
+    onOpenMethodExpenses: (PaymentMethodExpensesRoute) -> Unit = {},
+    onOpenPurposes: () -> Unit = {},
     vm: ReportsViewModel = hiltViewModel(),
 ) {
     val state by vm.state.collectAsStateWithLifecycle()
@@ -137,6 +142,25 @@ fun ReportsScreen(
                 item { Spaced { SummaryCard(state) } }
                 item { Spaced { TrendCard(state, vm::selectTrend) } }
                 item { Spaced { BreakdownCard(state, vm::drillInto) } }
+                item {
+                    Spaced {
+                        ReportCard("Spending by payment method", HelpIds.REPORTS_PAYMENT_METHODS) {
+                            MethodReportSection(state.methodLines, onOpen = { line ->
+                                val sel = state.selection
+                                onOpenMethodExpenses(
+                                    PaymentMethodExpensesRoute(
+                                        methodId = line.methodId ?: 0,
+                                        accountId = line.accountId ?: 0,
+                                        period = sel.period.name,
+                                        month = sel.month.toString(),
+                                        family = sel.familyFilter.encode(),
+                                    ),
+                                )
+                            })
+                        }
+                    }
+                }
+                item { Spaced { PurposesEntry(onOpenPurposes) } }
                 val selected = state.selectedItem
                 if (selected == null) {
                     item(key = PRICE_CARD_KEY) { Spaced { PriceCard(state, vm) } }
@@ -206,7 +230,7 @@ private fun FamilyFilterCard(state: ReportsUiState, onSelect: (FamilyReportFilte
                 FilterChip(
                     selected = state.selection.familyFilter == filter,
                     onClick = { onSelect(filter) },
-                    label = { Text(if (person.active) person.name else "${person.name} (removed)") },
+                    label = { Text(if (person.active) person.name else "${person.name} (inactive)") },
                 )
             }
             state.familyTags.forEach { tag ->
@@ -221,10 +245,7 @@ private fun FamilyFilterCard(state: ReportsUiState, onSelect: (FamilyReportFilte
     }
 }
 
-private fun periodLabel(state: ReportsUiState): String = when (state.selection.period) {
-    ReportPeriod.MONTH -> state.selection.month.format(DateFormats.month)
-    ReportPeriod.YEAR -> state.selection.month.year.toString()
-}
+private fun periodLabel(state: ReportsUiState): String = reportPeriodLabel(state.selection.period, state.selection.month)
 
 @Composable
 private fun PeriodBar(state: ReportsUiState, vm: ReportsViewModel) {
@@ -248,13 +269,16 @@ private fun PeriodBar(state: ReportsUiState, vm: ReportsViewModel) {
 }
 
 @Composable
-private fun ReportCard(title: String, content: @Composable () -> Unit) {
+private fun ReportCard(title: String, helpId: String? = null, content: @Composable () -> Unit) {
     Card(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f).semantics { heading() })
+                helpId?.let { HelpIcon(it) }
+            }
             content()
         }
     }

@@ -104,6 +104,7 @@ class BillReviewBatchBTest {
         val vm = viewModels.track(BillReviewViewModel(
             handle, bills, repos.accounts(), repos.categories(), settings,
             BillImageStore(ApplicationProvider.getApplicationContext()), messages,
+            methodRepository = repos.paymentMethods(), purposeRepository = repos.purposes(),
         ))
         val deadline = System.currentTimeMillis() + 10_000
         while (System.currentTimeMillis() < deadline) {
@@ -278,7 +279,7 @@ class BillReviewBatchBTest {
         assertTrue(old.state.value.problems.contains(BillSplit.INVESTMENT_ACCOUNT))
         assertEquals(BillStatus.DRAFT, storedBill().status)
 
-        old.setAccount(accountId)
+        old.pickAccount(accountId, null)
         assertFalse(old.state.value.accountIsInvestment)
         approveAndWait(old)
         assertEquals(BillStatus.POSTED, storedBill().status)

@@ -131,6 +131,7 @@ class BillReviewReviewerWordingTest {
         val vm = viewModels.track(BillReviewViewModel(
             SavedStateHandle(mapOf("id" to currentId)), bills, repos.accounts(), repos.categories(), settings,
             BillImageStore(ApplicationProvider.getApplicationContext()), messages,
+            methodRepository = repos.paymentMethods(), purposeRepository = repos.purposes(),
         ))
         assertTrue(waitFor { vm.state.value.let { !it.loading && it.allAccounts.isNotEmpty() && it.allCategories.isNotEmpty() } })
         vm.addLine("Milk")

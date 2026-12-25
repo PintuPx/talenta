@@ -360,8 +360,9 @@ private fun BillRow(bill: Bill, images: BillImageStore, onClick: () -> Unit) {
 
 /** Small square preview of a bill photo, or a receipt icon when there is none. */
 @Composable
-fun BillThumbnail(imageFile: String?, images: BillImageStore, sizeDp: Int, modifier: Modifier = Modifier) {
-    val bitmap by produceState<ImageBitmap?>(null, imageFile) {
+fun BillThumbnail(imageFile: String?, images: BillImageStore, sizeDp: Int, modifier: Modifier = Modifier, version: Int = 0) {
+    // [version] goes up when the photo was turned in place, under the same file name.
+    val bitmap by produceState<ImageBitmap?>(null, imageFile, version) {
         value = imageFile?.let { images.loadBitmap(it, sizeDp * 3)?.asImageBitmap() }
     }
     Box(

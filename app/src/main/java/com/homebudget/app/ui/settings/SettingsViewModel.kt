@@ -1,5 +1,6 @@
 package com.homebudget.app.ui.settings
 
+import android.os.SystemClock
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.homebudget.app.data.backup.BackupRepository
@@ -105,21 +106,26 @@ class SettingsViewModel @Inject constructor(
 
     /**
      * Set by the screen after the phone's lock check passed (or the phone has no lock to check with).
-     * Used once by the next protected action: turning "Ask for device lock" off, or exporting a backup.
+     * Used once by the next protected action: turning "Ask for device lock" off, exporting a backup, restoring from
+     * a backup or clearing all data. It counts for [CONFIRMATION_LIFETIME_MS] from when it was given.
+     * Holds the [SystemClock.elapsedRealtime] of that moment, or null when there is none.
      */
-    private var deviceConfirmed = false
+    private var confirmedAt: Long? = null
 
     fun onDeviceConfirmed() {
-        deviceConfirmed = true
+        confirmedAt = SystemClock.elapsedRealtime()
     }
 
     fun clearDeviceConfirmation() {
-        deviceConfirmed = false
+        confirmedAt = null
     }
+
+    fun hasDeviceConfirmation(): Boolean =
+        confirmedAt?.let { SystemClock.elapsedRealtime() - it < CONFIRMATION_LIFETIME_MS } == true
 
     fun showMessage(text: String) = messages.show(text)
 
-    private fun consumeDeviceConfirmation(): Boolean = deviceConfirmed.also { deviceConfirmed = false }
+    private fun consumeDeviceConfirmation(): Boolean = hasDeviceConfirmation().also { clearDeviceConfirmation() }
 
     /** Turning the lock off needs device confirmation first; turning it on never does. */
     fun setAskForDeviceLock(enabled: Boolean) = viewModelScope.launch {
@@ -176,11 +182,17 @@ class SettingsViewModel @Inject constructor(
     fun inspectBackup(uri: String) = runBusy {
         when (val r = backupRepository.inspect(uri)) {
             is BackupDecodeResult.Valid -> _pendingRestore.value = PendingRestore(r.file)
-            is BackupDecodeResult.Invalid -> messages.show("Cannot restore: ${r.reason}")
+            is BackupDecodeResult.Invalid -> {
+                clearDeviceConfirmation()
+                messages.show("Cannot restore: ${r.reason}")
+            }
         }
     }
 
-    fun cancelRestore() { _pendingRestore.value = null }
+    fun cancelRestore() {
+        clearDeviceConfirmation()
+        _pendingRestore.value = null
+    }
 
     fun confirmRestore() {
         val pending = _pendingRestore.value ?: return
@@ -189,8 +201,15 @@ class SettingsViewModel @Inject constructor(
             messages.show(BackupMessages.BUSY)
             return
         }
-        _pendingRestore.value = null
+        // Taken now, so a later tap or leaving the page cannot change what this job was started with.
+        val confirmed = consumeDeviceConfirmation()
         runBusy {
+            if (settingsRepository.settings.first().askForDeviceLock && !confirmed) {
+                messages.show("Nothing restored: confirm with your fingerprint or phone PIN first")
+                return@runBusy
+            }
+            // False when the dialog was cancelled in the meantime: then nothing is restored.
+            if (!_pendingRestore.compareAndSet(expect = pending, update = null)) return@runBusy
             try {
                 messages.show(BackupMessages.restored(backupRepository.restore(pending.file)))
             } catch (e: CancellationException) {
@@ -201,17 +220,24 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
-    fun clearAllData() = runBusy {
-        try {
-            maintenance.clearAllData()
-        } catch (e: IntegrityException) {
-            messages.show(e.message ?: "Could not delete the data")
-            return@runBusy
+    fun clearAllData() {
+        val confirmed = consumeDeviceConfirmation()
+        runBusy {
+            if (settingsRepository.settings.first().askForDeviceLock && !confirmed) {
+                messages.show("Nothing deleted: confirm with your fingerprint or phone PIN first")
+                return@runBusy
+            }
+            try {
+                maintenance.clearAllData()
+            } catch (e: IntegrityException) {
+                messages.show(e.message ?: "Could not delete the data")
+                return@runBusy
+            }
+            settingsRepository.clearDefaultAccounts()
+            bugReportStore.deleteAll()
+            crashReports.clear()
+            messages.show("All data deleted")
         }
-        settingsRepository.clearDefaultAccounts()
-        bugReportStore.deleteAll()
-        crashReports.clear()
-        messages.show("All data deleted")
     }
 
     /**
@@ -220,11 +246,16 @@ class SettingsViewModel @Inject constructor(
      */
     private fun runBusy(block: suspend () -> Unit) {
         if (!jobState.tryStart()) {
+            clearDeviceConfirmation()
             messages.show(BackupMessages.BUSY)
             return
         }
         appScope.launch {
             try { block() } finally { jobState.finish() }
         }
+    }
+
+    private companion object {
+        const val CONFIRMATION_LIFETIME_MS = 2 * 60 * 1000L
     }
 }

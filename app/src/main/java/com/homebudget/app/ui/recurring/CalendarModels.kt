@@ -10,12 +10,15 @@ import com.homebudget.app.domain.recurring.CalendarView
 import com.homebudget.app.domain.recurring.CycleDetails
 import com.homebudget.app.domain.recurring.CycleState
 import com.homebudget.app.domain.recurring.CycleStatus
-import com.homebudget.app.domain.recurring.DotKind
+import com.homebudget.app.domain.recurring.DayMark
 import com.homebudget.app.domain.recurring.ExecutionMode
 import com.homebudget.app.domain.recurring.RepeatOption
+import com.homebudget.app.domain.recurring.SnoozeOption
 import com.homebudget.app.domain.recurring.TimeLabel
 import com.homebudget.app.domain.recurring.VersionFacts
+import com.homebudget.app.ui.common.CANT_RECORD_REPEATING
 import com.homebudget.app.ui.common.RepeatingName
+import com.homebudget.app.ui.common.statusWord as sharedStatusWord
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.YearMonth
@@ -39,8 +42,8 @@ sealed interface AmountDisplay {
     /** [count] overdue cycles of one rule that all have this fixed amount: "2 x amount". */
     data class Multiple(val count: Int, val minor: Long) : AmountDisplay
 
-    /** [count] overdue cycles whose amounts differ or are variable. */
-    data class Count(val count: Int) : AmountDisplay
+    /** [count] overdue cycles whose amounts differ or are variable; [late] for income. */
+    data class Count(val count: Int, val late: Boolean = false) : AmountDisplay
 }
 
 /** A row of a calendar group: a single cycle, or several overdue cycles of one rule folded into one. */
@@ -66,6 +69,8 @@ data class ItemRow(
     val amount: AmountDisplay,
     val dateLine: String,
     val timeLabel: TimeLabel?,
+    /** A snoozed reminder of this cycle is waiting. It never changes [status]. */
+    val snoozed: Boolean = false,
 ) : CalendarRowUi {
     val muted: Boolean get() = status.isMuted
 }
@@ -84,6 +89,8 @@ data class FoldedRow(
     val count: Int,
     val expanded: Boolean,
     val subs: List<ItemRow>,
+    /** One of [subs] has a snoozed reminder waiting. */
+    val snoozed: Boolean = false,
 ) : CalendarRowUi
 
 /** A group of the calendar with its heading, range line, item count and rows. */
@@ -102,13 +109,12 @@ data class GroupUi(
     val emptyText: String get() = if (kind == CalendarGroupKind.ON_THIS_DATE) "Nothing on this date." else "Nothing in this period."
 }
 
-/** A day of the month grid. [dot] null = no items that day. */
+/** A day of the month grid. [mark] null = no items that day, so no badge. */
 data class DayCell(
     val date: LocalDate,
     val isToday: Boolean,
     val isSelected: Boolean,
-    val dot: DotKind?,
-    val itemCount: Int,
+    val mark: DayMark? = null,
 )
 
 /** One line of the cycle details sheet: [label], then [text] and/or [amount] joined with " . ". */
@@ -148,20 +154,34 @@ data class CycleSheetUi(
     val actions: SheetActions,
     /** A refused or failed sheet action, shown inside the sheet (the global snackbar sits behind the sheet window). */
     val error: String? = null,
-)
+    /** The Snooze choices; empty = none is offered. */
+    val snoozeOptions: List<SnoozeOption> = emptyList(),
+    /** "Reminds again Thu, 24 Dec" while a snoozed reminder is waiting. */
+    val remindsAgain: String? = null,
+) {
+    val snoozed: Boolean get() = remindsAgain != null
+}
 
 object CalendarText {
-    fun statusWord(status: CycleStatus): String = when (status) {
-        CycleStatus.FORECAST -> "Forecast"
-        CycleStatus.OPEN -> "Open"
-        CycleStatus.OVERDUE -> "Overdue"
-        CycleStatus.NOT_RECEIVED -> "Not received"
-        CycleStatus.LATE -> "Late"
-        CycleStatus.PAID -> "Paid"
-        CycleStatus.RECEIVED -> "Received"
-        CycleStatus.SKIPPED -> "Skipped"
-        CycleStatus.PAUSED -> "Paused"
+    fun statusWord(status: CycleStatus): String = sharedStatusWord(status)
+
+    /** The six statuses of the key under the calendar; income uses its own words on rows and in the details. */
+    val KEY_STATUSES = listOf(
+        CycleStatus.FORECAST, CycleStatus.OPEN, CycleStatus.OVERDUE,
+        CycleStatus.PAID, CycleStatus.SKIPPED, CycleStatus.PAUSED,
+    )
+
+    fun snoozeWord(option: SnoozeOption): String = when (option) {
+        SnoozeOption.TOMORROW -> "Tomorrow"
+        SnoozeOption.IN_3_DAYS -> "In 3 days"
+        SnoozeOption.NEXT_WEEK -> "Next week"
     }
+
+    fun remindsAgain(date: LocalDate, today: LocalDate, locale: Locale = Locale.getDefault()): String =
+        "Reminds again " + rowDate(date, today, locale)
+
+    /** The number on a date's badge; above 9 it shows "9+" (TalkBack says the real number). */
+    fun badgeText(count: Int): String = if (count > 9) "9+" else count.toString()
 
     fun typeWord(type: TransactionType): String = when (type) {
         TransactionType.EXPENSE -> "Expense"
@@ -222,13 +242,25 @@ object CalendarText {
         CalendarView.FORECAST -> "Forecast view"
     }
 
-    /** "Thursday 10 December, today, selected, 1 item" (TalkBack, § 3.3). */
+    /**
+     * "Monday 4 May, 3 repeating items, includes overdue items", with "today" and "selected" after the date (TalkBack).
+     * The status word is that of the most urgent item; a single item is "1 repeating item, overdue".
+     */
     fun dayDescription(cell: DayCell, locale: Locale = Locale.getDefault()): String {
         val parts = ArrayList<String>()
         parts += cell.date.format(DateTimeFormatter.ofPattern("EEEE d MMMM", locale))
         if (cell.isToday) parts += "today"
         if (cell.isSelected) parts += "selected"
-        if (cell.itemCount > 0) parts += itemsLabel(cell.itemCount)
+        cell.mark?.let { mark ->
+            val word = statusWord(mark.top).lowercase(Locale.ROOT)
+            if (mark.count == 1) {
+                parts += "1 repeating item"
+                parts += word
+            } else {
+                parts += "${mark.count} repeating items"
+                parts += "includes $word items"
+            }
+        }
         return parts.joinToString(", ")
     }
 
@@ -260,11 +292,14 @@ object CalendarText {
     }
 
     /** Amount of one cycle: what was paid, else the fixed amount, else the estimate or "Variable amount". */
-    fun amountOf(version: VersionFacts, paidAmount: Long?): AmountDisplay = when {
-        paidAmount != null -> AmountDisplay.Exact(paidAmount)
-        version.amountMode == AmountMode.FIXED && version.amount != null -> AmountDisplay.Exact(version.amount)
-        version.amount != null -> AmountDisplay.Estimate(version.amount)
-        else -> AmountDisplay.Variable
+    fun amountOf(version: VersionFacts, paidAmount: Long?): AmountDisplay {
+        val amount = version.amount
+        return when {
+            paidAmount != null -> AmountDisplay.Exact(paidAmount)
+            version.amountMode == AmountMode.FIXED && amount != null -> AmountDisplay.Exact(amount)
+            amount != null -> AmountDisplay.Estimate(amount)
+            else -> AmountDisplay.Variable
+        }
     }
 
     /** Name of a row: the shared [RepeatingName] sequence (payee, note, category name, "Repeating transaction"). */
@@ -274,7 +309,7 @@ object CalendarText {
     fun sheetTitle(version: VersionFacts, categories: Map<Long, Category>): String = RepeatingName.of(version, categories)
 
     const val FALLBACK_TITLE = RepeatingName.FALLBACK
-    const val REVIEWER_TEXT = "Only the Family Admin can record shared repeating payments."
+    const val REVIEWER_TEXT = CANT_RECORD_REPEATING
     const val PAUSED_TEXT = "Paused. Resume the repeating transaction to raise it."
 
     fun closedText(month: YearMonth, locale: Locale = Locale.getDefault()): String =
@@ -284,7 +319,8 @@ object CalendarText {
 /**
  * Actions of the cycle details sheet by status (§ 3.4). Outstanding or Forecast: Raise (or only Add to current month
  * when the due month is closed, D3.11) and Skip; Skipped: Undo skip; Paid: Open transaction; Paused: nothing. Edit
- * repeating transaction is always offered unless the rule was deleted. A Reviewer on a shared rule sees the existing
+ * repeating transaction is offered unless the rule was deleted; a deleted rule also has no Undo skip, and Skip only
+ * for a cycle the delete kept. A Reviewer on a shared rule sees the existing
  * text and cannot raise.
  */
 fun sheetActions(
@@ -296,6 +332,7 @@ fun sheetActions(
     dueMonth: YearMonth,
     locale: Locale = Locale.getDefault(),
     cycleRecorded: Boolean = false,
+    cycleKept: Boolean = false,
 ): SheetActions {
     val raiseKind = when {
         status == CycleStatus.PAUSED || status == CycleStatus.SKIPPED ||
@@ -307,8 +344,8 @@ fun sheetActions(
         raise = raiseKind,
         raiseEnabled = raiseKind != RaiseKind.NONE && canRecord,
         // A RECORDED cycle (its entry may be deleted) cannot be skipped, only raised again; the repository refuses it.
-        skip = raiseKind != RaiseKind.NONE && !cycleRecorded && !ruleDeleted,
-        undoSkip = status == CycleStatus.SKIPPED,
+        skip = raiseKind != RaiseKind.NONE && !cycleRecorded && (!ruleDeleted || cycleKept),
+        undoSkip = status == CycleStatus.SKIPPED && !ruleDeleted,
         openTransaction = (status == CycleStatus.PAID || status == CycleStatus.RECEIVED) && hasLinkedTransaction,
         edit = !ruleDeleted,
         closedText = if (raiseKind != RaiseKind.NONE && dueMonthClosed) CalendarText.closedText(dueMonth, locale) else null,
@@ -317,7 +354,7 @@ fun sheetActions(
     )
 }
 
-/** Builds the sheet of [details]. [people] maps a person uid to a name. */
+/** Builds the sheet of [details]. [people] maps a person uid to a name, in member order. */
 fun buildCycleSheet(
     details: CycleDetails,
     categories: Map<Long, Category>,
@@ -337,8 +374,9 @@ fun buildCycleSheet(
             text = CalendarText.date(linked.date, true, locale),
             amount = AmountDisplay.Exact(linked.amount),
         )
-        if (v.amountMode == AmountMode.VARIABLE && v.amount != null) {
-            rows += SheetRow("Estimate", amount = AmountDisplay.Exact(v.amount))
+        val estimate = v.amount
+        if (v.amountMode == AmountMode.VARIABLE && estimate != null) {
+            rows += SheetRow("Estimate", amount = AmountDisplay.Exact(estimate))
         }
     } else if (v.amountMode == AmountMode.VARIABLE) {
         rows += SheetRow(if (v.amount != null) "Estimate" else "Amount", amount = CalendarText.amountOf(v, null).let {
@@ -357,7 +395,7 @@ fun buildCycleSheet(
         val parent = c.parentId?.let { categories[it] }
         rows += SheetRow("Category", text = if (parent != null) "${c.name}, in ${parent.name}" else c.name)
     }
-    val names = details.rule.memberUids.mapNotNull { people[it] }.sorted()
+    val names = people.filterKeys { it in details.rule.memberUids }.values
     if (v.type == TransactionType.EXPENSE && names.isNotEmpty()) rows += SheetRow("For", text = names.joinToString(", "))
     rows += SheetRow(
         "Repeats",
@@ -365,9 +403,10 @@ fun buildCycleSheet(
     )
     details.laterChange?.let { later ->
         val lv = later.version
+        val laterAmount = lv.amount
         rows += SheetRow(
             "Amount from ${CalendarText.date(later.fromDate, true, locale)}",
-            amount = if (lv.amountMode == AmountMode.FIXED && lv.amount != null) AmountDisplay.Exact(lv.amount) else AmountDisplay.Variable,
+            amount = if (lv.amountMode == AmountMode.FIXED && laterAmount != null) AmountDisplay.Exact(laterAmount) else AmountDisplay.Variable,
         )
     }
     return CycleSheetUi(
@@ -386,6 +425,7 @@ fun buildCycleSheet(
             dueMonth = YearMonth.from(details.due),
             locale = locale,
             cycleRecorded = details.rule.records[details.cycle] == CycleState.RECORDED,
+            cycleKept = details.rule.records[details.cycle] == CycleState.KEPT,
         ),
     )
 }
@@ -396,9 +436,8 @@ fun dayCells(
     firstDayOfWeek: DayOfWeek,
     selected: LocalDate,
     today: LocalDate,
-    dots: Map<LocalDate, DotKind>,
-    counts: Map<LocalDate, Int>,
+    marks: Map<LocalDate, DayMark>,
 ): List<DayCell?> =
     com.homebudget.app.domain.recurring.CalendarRanges.monthGrid(month, firstDayOfWeek).map { date ->
-        date?.let { DayCell(it, it == today, it == selected, dots[it], counts[it] ?: 0) }
+        date?.let { DayCell(it, it == today, it == selected, marks[it]) }
     }

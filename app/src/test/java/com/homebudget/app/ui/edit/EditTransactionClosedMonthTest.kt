@@ -22,6 +22,7 @@ import com.homebudget.app.domain.monthclose.MonthLockRepository
 import com.homebudget.app.domain.recurring.RuleDraft
 import com.homebudget.app.data.TestTodayProvider
 import com.homebudget.app.data.time.TodayProvider
+import com.homebudget.app.ui.common.BackDecision
 import com.homebudget.app.ui.common.UserMessages
 import com.homebudget.app.ui.TestViewModels
 import kotlinx.coroutines.CoroutineScope
@@ -119,6 +120,7 @@ class EditTransactionClosedMonthTest {
             h, repos.transactions(), recurring, repos.accounts(), repos.categories(),
             settings, UserMessages(), monthLocks, repos.expenseFamily, repos.bills(), DiscardedEntryStore(),
             todayProvider = today,
+            methodRepository = repos.paymentMethods(), purposeRepository = repos.purposes(),
         ))
         assertTrue(waitUntil { vm.state.value.let { !it.loading && it.allAccounts.isNotEmpty() && it.allCategories.isNotEmpty() } })
         return vm

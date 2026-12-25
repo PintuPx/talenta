@@ -1,10 +1,13 @@
 package com.homebudget.app.ui.edit
 
+import com.homebudget.app.domain.finance.CardPaymentType
 import com.homebudget.app.domain.model.Frequency
+import com.homebudget.app.domain.model.StockLink
 import com.homebudget.app.domain.model.TransactionType
 import com.homebudget.app.domain.recurring.AmountMode
 import com.homebudget.app.domain.recurring.ExecutionMode
 import com.homebudget.app.domain.recurring.RepeatOption
+import com.homebudget.app.ui.common.BackDecision
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -33,6 +36,13 @@ data class DraftLine(
     val groupPicked: Boolean = false,
     /** The typed `5*30` shown again when the amount field is entered; null in an older saved draft. */
     val typedText: String? = null,
+    /** The line's [StockLink]; picked without an item means "Not a stock item". */
+    val stockItemUid: String? = null,
+    val stockPicked: Boolean = false,
+    val packMilli: Long? = null,
+    val packUnit: String? = null,
+    /** The shopping list item the line was made from. */
+    val listUid: String? = null,
 )
 
 /**
@@ -79,16 +89,36 @@ data class EditFormDraft(
     val lines: List<DraftLine> = emptyList(),
     /** Id of the expense this form was copied from by Duplicate; 0 for any other form (a Restored entry too). */
     val duplicateOfId: Long = 0,
+    /** Expense only: the payment method and purpose picked or filled in. */
+    val paymentMethodId: Long? = null,
+    val purposeId: Long? = null,
+    /** The user picked from the Account list; a method the form filled in is not picked. */
+    val accountPicked: Boolean = false,
+    /** Duplicate left the method or purpose out; the form says so. */
+    val methodNotCopied: Boolean = false,
+    val purposeNotCopied: Boolean = false,
+    /** The account stayed but one of its methods must still be chosen. */
+    val methodRequired: Boolean = false,
     /** The space it was typed in; a draft of another space (or an older one without it) is dropped, never restored. */
     val privateSpace: Boolean? = null,
+    /** [CardPaymentType] name; null = the form has no payment type. */
+    val cardPaymentType: String? = null,
+    /** Remind me: days before the bill and due dates; null = off. */
+    val reminderDays: Int? = null,
+    /** The uid a new entry is stored under, so saving it again is noticed; empty otherwise. */
+    val newUid: String = "",
 ) {
     /**
-     * The same form ignoring whether the Optional information section is open, which space it was typed in and
-     * the left-out note.
+     * The same form ignoring whether the Optional information section is open, which space it was typed in, the
+     * notes and how the account was chosen.
      */
     fun sameFormAs(other: EditFormDraft): Boolean = comparable() == other.comparable()
 
-    private fun comparable() = copy(optionalExpanded = false, privateSpace = null, leftOutMemberUids = emptyList())
+    private fun comparable() = copy(
+        optionalExpanded = false, privateSpace = null, leftOutMemberUids = emptyList(),
+        accountPicked = false, methodNotCopied = false, purposeNotCopied = false, methodRequired = false,
+        newUid = "",
+    )
 }
 
 private val draftJson = Json { ignoreUnknownKeys = true }
@@ -125,9 +155,22 @@ internal fun EditFormState.toDraft(): EditFormDraft = EditFormDraft(
     raiseCycle = raiseCycle,
     optionalExpanded = optionalExpanded,
     lines = lines.map {
-        DraftLine(it.uid, it.id, it.item, it.amountText, it.categoryId, it.quantityMilli, it.unit, it.systemAdded, it.groupPicked, it.typedText)
+        DraftLine(
+            it.uid, it.id, it.item, it.amountText, it.categoryId, it.quantityMilli, it.unit, it.systemAdded, it.groupPicked, it.typedText,
+            stockItemUid = it.link.itemUid, stockPicked = it.link.picked, packMilli = it.packMilli, packUnit = it.packUnit,
+            listUid = it.listUid,
+        )
     },
     duplicateOfId = duplicateOfId,
+    paymentMethodId = paymentMethodId,
+    purposeId = purposeId,
+    accountPicked = accountPicked,
+    methodNotCopied = methodNotCopied,
+    purposeNotCopied = purposeNotCopied,
+    methodRequired = methodRequired,
+    cardPaymentType = paymentType?.name,
+    reminderDays = reminderDays,
+    newUid = newUid,
 )
 
 /** Puts a draft's values into this state; a value that cannot be read falls back to the state's own. */
@@ -160,22 +203,22 @@ internal fun EditFormState.withDraft(d: EditFormDraft): EditFormState = copy(
     raiseCycle = d.raiseCycle,
     optionalExpanded = d.optionalExpanded,
     lines = d.lines.map {
-        EditLineState(it.uid, it.id, it.item, it.amountText, it.categoryId, it.quantityMilli, it.unit, it.systemAdded, it.groupPicked, it.typedText)
+        EditLineState(
+            it.uid, it.id, it.item, it.amountText, it.categoryId, it.quantityMilli, it.unit, it.systemAdded, it.groupPicked, it.typedText,
+            link = StockLink(it.stockItemUid, it.stockPicked), packMilli = it.packMilli, packUnit = it.packUnit, listUid = it.listUid,
+        )
     },
     duplicateOfId = d.duplicateOfId,
+    paymentMethodId = d.paymentMethodId,
+    purposeId = d.purposeId,
+    accountPicked = d.accountPicked,
+    methodNotCopied = d.methodNotCopied,
+    purposeNotCopied = d.purposeNotCopied,
+    methodRequired = d.methodRequired,
+    paymentType = CardPaymentType.entries.firstOrNull { it.name == d.cardPaymentType },
+    reminderDays = d.reminderDays,
+    newUid = d.newUid,
 )
-
-/** What Back does on the Expense screen. */
-enum class BackDecision {
-    /** Nothing to lose: leave. */
-    LEAVE,
-
-    /** Ask "Discard changes?" first. */
-    ASK_DISCARD,
-
-    /** Leave at once, but keep a copy so the previous screen can offer Restore. */
-    LEAVE_AND_KEEP,
-}
 
 /**
  * Back rule. A saved entry or rule asks only when something changed. A new entry (a duplicate counts as

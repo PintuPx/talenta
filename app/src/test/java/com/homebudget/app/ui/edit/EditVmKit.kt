@@ -13,11 +13,14 @@ import com.homebudget.app.data.settings.SettingsRepository
 import com.homebudget.app.data.settings.SharedSpaceProvider
 import com.homebudget.app.data.settings.SpaceProvider
 import com.homebudget.app.data.time.TodayProvider
+import com.homebudget.app.reminder.NoReminders
+import com.homebudget.app.reminder.ReminderChanges
 import com.homebudget.app.ui.TestViewModels
 import com.homebudget.app.domain.model.Account
 import com.homebudget.app.domain.model.AccountType
 import com.homebudget.app.domain.model.Category
 import com.homebudget.app.domain.model.CategoryKind
+import com.homebudget.app.ui.common.StockFormTools
 import com.homebudget.app.ui.common.UserMessages
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -47,12 +50,14 @@ internal class EditVmKit(root: File, startToday: LocalDate = LocalDate.of(2026, 
     private val dsScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     val db: AppDatabase = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext<Context>(), AppDatabase::class.java)
         .allowMainThreadQueries().build()
-    val repos = TestRepositories(db, clock)
     val settings = SettingsRepository(PreferenceDataStoreFactory.create(scope = dsScope) { File(root, "s.preferences_pb") })
+    /** With the stock and shopping list steps, as the app wires the save. */
+    val repos = TestRepositories(db, clock, settings)
     val recurring: RecurringRepository = repos.recurring()
     val messages = UserMessages()
     val today = TestTodayProvider(startToday)
     private val viewModels = TestViewModels()
+    private val discarded = DiscardedEntryStore()
 
     /** Texts shown as snackbar messages, in order. */
     val shown = CopyOnWriteArrayList<String>()
@@ -77,11 +82,12 @@ internal class EditVmKit(root: File, startToday: LocalDate = LocalDate.of(2026, 
 
     fun handle(
         id: Long = 0, type: String = "EXPENSE", recurringId: Long = 0, repeat: Boolean = false,
-        cardPaymentFor: Long = 0, raiseRuleId: Long = 0, raiseCycle: Int = 0,
+        cardPaymentFor: Long = 0, raiseRuleId: Long = 0, raiseCycle: Int = 0, listUids: List<String> = emptyList(),
     ) = SavedStateHandle(
         mapOf(
             "id" to id, "type" to type, "duplicateOf" to 0L, "recurringId" to recurringId, "repeat" to repeat,
             "restoreToken" to 0L, "cardPaymentFor" to cardPaymentFor, "raiseRuleId" to raiseRuleId, "raiseCycle" to raiseCycle,
+            "listUids" to listUids.toTypedArray(),
         ),
     )
 
@@ -89,12 +95,17 @@ internal class EditVmKit(root: File, startToday: LocalDate = LocalDate.of(2026, 
         h: SavedStateHandle = handle(),
         todayProvider: TodayProvider = today,
         space: SpaceProvider = SharedSpaceProvider,
+        reminders: ReminderChanges = NoReminders,
+        /** False for a form that closes itself while loading. */
+        awaitLoad: Boolean = true,
     ): EditTransactionViewModel {
         val vm = viewModels.track(EditTransactionViewModel(
             h, repos.transactions(), recurring, repos.accounts(), repos.categories(), settings, messages,
-            repos.monthLocks, repos.expenseFamily, repos.bills(), DiscardedEntryStore(), space, todayProvider,
+            repos.monthLocks, repos.expenseFamily, repos.bills(), discarded, space, todayProvider, reminders,
+            methodRepository = repos.paymentMethods(space), purposeRepository = repos.purposes(space),
+            stockTools = StockFormTools(repos.stock(space), repos.shopping(space), settings, repos.monthLocks),
         ))
-        waitUntil { vm.state.value.let { !it.loading && (it.notFound || (it.allAccounts.isNotEmpty() && it.allCategories.isNotEmpty())) } }
+        if (awaitLoad) waitUntil { vm.state.value.let { !it.loading && (it.notFound || (it.allAccounts.isNotEmpty() && it.allCategories.isNotEmpty())) } }
         return vm
     }
 

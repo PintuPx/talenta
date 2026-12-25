@@ -38,6 +38,8 @@ import com.homebudget.app.data.repository.RecurringRepository
 import com.homebudget.app.data.backup.BackupRepository
 import com.homebudget.app.data.time.TodayProvider
 import com.homebudget.app.di.ApplicationScope
+import com.homebudget.app.reminder.ReminderIntents
+import com.homebudget.app.reminder.ReminderRunner
 import com.homebudget.app.domain.AppVersionLabel
 import com.homebudget.app.domain.recurring.PostResult
 import com.homebudget.app.ui.common.UserMessage
@@ -90,8 +92,12 @@ import javax.inject.Inject
 class MainActivity : FragmentActivity() {
     @Inject lateinit var ownPickerMarker: OwnPickerMarker
 
+    @Inject lateinit var navigationRequests: NavigationRequests
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // A recreated screen keeps its place; only a new start follows a tapped reminder.
+        if (savedInstanceState == null) ReminderIntents.handle(intent, navigationRequests)
         enableEdgeToEdge()
         val authenticator = BiometricDeviceAuthenticator(this)
         setContent {
@@ -102,6 +108,11 @@ class MainActivity : FragmentActivity() {
                 MainContent(authenticator = authenticator)
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        ReminderIntents.handle(intent, navigationRequests)
     }
 }
 
@@ -123,6 +134,7 @@ class MainViewModel @Inject constructor(
     private val ownPickerMarker: OwnPickerMarker,
     maintenance: DataMaintenanceRepository,
     @ApplicationContext private val appContext: Context,
+    private val reminders: ReminderRunner,
 ) : ViewModel() {
     val settings: StateFlow<AppSettings?> =
         settingsRepository.settings.stateIn(viewModelScope, SharingStarted.Eagerly, null)
@@ -130,7 +142,11 @@ class MainViewModel @Inject constructor(
     /** Posting runs one at a time; a request during a run queues exactly one follow-up (row 248). */
     private val postingRun = QueuedRun(viewModelScope) { postDueOnce() }
 
+    private val frontPosting = FrontPosting({ todayProvider.today.value }, postingRun::request)
+
     init {
+        // The date can change while the app stays in front.
+        viewModelScope.launch { todayProvider.today.collect { frontPosting.onDay(it) } }
         viewModelScope.launch { clearDiscardedEntryOnReplacement(maintenance.dataReplacements, discardedEntries) }
         // An interrupted restore (D4.1, row 240) is finished at start; the app scope lets it end even if this screen goes.
         appScope.launch {
@@ -150,6 +166,7 @@ class MainViewModel @Inject constructor(
      * which used to drop the update (row 247).
      */
     fun onBackground() {
+        frontPosting.leave()
         appScope.launch { applyBackgroundPrivateRule(ownPickerMarker) { settingsRepository.setPrivateMode(false) } }
         launchWalletUpdate(
             scope = appScope,
@@ -177,7 +194,7 @@ class MainViewModel @Inject constructor(
             // Private mode is always off when the app opens, so private repeating transactions catch up
             // here, once the private space is active (the foreground run only posts the current space).
             val active = withTimeoutOrNull(5_000) { spaceProvider.current.first { it == Space.PRIVATE } }
-            if (active != null) postDueRecurring()
+            if (active != null) frontPosting.postAgain()
         }
     }
 
@@ -186,12 +203,62 @@ class MainViewModel @Inject constructor(
     }
 
     /** Adds repeating transactions that have become due. Called whenever the app comes to the foreground. */
-    fun postDueRecurring() = postingRun.request()
+    fun postDueRecurring() = frontPosting.enterAndPost()
 
-    private suspend fun postDueOnce() {
-        val today = todayProvider.today.value
-        val result = recurring.postDue(today)
-        showPostResult(result, today, settingsRepository, userMessages, navigationRequests)
+    /** Reminders are checked after the run, so none is shown for an entry the run has just added. */
+    private suspend fun postDueOnce() = postThenCheck(
+        post = {
+            val today = todayProvider.today.value
+            // Read before posting: the message belongs to the space the run posts for.
+            val space = spaceProvider.current.value
+            val result = recurring.postDue(today)
+            // The space changed meanwhile: the count may belong to either, so it is left to a later run.
+            val told = if (spaceProvider.current.value == space) result else result.copy(due = 0)
+            showPostResult(told, today, settingsRepository, userMessages, navigationRequests, space)
+        },
+        check = reminders::check,
+    )
+}
+
+/** Runs [post] and then [check], also when [post] failed; its failure is passed on afterwards. */
+internal suspend fun postThenCheck(post: suspend () -> Unit, check: suspend () -> Unit) {
+    try {
+        post()
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        check()
+        throw e
+    }
+    check()
+}
+
+/**
+ * When to post while the app is in front: on arriving, and once more when the date changes there. [post] requests a
+ * run; [today] is the current date. Call from one thread.
+ */
+internal class FrontPosting(private val today: () -> LocalDate, private val post: () -> Unit) {
+    /** The date last posted for while in front; null in the background. */
+    private var postedFor: LocalDate? = null
+
+    fun enterAndPost() {
+        postedFor = today()
+        post()
+    }
+
+    /** A further run for another reason (Private mode turned on); it doesn't bring a left app back to the front. */
+    fun postAgain() {
+        if (postedFor != null) postedFor = today()
+        post()
+    }
+
+    fun leave() {
+        postedFor = null
+    }
+
+    fun onDay(day: LocalDate) {
+        val last = postedFor ?: return
+        if (day != last) enterAndPost()
     }
 }
 
@@ -241,7 +308,7 @@ internal fun repeatingDueText(count: Int): String =
 
 /**
  * Tells the person what a posting run did: "1 repeating transaction added" / "N repeating transactions added" for Automatically add, and, once per
- * day, "N repeating entries are due" with **Review** (opens the calendar on today; D3.7, Q4).
+ * day and [space], "N repeating entries are due" with **Review** (opens the calendar on today; D3.7, Q4).
  */
 internal suspend fun showPostResult(
     result: PostResult,
@@ -249,12 +316,13 @@ internal suspend fun showPostResult(
     settings: SettingsRepository,
     messages: UserMessages,
     navigation: NavigationRequests,
+    space: Space,
 ) {
     if (result.posted > 0) {
         messages.show(repeatingAddedText(result.posted))
     }
-    if (result.due > 0 && settings.repeatingDueShownOn() != today) {
-        settings.setRepeatingDueShownOn(today)
+    if (result.due > 0 && settings.repeatingDueShownOn(space) != today) {
+        settings.setRepeatingDueShownOn(today, space)
         messages.show(UserMessage(repeatingDueText(result.due), actionLabel = "Review") { navigation.open(NavigationRequest.RepeatingCalendar) })
     }
 }

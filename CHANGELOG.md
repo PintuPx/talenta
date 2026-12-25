@@ -1,5 +1,63 @@
 # Changelog
 
+## 0.6.0 (2026-12-25, build 12)
+Schema v8, backup format v11; older backups restore.
+
+**Added**
+- **Reminders** for repeating entries: **Remind me** on the day, or 1, 3 or 7 days before the bill and due dates. They are set for 09:00 on this phone; Android decides the exact moment, so one can come late, and a missed one is skipped. The app asks for permission to show notifications. Reminders are set again after the phone restarts.
+- **Snooze** in an entry's details: **Tomorrow**, **In 3 days** or **Next week**, not past the due date; an overdue one can be put off to tomorrow. Turning Remind me off or moving the date cancels a snooze that no longer fits.
+- A reminder never adds the amount, and never shows the name of a private entry. For a shared entry without a payee it shows your note. What it shows for a shared entry on the lock screen follows the phone's own setting.
+- **Payment methods:** record how an expense was paid, such as a UPI app or a debit card. Add methods on an account's page and link each to the accounts it pays from; an account can have a default method. The **Account** field of an expense and **Paid from** on a bill list the methods under their accounts. A method holds no money and changes no balance.
+- **Purposes:** group expenses across categories, such as a trip. **Reports → Purposes** shows each purpose's net cost, spending by category and expenses, for all dates or chosen dates.
+- **Spending by payment method** in Reports: net, spent and refunds for each method by month or year; tap a line to see its expenses.
+- Help articles about payment methods and purposes.
+- **Search in Help:** type a word to find a topic by its title or text. 11 new step-by-step articles cover the main tasks, such as setting up accounts, recording an expense, refund or transfer, and paying a credit card.
+- Gift cards, reloadable cards, vouchers and reward points on Accounts, with reloads from an account or from outside and repeating reloads.
+
+**Improved**
+- **New bottom bar:** Dashboard (was Home), Transactions, Reports, Household and Settings. **Household** opens the shopping list and stock. **Accounts** is now in Settings, Financial setup, and still opens from Total balance on the Dashboard.
+- **Backup** is now one compressed `.zip` file, so it is much less likely to reach the size limit. Backups made by earlier versions still restore. Version 0.5.0 and older can't open the new file. The file is not encrypted.
+- **Shopping list:** plan what to buy with a priority and a Buy by date, tick items and open them as an expense. Bought items leave the list when you save. If you buy a listed item without the list, the app asks before taking it off.
+- **Household stock** (off until you turn it on): purchases in the categories you track update what you have at home. With a daily use, the app estimates how long it lasts and suggests what to buy and when.
+- **Expense members and tags:** **Rearrange** sets the member order, used for the For chips, tag cards, the Reports member filter and who gets the extra paisa on an equal split. A new order does not change saved shares.
+- **Expense members and tags:** tag cards show the number of active members, for example "Fam (3)", and keep inactive members in view; History shows a member's new position.
+- **Credit cards:** Accounts and Record payment show the last statement: its balance and what is left to pay, with the due date, or "Was due" once it has passed. "No balance due" when nothing is owed. **Edit** and **Set as default** are now in the card's ⋮ menu.
+- **Record payment:** **Payment type** (**Statement due** or **Full outstanding**) suggests the amount, which you can change. It replaces the **Full outstanding** button.
+- **Record payment:** **Cycle spending** shows the spending of the last statement's cycle, less refunds. It is not the amount left to pay.
+- The app asks before saving a payment of the same amount from the same account to the same card within 24 hours.
+- A repeating card payment with a **Variable** amount has a payment type, and the amount is worked out again each time it is due.
+- A repeating card payment asks first. One already set to add automatically keeps doing so for the same card; if you point it at another card, or change an account into a credit card, it asks first.
+- **Repeating calendar:** each date shows how many entries it has, coloured by the most urgent status, with a key of the six statuses. The list shows each status with an icon and a word.
+- Tapping an account or card in **Accounts** opens its page, with the current balance, payment methods and **Transactions**.
+- **History:** type chips, a filter for member and dates, and an icon and label on each change, grouped by day. It loads a page at a time, so it stays quick. In Private mode it shows your private changes.
+- **Scan bill:** a bill lying sideways or upside down in the photo is turned upright and read again. **Rotate** on the bill review turns it by hand.
+- **Approved bills:** reading or rotating the photo again keeps your lines, the date and the total. New lines are added as left out.
+- With Household stock on, editing an approved bill asks before it adds an item to stock.
+
+**Fixed**
+- Stock items are included in backups.
+- A restore that was interrupted now also switches the currency.
+- Typing on an expense with many item lines no longer saves the whole form on every key.
+- **Reports → Item prices** no longer lists old "Tax / other charges" difference lines.
+- **Scan bill:** a date the phone reads with spaces, such as "13/12/ 2026", is now recognised.
+- **Stop keeping** on a bill stays off when the photo is being read at the same time.
+- "Change past entries" and its Undo read only the entries they need.
+- A repeating entry keeps being added, and can be raised, when its account was archived or its category retired after it was set up.
+- Deleting an account that is still in use shows a message to archive it instead of failing.
+- A private entry on a shared account can be edited again.
+- A private bill paid from a shared account can be approved again.
+- Undo of "change past entries" undoes everything or nothing: it never overwrites a later change.
+- An entry's History shows that it is loading instead of "No history is available.".
+- Making a member inactive no longer lowers a tag's past totals in Reports.
+- Success messages on Expense members and tags are no longer red or about Reviewer approval, and making a tag inactive has its own explanation.
+- Reports says "(inactive)" instead of "(removed)" for an inactive member.
+- The Reports family filter reads less data when the filter, month or period changes.
+- A deleted repeating entry keeps its paid and skipped dates in the calendar.
+- A date kept when a repeating entry was deleted can be skipped.
+- Income saved before 0.5.0 says "Received" instead of "Paid", and late income is counted as "late" instead of "overdue".
+- Repeating entries due on a new day are handled when the date changes while the app is open.
+- The "repeating entries are due" message is shown once a day for shared and private entries separately.
+
 ## 0.5.0 (2026-12-20, build 10)
 Schema v7, backup format v10; older backups restore.
 

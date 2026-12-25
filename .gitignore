@@ -34,7 +34,7 @@ AGENTS.md
 /prompts/
 
 # Local tooling
-/app/schemas/*/*.json.bak
+/core/data/schemas/*/*.json.bak
 *.log
 
 # Local work-in-progress notes and staged code (never committed)

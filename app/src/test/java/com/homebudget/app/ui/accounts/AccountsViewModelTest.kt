@@ -128,11 +128,11 @@ class AccountsViewModelTest {
         val groups = vm.state.value.groups
         assertEquals(listOf(AccountGroup.BANK, AccountGroup.CARDS), groups.map { it.group })
         assertEquals(listOf("0 accounts", "0 cards"), groups.map { it.countText })
-        assertEquals(listOf("No accounts yet", "No cards yet"), groups.map { it.subtitle })
+        assertEquals(listOf(0L, 0L), groups.map { it.balance })
     }
 
     @Test
-    fun groupsCountAndNameOnlyActiveAccounts() {
+    fun groupsCountOnlyActiveAccounts() {
         val cash = save(Account(name = "Fake wallet", type = AccountType.CASH))
         val savings = save(Account(name = "Fake savings", type = AccountType.SAVINGS))
         save(Account(name = "Fake fund", type = AccountType.INVESTMENT))
@@ -146,10 +146,8 @@ class AccountsViewModelTest {
         assertEquals(3, bank.count)
         assertEquals("3 accounts", bank.countText)
         assertEquals("Bank Accounts, 3 accounts", bank.spoken)
-        assertTrue(bank.names.containsAll(listOf("Fake wallet", "Fake savings", "Fake fund")))
         assertEquals(1, cards.count)
         assertEquals("1 card", cards.countText)
-        assertEquals("Fake card", cards.subtitle)
         assertEquals(listOf(card), vm.state.value.activeIn(AccountGroup.CARDS).map { it.account.id })
         assertEquals(listOf(oldCard), vm.state.value.archivedIn(AccountGroup.CARDS).map { it.account.id })
         assertEquals(setOf(cash, savings), vm.state.value.activeIn(AccountGroup.BANK).map { it.account.id }.toSet().let { ids -> ids - ids.filter { id -> row(vm, id).account.type == AccountType.INVESTMENT }.toSet() })
@@ -242,6 +240,28 @@ class AccountsViewModelTest {
         assertNull(row(vm, bank).owed)
     }
 
+    @Test
+    fun aCardRowHasItsStatementAndWasDueOnlyWhileUnpaid() {
+        // Today is 3 Jan 2027: the statement of 15 Dec was due on 30 Dec.
+        val bank = save(Account(name = "Fake bank", type = AccountType.CURRENT, openingBalance = 5_000_000))
+        val card = save(
+            Account(name = "Fake card", type = AccountType.CREDIT_CARD, openingBalance = -500_000, card = CardDetails(cycle = BillingCycle(15, 15))),
+        )
+        val vm = vm()
+        awaitRow(vm, card)
+        waitFor { row(vm, card).wasDue == LocalDate.of(2026, 12, 30) }
+        assertNull(row(vm, bank).statement)
+        runBlocking {
+            repos.transactions().save(
+                Transaction(
+                    type = TransactionType.TRANSFER, amount = 500_000, accountId = bank, toAccountId = card,
+                    occurredAt = LocalDateTime.of(2027, 1, 2, 9, 0),
+                ),
+            )
+        }
+        waitFor { row(vm, card).wasDue == null && row(vm, card).statement?.outstanding == 0L }
+    }
+
     // ---- Gain / Loss on the adjusted value (D2.3, D2.5) ----
 
     @Test
@@ -287,6 +307,23 @@ class AccountsViewModelTest {
         vm.saveEditor()
         waitFor { vm.editor.value == null }
         assertEquals(100_000L, runBlocking { accounts.observeAccounts().first() }.first { it.name == "Fake yen" }.openingBalance)
+    }
+
+    @Test
+    fun renamingAGiftCardKeepsItsExpiryDate() {
+        val expiry = LocalDate.of(2027, 1, 31)
+        val id = save(Account(name = "Fake gift", type = AccountType.GIFT_CARD, expiresOn = expiry))
+        val vm = vm()
+        awaitRow(vm, id)
+
+        vm.startEdit(row(vm, id).account)
+        vm.updateEditor { it.copy(name = "Fake renamed") }
+        vm.saveEditor()
+        waitFor { vm.editor.value == null }
+
+        val stored = runBlocking { accounts.observeAccounts().first() }.first { it.id == id }
+        assertEquals("Fake renamed", stored.name)
+        assertEquals(expiry, stored.expiresOn)
     }
 
     @Test

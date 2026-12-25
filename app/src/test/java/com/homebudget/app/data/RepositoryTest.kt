@@ -428,7 +428,7 @@ class RepositoryTest {
         storage.files["bad"] = "{\"format\":\"homebudget.backup\"}".toByteArray()
         assertTrue(backup.inspect("bad") is BackupDecodeResult.Invalid)
         val snapshot = backup.createSnapshot()
-        storage.files["broken-ref"] = BackupCodec.encode(snapshot.copy(transactions = snapshot.transactions.map { it.copy(accountId = 777) }))
+        storage.files["broken-ref"] = BackupCodec.encode(snapshot.copy(transactions = snapshot.transactions.map { it.copy(accountId = 777) })).bytes
         assertTrue(backup.inspect("broken-ref") is BackupDecodeResult.Invalid)
         assertTrue(backup.inspect("missing") is BackupDecodeResult.Invalid)
         assertEquals(1, transactions.observeAll().first().size)

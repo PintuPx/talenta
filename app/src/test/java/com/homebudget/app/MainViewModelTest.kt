@@ -3,6 +3,7 @@ package com.homebudget.app
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.homebudget.app.data.settings.SettingsRepository
+import com.homebudget.app.data.settings.Space
 import com.homebudget.app.domain.budget.WalletLevel
 import com.homebudget.app.domain.recurring.PostResult
 import com.homebudget.app.ui.common.UserMessage
@@ -113,8 +114,8 @@ class MainViewModelTest {
         backgroundScope.launch(Dispatchers.Unconfined) { navigation.requests.collect { opened.add(it) } }
         val day = LocalDate.of(2026, 12, 13)
 
-        showPostResult(PostResult(posted = 0, due = 4), day, settings, messages, navigation)
-        showPostResult(PostResult(posted = 0, due = 4), day, settings, messages, navigation)
+        showPostResult(PostResult(posted = 0, due = 4), day, settings, messages, navigation, Space.SHARED)
+        showPostResult(PostResult(posted = 0, due = 4), day, settings, messages, navigation, Space.SHARED)
         assertEquals("second start the same day shows nothing", 1, seen.size)
         assertEquals("4 repeating entries are due", seen.single().text)
         assertEquals("Review", seen.single().actionLabel)
@@ -123,7 +124,7 @@ class MainViewModelTest {
         seen.single().onAction!!.invoke()
         assertEquals(listOf<NavigationRequest>(NavigationRequest.RepeatingCalendar), opened)
 
-        showPostResult(PostResult(posted = 0, due = 1), day.plusDays(1), settings, messages, navigation)
+        showPostResult(PostResult(posted = 0, due = 1), day.plusDays(1), settings, messages, navigation, Space.SHARED)
         assertEquals(2, seen.size)
         assertEquals("1 repeating entry is due", seen.last().text)
     }
@@ -134,7 +135,7 @@ class MainViewModelTest {
         collectMessages(backgroundScope, seen)
         val day = LocalDate.of(2026, 12, 13)
 
-        showPostResult(PostResult(posted = 0, due = 0), day, settings, messages, navigation)
+        showPostResult(PostResult(posted = 0, due = 0), day, settings, messages, navigation, Space.SHARED)
         assertTrue(seen.isEmpty())
         assertNull(settings.repeatingDueShownOn())
     }
@@ -145,8 +146,8 @@ class MainViewModelTest {
         collectMessages(backgroundScope, seen)
         val day = LocalDate.of(2026, 12, 13)
 
-        showPostResult(PostResult(posted = 1, due = 0), day, settings, messages, navigation)
-        showPostResult(PostResult(posted = 2, due = 3), day, settings, messages, navigation)
+        showPostResult(PostResult(posted = 1, due = 0), day, settings, messages, navigation, Space.SHARED)
+        showPostResult(PostResult(posted = 2, due = 3), day, settings, messages, navigation, Space.SHARED)
         assertEquals(
             listOf("1 repeating transaction added", "2 repeating transactions added", "3 repeating entries are due"),
             seen.map { it.text },
@@ -162,6 +163,64 @@ class MainViewModelTest {
         assertEquals("0 repeating entries are due", repeatingDueText(0))
         assertEquals("1 repeating entry is due", repeatingDueText(1))
         assertEquals("2 repeating entries are due", repeatingDueText(2))
+    }
+
+    @Test
+    fun dueMessageComesOncePerDayForEachSpace() = runTest {
+        val seen = mutableListOf<UserMessage>()
+        collectMessages(backgroundScope, seen)
+        val day = LocalDate.of(2026, 12, 13)
+
+        showPostResult(PostResult(posted = 0, due = 2), day, settings, messages, navigation, Space.SHARED)
+        showPostResult(PostResult(posted = 0, due = 1), day, settings, messages, navigation, Space.PRIVATE)
+        showPostResult(PostResult(posted = 0, due = 2), day, settings, messages, navigation, Space.SHARED)
+        showPostResult(PostResult(posted = 0, due = 1), day, settings, messages, navigation, Space.PRIVATE)
+
+        assertEquals(listOf("2 repeating entries are due", "1 repeating entry is due"), seen.map { it.text })
+    }
+
+    // ---- Posting and reminders ----
+
+    @Test
+    fun remindersAreCheckedAfterPosting() = runTest {
+        val order = mutableListOf<String>()
+        postThenCheck(post = { order += "post" }, check = { order += "check" })
+        assertEquals(listOf("post", "check"), order)
+    }
+
+    @Test
+    fun remindersAreCheckedAlsoWhenPostingFailed() = runTest {
+        var checked = false
+        val failure = runCatching { postThenCheck(post = { error("made-up failure") }, check = { checked = true }) }
+        assertTrue(checked)
+        assertTrue(failure.isFailure)
+    }
+
+    @Test
+    fun aNewDayInFrontPostsOnceAndNotInTheBackground() {
+        var day = LocalDate.of(2026, 12, 13)
+        var runs = 0
+        val front = FrontPosting({ day }) { runs++ }
+
+        front.onDay(day)
+        assertEquals("not in front yet", 0, runs)
+        front.enterAndPost()
+        front.onDay(day)
+        assertEquals("a normal start posts once", 1, runs)
+
+        day = day.plusDays(1)
+        front.onDay(day)
+        front.onDay(day)
+        assertEquals(2, runs)
+
+        front.leave()
+        day = day.plusDays(1)
+        front.onDay(day)
+        assertEquals("nothing in the background", 2, runs)
+
+        front.postAgain()
+        front.onDay(day.plusDays(1))
+        assertEquals("a late extra run does not count as being in front", 3, runs)
     }
 
     // ---- Widget and icon update (row 247) ----

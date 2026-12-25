@@ -90,7 +90,7 @@ class ReportsFiltersRestoreTest {
             PreferenceDataStoreFactory.create(scope = dsScope) { File(tmp.root, "r${System.nanoTime()}.preferences_pb") },
         )
         val vm = viewModels.track(ReportsViewModel(
-            repos.transactions(), repos.accounts(), repos.categories(), PurchaseRepository(db), settings,
+            repos.transactions(), repos.accounts(), repos.categories(), PurchaseRepository(db), repos.paymentMethods(space), settings,
             noStorage, UserMessages(), repos.expenseFamily, space, handle,
         ))
         collectors += scope.launch { vm.state.collect { } }

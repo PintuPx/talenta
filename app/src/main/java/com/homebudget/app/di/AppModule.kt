@@ -31,6 +31,14 @@ import com.homebudget.app.domain.family.ExpenseFamilyRepository
 import com.homebudget.app.domain.monthclose.MonthLockRepository
 import com.homebudget.app.domain.investment.InvestmentRepository
 import com.homebudget.app.domain.backup.BackupStorage
+import com.homebudget.app.reminder.AlarmReminderScheduler
+import com.homebudget.app.reminder.ReminderChanges
+import com.homebudget.app.reminder.ReminderNotifier
+import com.homebudget.app.reminder.ReminderRunner
+import com.homebudget.app.reminder.ReminderScheduler
+import com.homebudget.app.reminder.ReminderSource
+import com.homebudget.app.reminder.RepositoryReminderSource
+import com.homebudget.app.reminder.SystemReminderNotifier
 import com.homebudget.app.data.settings.SpaceProvider
 import com.homebudget.app.data.time.ClockTodayProvider
 import com.homebudget.app.data.time.TodayProvider
@@ -45,24 +53,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import java.time.Clock
-import javax.inject.Qualifier
 import javax.inject.Singleton
-
-/**
- * A [CoroutineScope] that lives as long as the app process: work that must finish after the screen or view model
- * that started it is gone (e.g. the widget and launcher icon update when the app goes to the background, row 247).
- */
-@Qualifier
-@Retention(AnnotationRetention.BINARY)
-annotation class ApplicationScope
-
-/**
- * The dispatcher for blocking work (file and JSON work of backups, Clear all data; rows 234, 240). Repositories take
- * it as a constructor parameter defaulting to `Dispatchers.IO`, so tests pass their test dispatcher.
- */
-@Qualifier
-@Retention(AnnotationRetention.BINARY)
-annotation class IoDispatcher
+import com.homebudget.app.data.repository.RoomShoppingRepository
+import com.homebudget.app.data.repository.RoomStockRepository
+import com.homebudget.app.domain.inventory.StockRepository
+import com.homebudget.app.domain.shopping.ShoppingRepository
 
 @Module
 @InstallIn(SingletonComponent::class)
@@ -112,6 +107,12 @@ abstract class BindingsModule {
     abstract fun bindInvestmentRepository(impl: RoomInvestmentRepository): InvestmentRepository
 
     @Binds
+    abstract fun bindStockRepository(impl: RoomStockRepository): StockRepository
+
+    @Binds
+    abstract fun bindShoppingRepository(impl: RoomShoppingRepository): ShoppingRepository
+
+    @Binds
     abstract fun bindFamilyRepository(impl: RoomFamilyRepository): FamilyRepository
 
     @Binds
@@ -149,4 +150,16 @@ abstract class BindingsModule {
     /** On-device OCR for bill photos. */
     @Binds
     abstract fun bindBillTextRecognizer(impl: MlKitBillTextRecognizer): BillTextRecognizer
+
+    @Binds
+    abstract fun bindReminderChanges(impl: ReminderRunner): ReminderChanges
+
+    @Binds
+    abstract fun bindReminderSource(impl: RepositoryReminderSource): ReminderSource
+
+    @Binds
+    abstract fun bindReminderScheduler(impl: AlarmReminderScheduler): ReminderScheduler
+
+    @Binds
+    abstract fun bindReminderNotifier(impl: SystemReminderNotifier): ReminderNotifier
 }

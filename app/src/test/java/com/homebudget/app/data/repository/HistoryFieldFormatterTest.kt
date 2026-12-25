@@ -2,6 +2,7 @@ package com.homebudget.app.data.repository
 
 import com.homebudget.app.data.db.FloatingTime
 import com.homebudget.app.domain.model.AccountType
+import com.homebudget.app.domain.model.PaymentMethodType
 import com.homebudget.app.domain.money.MoneyFormatter
 import com.homebudget.app.ui.common.DateFormats
 import com.homebudget.app.ui.common.label
@@ -22,6 +23,22 @@ class HistoryFieldFormatterTest {
     private val formatter = HistoryFieldFormatter(MoneyFormatter("INR"), ZoneOffset.UTC)
 
     private fun json(text: String): JsonObject = Json.parseToJsonElement(text).jsonObject
+
+    @Test
+    fun reminderDaysReadAsTheFormChoices() {
+        fun text(value: String) = formatter.value("recurring_rule_version", "reminderDays", json("""{"reminderDays":$value}"""))
+        assertEquals("Off", text("null"))
+        assertEquals("On the day", text("0"))
+        assertEquals("1 day before", text("1"))
+        assertEquals("3 days before", text("3"))
+        assertEquals("7 days before", text("7"))
+        assertEquals(
+            listOf(HistoryChange("Reminder settings updated", "Off", "3 days before")),
+            formatter.diff("recurring_rule_version", json("""{"reminderDays":3}"""), json("""{"reminderDays":null}""")),
+        )
+        // A version written before v8 has no value: that is Off, not a change.
+        assertTrue(formatter.diff("recurring_rule_version", json("""{"reminderDays":null}"""), json("{}")).isEmpty())
+    }
 
     @Test
     fun accountTypeLabelsMatchTheRestOfTheApp() {
@@ -182,6 +199,33 @@ class HistoryFieldFormatterTest {
     }
 
     @Test
+    fun aMembersMoveShowsAsPositionCountedFromOne() {
+        val older = json("""{"name":"Riya","active":true,"sortOrder":2}""")
+        val newer = json("""{"name":"Riya","active":true,"sortOrder":0}""")
+        assertEquals(listOf(HistoryChange("Position", "3", "1")), formatter.diff("family_person", newer, older))
+        assertEquals(emptyList<HistoryChange>(), formatter.diff("family_person", newer, newer))
+    }
+
+    @Test
+    fun noPositionIsShownWhenOneVersionHasNoNumber() {
+        val without = json("""{"name":"Riya","active":true}""")
+        val with = json("""{"name":"Riya","active":true,"sortOrder":2}""")
+        assertEquals(emptyList<HistoryChange>(), formatter.diff("family_person", with, without))
+        assertEquals(emptyList<HistoryChange>(), formatter.diff("family_person", without, with))
+        // Another change of the same version is still listed, on its own.
+        val inactive = json("""{"name":"Riya","active":false,"sortOrder":2}""")
+        assertEquals(listOf(HistoryChange("Active", "Yes", "No")), formatter.diff("family_person", inactive, without))
+    }
+
+    @Test
+    fun otherTypesShowNoPosition() {
+        val older = json("""{"name":"Fake","sortOrder":2}""")
+        val newer = json("""{"name":"Fake","sortOrder":0}""")
+        assertEquals(emptyList<HistoryChange>(), formatter.diff("category", newer, older))
+        assertEquals(emptyList<HistoryChange>(), formatter.diff("account", newer, older))
+    }
+
+    @Test
     fun aVersionsAmountIsLabelledFromItsFirstDueDate() {
         val start = LocalDateTime.of(2027, 1, 5, 9, 0)
         val version = json(
@@ -240,5 +284,67 @@ class HistoryFieldFormatterTest {
         )
         val all = formatter.diff("recurring_rule", newer, older).map { it.field }
         assertEquals(listOf("Amount", "Deleted", "When due"), all)
+    }
+
+    @Test
+    fun aCategoryVersionWrittenBeforeTrackStockShowsNoTrackStockChange() {
+        val newer = json("""{"name":"Fake New","trackStock":true}""")
+
+        assertEquals(
+            listOf(HistoryChange("Name", "Fake Old", "Fake New")),
+            formatter.diff("category", newer, json("""{"name":"Fake Old"}""")),
+        )
+        // A key that is there with null is a value of its own.
+        assertEquals(
+            listOf(HistoryChange("Track stock", "—", "Yes")),
+            formatter.diff("category", newer, json("""{"name":"Fake New","trackStock":null}""")),
+        )
+    }
+
+    @Test
+    fun paymentMethodTypeLabelsMatchTheRestOfTheApp() {
+        PaymentMethodType.entries.forEach {
+            assertEquals(it.label(), HistoryFieldFormatter.paymentMethodTypeLabel(it))
+        }
+        assertEquals("UPI", formatter.value("payment_method", "type", json("""{"type":"UPI"}""")))
+        assertEquals("Wallet app", formatter.value("payment_method", "type", json("""{"type":"WALLET_APP"}""")))
+    }
+
+    @Test
+    fun methodAndPurposeFieldsShowNamesAndTheirOwnLabels() {
+        val named = formatter.withUidLabels(
+            mapOf("m-1" to "Fake Pay", "p-1" to "Fake Trip", "a-1" to "Fake Bank", "a-2" to "Fake Wallet"),
+        )
+        listOf("paymentMethodUid", "purposeUid", "accountUids", "defaultAccountUids")
+            .forEach { assertFalse(it, named.isHidden(it)) }
+        assertEquals("Payment method", named.label("paymentMethodUid"))
+        assertEquals("Purpose", named.label("purposeUid"))
+        assertEquals("Accounts", named.label("accountUids"))
+        assertEquals("Default for", named.label("defaultAccountUids"))
+        assertEquals("Active", named.label("active"))
+        assertEquals("Fake Pay", named.value("transaction", "paymentMethodUid", json("""{"paymentMethodUid":"m-1"}""")))
+        assertEquals("Fake Trip", named.value("bill", "purposeUid", json("""{"purposeUid":"p-1"}""")))
+        assertEquals(
+            "Fake Bank, Fake Wallet",
+            named.value("payment_method", "accountUids", json("""{"accountUids":["a-1","a-2"]}""")),
+        )
+        assertEquals("—", named.value("payment_method", "defaultAccountUids", json("""{"defaultAccountUids":[]}""")))
+        assertEquals("—", named.value("transaction", "purposeUid", json("""{"purposeUid":null}""")))
+    }
+
+    @Test
+    fun aMissingMethodPurposeOrAccountReadsAsALinkedEntry() {
+        assertEquals(
+            "Linked entry m-gone",
+            formatter.value("transaction", "paymentMethodUid", json("""{"paymentMethodUid":"m-gone"}""")),
+        )
+        assertEquals(
+            "Linked entry p-gone",
+            formatter.value("transaction", "purposeUid", json("""{"purposeUid":"p-gone"}""")),
+        )
+        assertEquals(
+            "Linked entry a-gone",
+            formatter.value("payment_method", "accountUids", json("""{"accountUids":["a-gone"]}""")),
+        )
     }
 }

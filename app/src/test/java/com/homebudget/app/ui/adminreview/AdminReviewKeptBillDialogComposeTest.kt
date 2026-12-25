@@ -6,10 +6,13 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.homebudget.app.data.repository.IntegrityException
 import com.homebudget.app.domain.review.AdminReviewRepository
 import com.homebudget.app.domain.review.AdminReviewRequest
 import com.homebudget.app.domain.review.ApproveOutcome
 import com.homebudget.app.domain.review.SkippedBulkChangeNotice
+import com.homebudget.app.reminder.NoReminders
+import com.homebudget.app.reminder.ReminderChanges
 import com.homebudget.app.ui.TestViewModels
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -42,7 +45,8 @@ class AdminReviewKeptBillDialogComposeTest {
             ),
         )
         val approveCalls = mutableListOf<Boolean>()
-        var rejected = false
+        var rejectCalls = 0
+        var rejectFailure: String? = null
 
         override fun observePending(): Flow<List<AdminReviewRequest>> = requests
         override fun observeSkippedBulkChanges(): Flow<List<SkippedBulkChangeNotice>> = MutableStateFlow(emptyList())
@@ -56,19 +60,92 @@ class AdminReviewKeptBillDialogComposeTest {
             requests.value = emptyList()
             return ApproveOutcome.APPROVED
         }
-        override suspend fun reject(entryId: String, reason: String?) { rejected = true }
+        override suspend fun reject(entryId: String, reason: String?) {
+            rejectCalls++
+            rejectFailure?.let { throw IntegrityException(it) }
+            requests.value = emptyList()
+        }
         override suspend fun applySkippedBulkChange(noticeId: String) {}
         override suspend fun ignoreSkippedBulkChange(noticeId: String) {}
     }
 
-    private fun shown(fake: FakeReview) {
-        val viewModel = viewModels.track(AdminReviewViewModel(fake))
+    private class FakeReminders(private val review: FakeReview) : ReminderChanges {
+        /** How many approve calls were made inside each [changingRules]. */
+        val approvesInside = mutableListOf<Int>()
+
+        /** The same for reject calls, also for a write that failed. */
+        val rejectsInside = mutableListOf<Int>()
+        override fun notificationsOn() = true
+        override suspend fun <T> changingRules(write: suspend () -> T): T {
+            val before = review.approveCalls.size
+            val rejectsBefore = review.rejectCalls
+            try {
+                val result = write()
+                approvesInside += review.approveCalls.size - before
+                return result
+            } finally {
+                rejectsInside += review.rejectCalls - rejectsBefore
+            }
+        }
+    }
+
+    private fun shown(fake: FakeReview, reminders: ReminderChanges = NoReminders): AdminReviewViewModel {
+        val viewModel = viewModels.track(AdminReviewViewModel(fake, reminders))
         compose.setContent { AdminReviewScreen(viewModel = viewModel) }
         compose.waitUntil(5_000) { compose.onAllNodesWithText("Approve deletion").fetchSemanticsNodes().isNotEmpty() }
+        return viewModel
+    }
+
+    private fun reject(viewModel: AdminReviewViewModel) = compose.runOnUiThread {
+        viewModel.startReject("bill:uid-1")
+        viewModel.confirmReject()
+    }
+
+    @Test
+    fun rejectingGoesThroughChangingRules() {
+        val fake = FakeReview()
+        val reminders = FakeReminders(fake)
+        val viewModel = shown(fake, reminders)
+
+        reject(viewModel)
+
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("No changes to review.").fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(listOf(1), reminders.rejectsInside)
+        assertEquals(null, viewModel.state.value.rejectingEntryId)
+        assertEquals(emptySet<String>(), viewModel.state.value.busyEntryIds)
+    }
+
+    @Test
+    fun aFailedRejectStillShowsItsError() {
+        val fake = FakeReview().apply { rejectFailure = "Fake refusal" }
+        val reminders = FakeReminders(fake)
+        val viewModel = shown(fake, reminders)
+
+        reject(viewModel)
+
+        compose.waitUntil(5_000) { viewModel.state.value.error != null }
+        assertEquals("Fake refusal", viewModel.state.value.error)
+        assertEquals(listOf(1), reminders.rejectsInside)
+        assertEquals("bill:uid-1", viewModel.state.value.rejectingEntryId)
+        assertEquals(emptySet<String>(), viewModel.state.value.busyEntryIds)
     }
 
     private fun waitForDialog() = compose.waitUntil(5_000) {
         compose.onAllNodesWithText("This bill is kept for warranty").fetchSemanticsNodes().isNotEmpty()
+    }
+
+    @Test
+    fun approvingGoesThroughChangingRules() {
+        val fake = FakeReview()
+        val reminders = FakeReminders(fake)
+        shown(fake, reminders)
+
+        compose.onNodeWithText("Approve deletion").performClick()
+        waitForDialog()
+        compose.onNodeWithText("Delete").performClick()
+
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("No changes to review.").fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(listOf(1, 1), reminders.approvesInside)
     }
 
     @Test

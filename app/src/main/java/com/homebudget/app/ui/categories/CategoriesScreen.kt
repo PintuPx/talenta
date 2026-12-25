@@ -2,15 +2,8 @@ package com.homebudget.app.ui.categories
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DragHandle
-import androidx.compose.material3.ListItemDefaults
-import androidx.compose.ui.semantics.CustomAccessibilityAction
-import androidx.compose.ui.semantics.customActions
-import sh.calvin.reorderable.ReorderableItem
-import sh.calvin.reorderable.rememberReorderableLazyListState
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -74,8 +67,10 @@ import com.homebudget.app.ui.common.CategoryBadge
 import com.homebudget.app.ui.common.CategoryIcons
 import com.homebudget.app.ui.common.ChoiceDialog
 import com.homebudget.app.ui.common.LoadingState
+import com.homebudget.app.ui.common.ReorderList
 import com.homebudget.app.ui.common.SelectField
 import com.homebudget.app.ui.common.UserMessages
+import com.homebudget.app.ui.common.movedItem
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -130,12 +125,6 @@ internal fun rearrangeKey(kind: CategoryKind, parentId: Long?) = "${kind.name}:$
 /** Ids of the categories of [kind] under [parentId] (null = main groups), active and archived, in saved order. */
 internal fun originalOrder(all: List<Category>, kind: CategoryKind, parentId: Long?): List<Long> =
     all.filter { it.kind == kind && it.parentId == parentId }.sortedWith(compareBy({ it.sortOrder }, { it.id })).map { it.id }
-
-/** Moves the item at [from] to [to]; out-of-range positions leave the list unchanged. */
-internal fun <T> List<T>.movedItem(from: Int, to: Int): List<T> {
-    if (from !in indices || to !in indices || from == to) return this
-    return toMutableList().also { it.add(to, it.removeAt(from)) }
-}
 
 @HiltViewModel
 class CategoriesViewModel @Inject constructor(
@@ -320,7 +309,15 @@ class CategoriesViewModel @Inject constructor(
             try {
                 // Same rule as the repository (which stays the last line of defence), shown before saving.
                 if (e.id != 0L) repository.kindChangeBlock(e.id, e.kind)?.let { editor.value = e.copy(error = it); return@launch }
-                val id = repository.save(Category(e.id, e.name, e.kind, e.iconKey, e.colorArgb, active = e.active, parentId = e.parentId))
+                // The editor has no Track stock field, so an existing expense category keeps what is stored.
+                val trackStock = if (e.id != 0L && e.kind == CategoryKind.EXPENSE) {
+                    repository.observeCategories().first().firstOrNull { it.id == e.id }?.trackStock
+                } else {
+                    null
+                }
+                val id = repository.save(
+                    Category(e.id, e.name, e.kind, e.iconKey, e.colorArgb, active = e.active, parentId = e.parentId, trackStock = trackStock),
+                )
                 editor.value = null
                 if (fromPanel) endPanelFlow(id)
             } catch (ex: IntegrityException) {
@@ -458,38 +455,25 @@ internal fun RearrangeList(
     onMoveDown: (Long) -> Unit,
     onOpenGroups: ((Long) -> Unit)?,
 ) {
-    val listState = rememberLazyListState()
-    val reorderState = rememberReorderableLazyListState(listState) { from, to -> onMove(from.index, to.index) }
-    LazyColumn(state = listState) {
-        itemsIndexed(items, key = { _, c -> c.id }) { index, c ->
-            ReorderableItem(reorderState, key = c.id) { dragging ->
-                val actions = buildList {
-                    if (index > 0) add(CustomAccessibilityAction("Move up") { onMoveUp(c.id); true })
-                    if (index < items.lastIndex) add(CustomAccessibilityAction("Move down") { onMoveDown(c.id); true })
+    ReorderList(
+        items = items,
+        key = { it.id },
+        onMove = onMove,
+        onMoveUp = { onMoveUp(it.id) },
+        onMoveDown = { onMoveDown(it.id) },
+        leading = { CategoryBadge(CategoryIcons.of(it.iconKey), Color(it.colorArgb), null, size = 40) },
+        trailing = { c, handle ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                val groups = groupCounts[c.id] ?: 0
+                if (onOpenGroups != null && groups > 0) {
+                    TextButton(onClick = { onOpenGroups(c.id) }) { Text("Groups ($groups)") }
                 }
-                ListItem(
-                    modifier = Modifier
-                        .longPressDraggableHandle()
-                        .semantics { customActions = actions },
-                    colors = ListItemDefaults.colors(
-                        containerColor = if (dragging) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.surface,
-                    ),
-                    leadingContent = { CategoryBadge(CategoryIcons.of(c.iconKey), Color(c.colorArgb), null, size = 40) },
-                    trailingContent = {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            val groups = groupCounts[c.id] ?: 0
-                            if (onOpenGroups != null && groups > 0) {
-                                TextButton(onClick = { onOpenGroups(c.id) }) { Text("Groups ($groups)") }
-                            }
-                            IconButton(onClick = {}, modifier = Modifier.draggableHandle()) {
-                                Icon(Icons.Filled.DragHandle, contentDescription = "Drag to move ${c.name}")
-                            }
-                        }
-                    },
-                ) { Text(if (c.active) c.name else "${c.name} (archived)") }
+                IconButton(onClick = {}, modifier = handle) {
+                    Icon(Icons.Filled.DragHandle, contentDescription = "Drag to move ${c.name}")
+                }
             }
-        }
-    }
+        },
+    ) { c -> Text(if (c.active) c.name else "${c.name} (archived)") }
 }
 
 @Composable

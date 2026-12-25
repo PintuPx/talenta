@@ -18,10 +18,12 @@ import com.homebudget.app.ui.common.writeDraft
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.Serializable
 import com.homebudget.app.domain.investment.InvestmentRepository
+import com.homebudget.app.domain.finance.CardStatementFigures
 import com.homebudget.app.domain.finance.FinanceRules
 import com.homebudget.app.domain.model.Account
 import com.homebudget.app.domain.finance.OpeningSign
 import com.homebudget.app.domain.model.AccountType
+import com.homebudget.app.domain.model.isStoredValueCard
 import com.homebudget.app.domain.money.AmountExpression
 import com.homebudget.app.domain.money.AmountParseResult
 import com.homebudget.app.domain.money.AmountParser
@@ -58,6 +60,10 @@ data class AccountWithBalance(
     val owed: Long? = null,
     val nextDue: LocalDate? = null,
     val canRecordPayment: Boolean = false,
+    /** Last closed statement of an active card; null for any other account. */
+    val statement: CardStatementFigures? = null,
+    /** The statement's due date when it has passed and an amount is still unpaid. */
+    val wasDue: LocalDate? = null,
 ) {
     /** The amount a card is in credit (positive balance); null for other accounts and for a card that owes or is at 0. */
     val inCredit: Long? get() = if (owed != null && balance > 0) balance else null
@@ -74,24 +80,17 @@ data class AccountWithBalance(
         }
 }
 
-/** "3 accounts" / "1 account" for Bank Accounts; "2 cards" / "1 card" for Credit Cards (active accounts only). */
+/** "3 accounts" / "1 account" for Bank Accounts; "2 cards" / "1 card" for the card groups (active accounts only). */
 fun AccountGroup.countText(count: Int): String = when (this) {
     AccountGroup.BANK -> if (count == 1) "1 account" else "$count accounts"
-    AccountGroup.CARDS -> if (count == 1) "1 card" else "$count cards"
+    AccountGroup.CARDS, AccountGroup.GIFT, AccountGroup.RELOADABLE -> if (count == 1) "1 card" else "$count cards"
 }
 
-/** Subtitle of a group row with no active account. */
-fun AccountGroup.emptySubtitle(): String = when (this) {
-    AccountGroup.BANK -> "No accounts yet"
-    AccountGroup.CARDS -> "No cards yet"
-}
-
-/** The main screen row of a group: names of its active accounts joined " · " and their count (archived are not counted). */
-data class AccountGroupSummary(val group: AccountGroup, val names: List<String>, val count: Int) {
-    val subtitle: String get() = if (names.isEmpty()) group.emptySubtitle() else names.joinToString(" · ")
+/** The main screen row of a group: how many active accounts it has and their [balance] ([FinanceRules.groupBalance]). */
+data class AccountGroupSummary(val group: AccountGroup, val count: Int, val balance: Long) {
     val countText: String get() = group.countText(count)
 
-    /** What TalkBack reads for the row: "Bank Accounts, 3 accounts". */
+    /** What TalkBack reads for the row before its amount: "Bank Accounts, 3 accounts". */
     val spoken: String get() = "${group.title}, $countText"
 }
 
@@ -107,11 +106,12 @@ data class AccountsUiState(
     fun activeIn(group: AccountGroup): List<AccountWithBalance> = active.filter { AccountGroup.of(it.account.type) == group }
     fun archivedIn(group: AccountGroup): List<AccountWithBalance> = archived.filter { AccountGroup.of(it.account.type) == group }
 
-    /** The group rows of the main screen: always every group, also with no accounts. */
+    /** The group rows of the main screen: always both, also with no accounts. */
     val groups: List<AccountGroupSummary>
-        get() = AccountGroup.entries.map { g ->
+        get() = listOf(AccountGroup.BANK, AccountGroup.CARDS).map { g ->
             val rows = activeIn(g)
-            AccountGroupSummary(g, rows.map { it.account.name }, rows.size)
+            val balances = rows.associate { it.account.id to it.balance }
+            AccountGroupSummary(g, rows.size, FinanceRules.groupBalance(rows.map { it.account }, balances))
         }
 }
 
@@ -201,8 +201,9 @@ class AccountsViewModel @Inject constructor(
         ) { accounts, balances, ledgerBalances, values, defaultId ->
             Loaded(accounts, balances, ledgerBalances, values.associate { it.accountId to it.valueMinor }, defaultId)
         },
+        repository.observeCardStatements(todayProvider.today),
         todayProvider.today,
-    ) { loaded, day ->
+    ) { loaded, statements, day ->
         val rows = loaded.accounts.map { account ->
             val balance = loaded.balances[account.id] ?: account.openingBalance
             val card = account.type == AccountType.CREDIT_CARD
@@ -215,6 +216,8 @@ class AccountsViewModel @Inject constructor(
                 owed = if (card) FinanceRules.cardOwed(balance) else null,
                 nextDue = if (card && active) account.card?.cycle?.let { FinanceRules.nextDueDate(it, day) } else null,
                 canRecordPayment = card && active,
+                statement = statements[account.id],
+                wasDue = statements[account.id]?.let { FinanceRules.wasDueDate(it, day) },
             )
         }
         AccountsUiState(
@@ -449,7 +452,16 @@ class AccountsViewModel @Inject constructor(
         submitting = true
         viewModelScope.launch {
             try {
-                repository.save(Account(e.id, e.name, e.type, opening, e.includeInTotal, e.archived), moveRulesTo)
+                // The editor has no expiry date field: a gift or reloadable card keeps the stored one.
+                val expiresOn = if (e.isNew || !e.type.isStoredValueCard) {
+                    null
+                } else {
+                    repository.observeAccounts().first().firstOrNull { it.id == e.id }?.expiresOn
+                }
+                repository.save(
+                    Account(e.id, e.name, e.type, opening, e.includeInTotal, e.archived, expiresOn = expiresOn),
+                    moveRulesTo,
+                )
                 setEditor(null)
                 userMessages.show(if (e.isNew) "Account added" else "Account updated")
                 if (archivingDefault) _choosingNewDefault.value = true
@@ -475,7 +487,9 @@ class AccountsViewModel @Inject constructor(
     private suspend fun showMovePrompt(e: AccountEditorState, rules: List<RuleUse>) {
         val targets = runCatching { repository.observeAccounts().first() }.getOrDefault(emptyList())
             .filter { !it.archived && it.type != AccountType.INVESTMENT && it.id != e.id }
-        val preferred = state.value.defaultAccountId?.takeIf { id -> targets.any { it.id == id } } ?: targets.firstOrNull()?.id
+        // A gift or reloadable card can be picked, but is never picked for the person.
+        val preferred = state.value.defaultAccountId?.takeIf { id -> targets.any { it.id == id && !it.type.isStoredValueCard } }
+            ?: targets.firstOrNull { !it.type.isStoredValueCard }?.id
         _movePrompt.value = MoveRulesPrompt(e.name.trim(), rules, targets, preferred)
     }
 

@@ -63,7 +63,11 @@ import com.homebudget.app.data.repository.RuleUse
 import com.homebudget.app.domain.model.AccountType
 import com.homebudget.app.domain.model.Frequency
 import com.homebudget.app.domain.model.TransactionType
+import com.homebudget.app.domain.model.isStoredValueCard
 import com.homebudget.app.domain.money.AmountExpression
+import com.homebudget.app.domain.money.MoneyFormatter
+import com.homebudget.app.ui.accounts.card.CardAccountRow
+import com.homebudget.app.ui.accounts.card.cardRowText
 import com.homebudget.app.ui.common.AmountField
 import com.homebudget.app.ui.common.AmountOperatorRow
 import com.homebudget.app.ui.common.ChoiceDialog
@@ -119,7 +123,7 @@ fun AccountsScreen(
     group: AccountGroup? = null,
     /** Main screen: open a group's drill-in. */
     onOpenGroup: (AccountGroup) -> Unit = {},
-    /** Drill-in: back to the main screen. Null on the main screen (a bottom-bar tab). */
+    /** Main screen: back to Settings or the Dashboard. Drill-in: back to the main screen. */
     onBack: (() -> Unit)? = null,
     /** Edit an existing card on the card setup screen. */
     onOpenCard: (Long) -> Unit = {},
@@ -130,12 +134,15 @@ fun AccountsScreen(
     /** [ACCOUNT_HANDOFF] JSON set by the card setup screen; open the dialog with it once, then call [onAccountHandoffHandled]. */
     accountHandoff: String? = null,
     onAccountHandoffHandled: () -> Unit = {},
+    /** Main screen: + opens the choice of what to add. */
+    onAddNew: () -> Unit = {},
+    onOpenVouchers: () -> Unit = {},
+    onOpenProgram: (Long) -> Unit = {},
     vm: AccountsViewModel = hiltViewModel(),
+    methodsVm: PaymentMethodsViewModel = hiltViewModel(),
 ) {
     val state by vm.state.collectAsStateWithLifecycle()
-    val editor by vm.editor.collectAsStateWithLifecycle()
-    val choosingNewDefault by vm.choosingNewDefault.collectAsStateWithLifecycle()
-    val movePrompt by vm.movePrompt.collectAsStateWithLifecycle()
+    val methods by methodsVm.state.collectAsStateWithLifecycle()
     val today by vm.today.collectAsStateWithLifecycle()
     val fmt = LocalMoneyFormatter.current
     var valueTarget by remember { mutableStateOf<AccountWithBalance?>(null) }
@@ -148,23 +155,70 @@ fun AccountsScreen(
         }
     }
 
-    AccountsContent(
-        state = state,
-        group = group,
-        onAdd = { if (group == AccountGroup.CARDS) onNewCard("") else vm.startCreate() },
-        onOpenAccount = onOpenAccount,
-        onOpenGroup = onOpenGroup,
-        onBack = onBack,
-        onEdit = { row -> if (row.account.type == AccountType.CREDIT_CARD) onOpenCard(row.account.id) else vm.startEdit(row.account) },
-        onUpdateValue = { valueTarget = it },
-        onSetDefault = vm::setDefault,
-        onRecordPayment = onRecordPayment,
-    )
+    if (methods.editor != null) {
+        PaymentMethodEditorScreen(methods, methodsVm)
+    } else {
+        AccountsContent(
+            state = state,
+            group = group,
+            onAdd = {
+                when (group) {
+                    null -> onAddNew()
+                    AccountGroup.CARDS -> onNewCard("")
+                    else -> vm.startCreate()
+                }
+            },
+            onOpenAccount = onOpenAccount,
+            onOpenGroup = onOpenGroup,
+            onBack = onBack,
+            onEdit = { row -> if (row.account.type == AccountType.CREDIT_CARD) onOpenCard(row.account.id) else vm.startEdit(row.account) },
+            onUpdateValue = { valueTarget = it },
+            onSetDefault = vm::setDefault,
+            onRecordPayment = onRecordPayment,
+            methods = methods,
+            onOpenMethod = { methodsVm.openEdit(it) },
+            rewards = {
+                val rewardsVm: RewardsSectionViewModel = hiltViewModel()
+                val rewards by rewardsVm.state.collectAsStateWithLifecycle()
+                RewardsSection(
+                    state = rewards,
+                    onOpenGiftCards = { onOpenGroup(AccountGroup.GIFT) },
+                    onOpenReloadableCards = { onOpenGroup(AccountGroup.RELOADABLE) },
+                    onOpenVouchers = onOpenVouchers,
+                    onOpenProgram = onOpenProgram,
+                )
+            },
+        )
+    }
+
+    AccountDialogs(vm, onNewCard)
+    valueTarget?.let { target ->
+        if (FeatureFlags.INVESTMENTS) {
+            InvestmentValueDialog(
+                accountId = target.account.id,
+                accountName = target.account.name,
+                valueDate = today,
+                onDismiss = { valueTarget = null },
+                onSave = { text ->
+                    if (vm.saveInvestmentValue(target.account.id, text, fmt.fractionDigits)) valueTarget = null
+                },
+            )
+        }
+    }
+}
+
+/** The account editor and the questions that follow it; shared by the Accounts screen and the account page. */
+@Composable
+private fun AccountDialogs(vm: AccountsViewModel, onNewCard: (String) -> Unit) {
+    val state by vm.state.collectAsStateWithLifecycle()
+    val editor by vm.editor.collectAsStateWithLifecycle()
+    val choosingNewDefault by vm.choosingNewDefault.collectAsStateWithLifecycle()
+    val movePrompt by vm.movePrompt.collectAsStateWithLifecycle()
 
     editor?.let { e -> AccountEditorDialog(e, vm, onNewCard) }
     movePrompt?.let { p -> MoveRulesDialog(p, vm) }
     if (choosingNewDefault) {
-        val options = state.active.filter { it.account.type != AccountType.INVESTMENT }
+        val options = state.active.filter { it.account.type != AccountType.INVESTMENT && !it.account.type.isStoredValueCard }
         AlertDialog(
             onDismissRequest = vm::skipNewDefault,
             title = { Text("Choose a new default account") },
@@ -181,17 +235,31 @@ fun AccountsScreen(
             confirmButton = { TextButton(onClick = vm::skipNewDefault) { Text("Skip") } },
         )
     }
-    valueTarget?.let { target ->
-        if (FeatureFlags.INVESTMENTS) {
-            InvestmentValueDialog(
-                accountId = target.account.id,
-                accountName = target.account.name,
-                valueDate = today,
-                onDismiss = { valueTarget = null },
-                onSave = { text ->
-                    if (vm.saveInvestmentValue(target.account.id, text, fmt.fractionDigits)) valueTarget = null
-                },
-            )
+}
+
+/**
+ * "Edit account" of the account page: returns the action and shows the editor's dialogs over the page.
+ * A credit card opens the card setup screen instead.
+ */
+@Composable
+fun rememberAccountEditor(
+    onOpenCard: (Long) -> Unit,
+    onNewCard: (String) -> Unit,
+    accountHandoff: String?,
+    onAccountHandoffHandled: () -> Unit,
+    vm: AccountsViewModel = hiltViewModel(),
+): (Long) -> Unit {
+    val state by vm.state.collectAsStateWithLifecycle()
+    LaunchedEffect(accountHandoff) {
+        if (accountHandoff != null) {
+            vm.applyHandoff(accountHandoff)
+            onAccountHandoffHandled()
+        }
+    }
+    AccountDialogs(vm, onNewCard)
+    return { id ->
+        (state.active + state.archived).firstOrNull { it.account.id == id }?.account?.let { account ->
+            if (account.type == AccountType.CREDIT_CARD) onOpenCard(id) else vm.startEdit(account)
         }
     }
 }
@@ -213,6 +281,10 @@ internal fun AccountsContent(
     onUpdateValue: (AccountWithBalance) -> Unit,
     onSetDefault: (Long) -> Unit,
     onRecordPayment: (Long) -> Unit,
+    methods: PaymentMethodsUiState = PaymentMethodsUiState(loading = false),
+    onOpenMethod: (Long) -> Unit = {},
+    /** The "Cards, Vouchers & Rewards" section of the main screen; it has its own state. */
+    rewards: @Composable () -> Unit = {},
 ) {
     val fmt = LocalMoneyFormatter.current
     Scaffold(
@@ -220,7 +292,7 @@ internal fun AccountsContent(
             TopAppBar(
                 title = { Text(group?.title ?: "Accounts") },
                 navigationIcon = {
-                    if (group != null && onBack != null) {
+                    if (onBack != null) {
                         IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
                     }
                 },
@@ -245,13 +317,16 @@ internal fun AccountsContent(
                         Column(Modifier.padding(20.dp)) {
                             Text("Total balance", style = MaterialTheme.typography.labelLarge)
                             Text(fmt.format(state.total), style = MaterialTheme.typography.headlineMedium)
-                            Text("Credit-card balances owed reduce the total.", style = MaterialTheme.typography.bodySmall)
+                            Text("Across included accounts", style = MaterialTheme.typography.bodySmall)
                         }
                     }
                 }
                 items(state.groups, key = { it.group.name }) { summary ->
                     GroupRow(summary, onClick = { onOpenGroup(summary.group) })
                 }
+                // The key keeps what is open while the list scrolls.
+                item(key = "rewards") { rewards() }
+                item { NotLinkedMethods(methods, onOpenMethod) }
                 item { Spacer(Modifier.height(16.dp)) }
             }
             else -> LazyColumn(Modifier.padding(padding)) {
@@ -312,17 +387,18 @@ internal fun AccountsContent(
     }
 }
 
-/** A group on the main screen: name, its active accounts' names, their count, chevron; one 48 dp target. */
+/** A group on the main screen: name, how many active accounts, their balance, chevron; one 48 dp target. */
 @Composable
 private fun GroupRow(summary: AccountGroupSummary, onClick: () -> Unit) {
-    // At the largest font the count moves under the text so nothing is cut.
+    // At the largest font the amount moves under the text so nothing is cut.
     val large = LocalDensity.current.fontScale >= 1.5f
+    val amount = groupAmount(summary, LocalMoneyFormatter.current)
     Row(
         Modifier
             .fillMaxWidth()
             .heightIn(min = 56.dp)
             .clickable(role = Role.Button, onClick = onClick)
-            .semantics(mergeDescendants = true) { contentDescription = summary.spoken }
+            .semantics(mergeDescendants = true) { contentDescription = listOfNotNull(summary.spoken, amount).joinToString(", ") }
             .padding(horizontal = 16.dp, vertical = 8.dp)
             .testTag("group_${summary.group.name}"),
         verticalAlignment = Alignment.CenterVertically,
@@ -334,12 +410,20 @@ private fun GroupRow(summary: AccountGroupSummary, onClick: () -> Unit) {
         )
         Column(Modifier.weight(1f)) {
             Text(summary.group.title, style = MaterialTheme.typography.titleMedium)
-            Text(summary.subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (large) Text(summary.countText, style = MaterialTheme.typography.bodyMedium)
+            Text(summary.countText, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (large && amount != null) Text(amount, style = MaterialTheme.typography.bodyLarge)
         }
-        if (!large) Text(summary.countText, style = MaterialTheme.typography.bodyMedium)
+        if (!large && amount != null) Text(amount, style = MaterialTheme.typography.bodyLarge)
         Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null)
     }
+}
+
+/** The balance of a group; none without accounts. Cards say in words whether it is owed or in credit. */
+private fun groupAmount(summary: AccountGroupSummary, fmt: MoneyFormatter): String? = when {
+    summary.count == 0 -> null
+    summary.group != AccountGroup.CARDS || summary.balance == 0L -> fmt.format(summary.balance)
+    summary.balance < 0 -> "${fmt.format(-summary.balance)} owed"
+    else -> "${fmt.format(summary.balance)} in credit"
 }
 
 /** The inline "Add account" row of a drill-in (type preset by the group in the caller). */
@@ -372,13 +456,17 @@ private fun AccountRow(
     /** Non-null only on an active card (D2.9). */
     onRecordPayment: (() -> Unit)? = null,
 ) {
+    cardRowText(row)?.let { text ->
+        CardAccountRow(row, text, isDefault, onOpen, onEdit, onSetDefault, onRecordPayment)
+        return
+    }
     val fmt = LocalMoneyFormatter.current
     val fc = LocalFinanceColors.current
     val a = row.account
     val card = row.owed != null
     val investment = a.type == AccountType.INVESTMENT
     ListItem(
-        modifier = Modifier.clickable(onClickLabel = "View ${a.name} transactions", onClick = onOpen),
+        modifier = Modifier.clickable(onClickLabel = "Open ${a.name}", onClick = onOpen),
         leadingContent = { Icon(a.type.icon(), contentDescription = null) },
         supportingContent = {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -543,7 +631,7 @@ internal fun AccountEditorDialog(e: AccountEditorState, vm: AccountsViewModel, o
     if (pickType) {
         ChoiceDialog(
             title = "Account type",
-            options = AccountType.entries.filter { FeatureFlags.INVESTMENTS || it != AccountType.INVESTMENT || it == e.type },
+            options = accountTypeChoices(e.type),
             selected = e.type,
             label = { it.label() },
             // Credit card closes the dialog and opens the card screen with the typed values (D2.10).

@@ -62,7 +62,11 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: test-reports
-          path: app/build/reports
+          path: |
+            app/build/reports
+            core/domain/build/reports
+            core/data/build/reports
+            core/ui/build/reports
 
   device-tests:
     runs-on: ubuntu-latest
@@ -95,7 +99,7 @@ jobs:
         run: |
           python3 - <<'EOF'
           import glob, sys, xml.etree.ElementTree as ET
-          files = glob.glob('app/build/outputs/androidTest-results/connected/**/*.xml', recursive=True)
+          files = [f for m in ('app', 'core/data') for f in glob.glob(m + '/build/outputs/androidTest-results/connected/**/*.xml', recursive=True)]
           tests = failures = errors = 0
           for f in files:
               for suite in ET.parse(f).getroot().iter('testsuite'):
@@ -111,4 +115,6 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: device-test-reports
-          path: app/build/reports/androidTests
+          path: |
+            app/build/reports/androidTests
+            core/data/build/reports/androidTests

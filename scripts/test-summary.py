@@ -4,14 +4,16 @@
 Prints the totals and, for each failing test, its name and the first line of the failure.
 Exits 1 when a test failed or no results were found, so scripts can stop on it.
 Usage (from the repository root): python scripts/test-summary.py [results-dir]
+Without a directory it reads the app's results and those of the library modules.
 """
 import glob
 import os
 import sys
 import xml.etree.ElementTree as ET
 
-results_dir = sys.argv[1] if len(sys.argv) > 1 else "app/build/test-results/testDebugUnitTest"
-files = glob.glob(os.path.join(results_dir, "*.xml"))
+dirs = sys.argv[1:2] or ["app/build/test-results/testDebugUnitTest", *glob.glob("core/*/build/test-results/test"), *glob.glob("core/*/build/test-results/testDebugUnitTest")]
+results_dir = ", ".join(dirs)
+files = [f for d in dirs for f in glob.glob(os.path.join(d, "*.xml"))]
 if not files:
     print(f"No test results in {results_dir}")
     sys.exit(1)

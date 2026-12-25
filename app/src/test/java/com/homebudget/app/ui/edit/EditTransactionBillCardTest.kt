@@ -19,6 +19,7 @@ import com.homebudget.app.domain.model.BillItem
 import com.homebudget.app.domain.model.Category
 import com.homebudget.app.domain.model.CategoryKind
 import com.homebudget.app.domain.money.Money
+import com.homebudget.app.ui.common.BackDecision
 import com.homebudget.app.ui.common.UserMessage
 import com.homebudget.app.ui.common.UserMessages
 import com.homebudget.app.ui.TestViewModels
@@ -123,6 +124,7 @@ class EditTransactionBillCardTest {
         val vm = viewModels.track(EditTransactionViewModel(
             handle, repos.transactions(), recurring, repos.accounts(), repos.categories(),
             settings, messages, repos.monthLocks, repos.expenseFamily, bills, DiscardedEntryStore(),
+            methodRepository = repos.paymentMethods(), purposeRepository = repos.purposes(),
         ))
         val deadline = System.currentTimeMillis() + 10_000
         while (System.currentTimeMillis() < deadline) {

@@ -15,6 +15,7 @@ import com.homebudget.app.domain.model.Account
 import com.homebudget.app.domain.model.AccountType
 import com.homebudget.app.domain.model.Category
 import com.homebudget.app.domain.model.CategoryKind
+import com.homebudget.app.ui.common.BackDecision
 import com.homebudget.app.ui.common.UserMessage
 import com.homebudget.app.ui.common.UserMessages
 import com.homebudget.app.ui.TestViewModels
@@ -104,6 +105,7 @@ class EditTransactionFormStateTest {
         val vm = viewModels.track(EditTransactionViewModel(
             handle, repos.transactions(), recurring, repos.accounts(), repos.categories(),
             settings, messages, repos.monthLocks, repos.expenseFamily, repos.bills(), store,
+            methodRepository = repos.paymentMethods(), purposeRepository = repos.purposes(),
         ))
         val deadline = System.currentTimeMillis() + 10_000
         while (System.currentTimeMillis() < deadline) {
@@ -154,6 +156,92 @@ class EditTransactionFormStateTest {
         assertEquals(accountId, s.accountId)
         assertTrue(s.optionalExpanded)
         assertEquals(vm.state.value.toDraft(), s.toDraft())
+    }
+
+    // Draft saved after a pause in typing
+
+    private fun draftOf(h: SavedStateHandle) = decodeEditFormDraft(h.get<String>("editForm"))!!
+
+    private fun waitFor(condition: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + 10_000
+        while (!condition() && System.currentTimeMillis() < deadline) Thread.sleep(10)
+        assertTrue(condition())
+    }
+
+    /** A form with [count] item lines, each with a typed item and amount. */
+    private fun withLines(vm: EditTransactionViewModel, count: Int) {
+        vm.addItems()
+        repeat(count - 1) { vm.addLine() }
+        vm.state.value.lines.forEachIndexed { i, line ->
+            vm.setLineItem(line.uid, "Item ${i + 1}")
+            vm.setLineAmount(line.uid, "${i + 1}")
+        }
+    }
+
+    @Test
+    fun typedTextShowsAtOnceAndIsSavedAfterAPause() {
+        val h = handle()
+        val vm = open(h)
+
+        vm.setNote("Made")
+        vm.setNote("Made-up")
+
+        assertEquals("Made-up", vm.state.value.note)
+        assertEquals("", draftOf(h).note)
+        waitFor { draftOf(h).note == "Made-up" }
+    }
+
+    @Test
+    fun aPauseOfTheScreenSavesWaitingTypingOfManyLinesAndTheyAreRestored() {
+        val h = handle()
+        val vm = open(h)
+        withLines(vm, 100)
+        val last = vm.state.value.lines.last().uid
+        vm.setLineAmount(last, "7+5")
+
+        vm.flushDraft()
+        val restored = open(h)
+
+        assertEquals(100, restored.state.value.lines.size)
+        assertEquals(vm.state.value.lines, restored.state.value.lines)
+        assertEquals("7+5", restored.state.value.lines.last().amountText)
+    }
+
+    @Test
+    fun aChoiceSavesWaitingTypingAtOnce() {
+        val h = handle()
+        val vm = open(h)
+        vm.setPayee("Shop A")
+
+        vm.setCategory(categoryId)
+
+        assertEquals("Shop A", draftOf(h).payee)
+        assertEquals(categoryId, draftOf(h).categoryId)
+    }
+
+    @Test
+    fun backSavesWaitingTyping() {
+        val h = handle()
+        val vm = open(h)
+        vm.setNote("Half done")
+
+        vm.onBack()
+
+        assertEquals("Half done", draftOf(h).note)
+    }
+
+    @Test
+    fun saveStoresTextStillWaitingToBeSavedInTheDraft() {
+        val h = handle()
+        val vm = open(h)
+        vm.setCategory(categoryId)
+        vm.setAmount("5")
+        vm.setNote("Typed last")
+
+        saveAndWait(vm)
+
+        assertEquals("Typed last", stored().single().note)
+        assertEquals("Typed last", draftOf(h).note)
     }
 
     @Test

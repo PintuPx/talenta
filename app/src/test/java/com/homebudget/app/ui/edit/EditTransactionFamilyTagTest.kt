@@ -17,6 +17,7 @@ import com.homebudget.app.domain.model.Category
 import com.homebudget.app.domain.model.CategoryKind
 import com.homebudget.app.domain.model.Transaction
 import com.homebudget.app.domain.model.TransactionType
+import com.homebudget.app.ui.common.BackDecision
 import com.homebudget.app.ui.common.UserMessages
 import com.homebudget.app.ui.TestViewModels
 import kotlinx.coroutines.CoroutineScope
@@ -120,6 +121,7 @@ class EditTransactionFamilyTagTest {
         val vm = viewModels.track(EditTransactionViewModel(
             h, repos.transactions(), recurring, repos.accounts(), repos.categories(),
             settings, UserMessages(), repos.monthLocks, repos.expenseFamily, repos.bills(),
+            methodRepository = repos.paymentMethods(), purposeRepository = repos.purposes(),
         ))
         waitUntil {
             val s = vm.state.value
@@ -205,6 +207,23 @@ class EditTransactionFamilyTagTest {
     }
 
     @Test
+    fun theChipsFollowTheMemberOrder() {
+        deactivateRobin()
+        runBlocking { repos.expenseFamily.reorderPeople(listOf(kim, robin, sam, alex)) }
+
+        val vm = open()
+
+        assertEquals(listOf(kim, sam, alex), vm.state.value.familyPeople.map { it.uid })
+        assertEquals(listOf(robin), vm.state.value.inactiveFamilyPeople.map { it.uid })
+
+        // A reorder while the form is open moves the chips and keeps what was picked.
+        vm.toggleFamilyMember(sam)
+        runBlocking { repos.expenseFamily.reorderPeople(listOf(alex, sam, kim, robin)) }
+        waitUntil { vm.state.value.familyPeople.map { it.uid } == listOf(alex, sam, kim) }
+        assertEquals(setOf(sam), vm.picked())
+    }
+
+    @Test
     fun aTransferDropsThePeopleAndTheNote() {
         deactivateRobin()
         val vm = open()
@@ -251,6 +270,7 @@ class EditTransactionFamilyTagTest {
     private fun create(h: SavedStateHandle) = viewModels.track(EditTransactionViewModel(
         h, repos.transactions(), recurring, repos.accounts(), repos.categories(),
         settings, UserMessages(), repos.monthLocks, repos.expenseFamily, repos.bills(), store,
+        methodRepository = repos.paymentMethods(), purposeRepository = repos.purposes(),
     ))
 
     private fun sharesOf(id: Long) = runBlocking { repos.transactions().memberShares(id).map { it.personUid }.toSet() }

@@ -29,11 +29,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -46,13 +46,18 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import com.homebudget.app.domain.recurring.CalendarGroupKind
 import com.homebudget.app.domain.recurring.CycleStatus
 import com.homebudget.app.ui.common.CategoryBadge
 import com.homebudget.app.ui.common.CategoryIcons
 import com.homebudget.app.ui.common.EmptyState
 import com.homebudget.app.ui.common.LocalMoneyFormatter
+import com.homebudget.app.ui.common.SnoozedChip
+import com.homebudget.app.ui.common.StatusChip
 import com.homebudget.app.ui.common.help.HelpIcon
 import com.homebudget.app.ui.common.help.HelpIds
 import java.time.DayOfWeek
@@ -77,6 +82,13 @@ fun RepeatingCalendarScreen(
     vm: RecurringCalendarViewModel = hiltViewModel(),
 ) {
     val state by vm.state.collectAsStateWithLifecycle()
+    // Only the calendar in front takes a tapped notification, never one further down the back stack.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(vm, lifecycleOwner) {
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            vm.requestedCycle.collect { if (it != null) vm.openRequestedCycle() }
+        }
+    }
     val actions = CalendarActions(
         onBack = onBack,
         onAdd = onAdd,
@@ -99,6 +111,7 @@ fun RepeatingCalendarScreen(
             onUndoSkip = vm::undoSkip,
             onOpenTransaction = { tx -> vm.closeSheet(); onOpenTransaction(tx) },
             onEditRule = { rule -> vm.closeSheet(); onEditRule(rule) },
+            onSnooze = vm::snooze,
         ),
     )
     RepeatingCalendarContent(state, actions)
@@ -184,8 +197,7 @@ fun RepeatingCalendarContent(
                         firstDayOfWeek = firstDayOfWeek,
                         selected = state.selected,
                         today = state.today,
-                        dots = state.dots,
-                        itemCounts = state.itemCounts,
+                        marks = state.marks,
                         onSelect = actions.onSelectDate,
                         onPreviousMonth = actions.onPreviousMonth,
                         onNextMonth = actions.onNextMonth,
@@ -300,6 +312,7 @@ private fun ItemRowView(row: ItemRow, onClick: () -> Unit) {
         dateLine = row.dateLine,
         timeLabel = row.timeLabel?.let { CalendarText.timeLabelWord(it) },
         status = row.status,
+        snoozed = row.snoozed,
         amount = amountText(row.amount, fmt),
         typeWord = CalendarText.typeWord(row.type),
         trailing = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null) },
@@ -318,6 +331,7 @@ private fun FoldedRowView(row: FoldedRow, onToggle: () -> Unit) {
         dateLine = row.dateLine,
         timeLabel = null,
         status = row.status,
+        snoozed = row.snoozed,
         amount = amountText(row.amount, fmt),
         typeWord = CalendarText.typeWord(row.type),
         trailing = { Icon(if (row.expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, contentDescription = null) },
@@ -328,6 +342,7 @@ private fun FoldedRowView(row: FoldedRow, onToggle: () -> Unit) {
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SubRowView(row: ItemRow, onClick: () -> Unit) {
     Row(
@@ -339,8 +354,15 @@ private fun SubRowView(row: ItemRow, onClick: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text(row.dateLine.substringBefore(" · "), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-        StatusChip(row.status)
+        FlowRow(
+            Modifier.weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(row.dateLine.substringBefore(" · "), style = MaterialTheme.typography.bodyMedium)
+            StatusChip(row.status)
+            if (row.snoozed) SnoozedChip()
+        }
         Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null)
     }
 }
@@ -355,6 +377,7 @@ private fun RowShell(
     dateLine: String,
     timeLabel: String?,
     status: CycleStatus,
+    snoozed: Boolean,
     amount: String,
     typeWord: String,
     trailing: @Composable () -> Unit,
@@ -384,32 +407,18 @@ private fun RowShell(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) { StatusChip(status) }
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                StatusChip(status)
+                if (snoozed) SnoozedChip()
+            }
         }
         Column(horizontalAlignment = Alignment.End) {
             Text(amount, style = MaterialTheme.typography.bodyMedium, softWrap = true)
             Text(typeWord, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         trailing()
-    }
-}
-
-/** The status in words (D3.2); colour never carries the meaning alone. */
-@Composable
-fun StatusChip(status: CycleStatus, modifier: Modifier = Modifier) {
-    val scheme = MaterialTheme.colorScheme
-    val (container, content) = when (status) {
-        CycleStatus.OVERDUE, CycleStatus.LATE -> scheme.errorContainer to scheme.onErrorContainer
-        CycleStatus.OPEN, CycleStatus.NOT_RECEIVED -> scheme.tertiaryContainer to scheme.onTertiaryContainer
-        CycleStatus.PAID, CycleStatus.RECEIVED -> scheme.primaryContainer to scheme.onPrimaryContainer
-        CycleStatus.FORECAST -> scheme.secondaryContainer to scheme.onSecondaryContainer
-        CycleStatus.SKIPPED, CycleStatus.PAUSED -> scheme.surfaceVariant to scheme.onSurfaceVariant
-    }
-    Surface(color = container, contentColor = content, shape = MaterialTheme.shapes.small, modifier = modifier) {
-        Text(
-            CalendarText.statusWord(status),
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-            style = MaterialTheme.typography.labelMedium,
-        )
     }
 }

@@ -11,13 +11,18 @@ import com.homebudget.app.data.db.RecurringRuleEntity
 import com.homebudget.app.data.db.RecurringRuleVersionEntity
 import com.homebudget.app.data.db.EntityVersionEntity
 import com.homebudget.app.data.db.FloatingTime
+import com.homebudget.app.data.db.MemberEntity
 import com.homebudget.app.data.db.SeedDefaultsCallback
 import com.homebudget.app.data.settings.AppMode
 import com.homebudget.app.data.settings.CurrencyProvider
 import com.homebudget.app.data.settings.Space
 import com.homebudget.app.data.settings.SpaceProvider
 import com.homebudget.app.domain.family.FamilyRole
+import com.homebudget.app.domain.history.AdminHistoryRow
 import com.homebudget.app.domain.history.HistoryChange
+import com.homebudget.app.domain.history.HistoryFilter
+import com.homebudget.app.domain.history.HistoryKind
+import com.homebudget.app.domain.history.HistoryList
 import com.homebudget.app.domain.history.HistoryMarker
 import com.homebudget.app.domain.model.AccountType
 import com.homebudget.app.domain.model.CategoryKind
@@ -29,7 +34,9 @@ import com.homebudget.app.ui.common.DateFormats
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
@@ -44,6 +51,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.time.Clock
 import java.time.Instant
+import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
 
@@ -154,9 +162,9 @@ class HistoryRepositoryTest {
         val shared = repository.observeEntity("transaction", "tx-3").first()!!
         assertEquals(listOf(3, 2, 1), shared.versions.map { it.version })
         val sharedText = shared.versions.flatMap { it.changes }.joinToString { "${it.before}|${it.after}" }
-        assertTrue("private payee leaked into shared history", !sharedText.contains("Secret Clinic"))
-        assertTrue("private amount leaked into shared history", !sharedText.contains("99900"))
-        assertTrue("private amount leaked into shared history", !sharedText.contains("₹999.00"))
+        assertTrue("shared History lists shared rows only", !sharedText.contains("Secret Clinic"))
+        assertTrue("shared History lists shared rows only", !sharedText.contains("99900"))
+        assertTrue("shared History lists shared rows only", !sharedText.contains("₹999.00"))
         assertEquals(HistoryMarker.DELETED, shared.versions.first().marker)
 
         space.value.value = Space.PRIVATE
@@ -193,49 +201,192 @@ class HistoryRepositoryTest {
                     space.value.value = Space.PRIVATE
                 }
             }
-            .take(2)
+            .take(3)
             .toList()
 
         assertEquals(1, emissions[0]!!.versions.size)
         assertEquals("Fake Shared", emissions[0]!!.label)
-        assertEquals(2, emissions[1]!!.versions.size)
-        assertEquals("Fake Private 2", emissions[1]!!.label)
+        // Nothing of the earlier space while the new one loads.
+        assertTrue(emissions[1]!!.loading)
+        assertTrue(emissions[1]!!.versions.isEmpty())
+        assertEquals("", emissions[1]!!.label)
+        assertFalse(emissions[2]!!.loading)
+        assertEquals(2, emissions[2]!!.versions.size)
+        assertEquals("Fake Private 2", emissions[2]!!.label)
     }
 
     @Test
-    fun householdHistoryReturnsOnlySharedRows() = runTest {
+    fun anEntryWithNoHistoryInTheNewSpaceEndsInNullAfterLoading() = runTest {
+        insert("tx-5", 1, 1_000, """{"uid":"tx-5","payee":"Fake Shared"}""")
+        space.value.value = Space.SHARED
+
+        var switched = false
+        val emissions = repository.observeEntity("transaction", "tx-5")
+            .onEach {
+                if (!switched) {
+                    switched = true
+                    space.value.value = Space.PRIVATE
+                }
+            }
+            .take(3)
+            .toList()
+
+        assertEquals(1, emissions[0]!!.versions.size)
+        assertTrue(emissions[1]!!.loading)
+        assertTrue(emissions[1]!!.versions.isEmpty())
+        assertNull(emissions[2])
+    }
+
+    @Test
+    fun theMemberListFollowsTheSpaceAndIsEmptyWhileTheNewOneLoads() = runTest {
+        insert("tx-a", 1, 1_000, """{"uid":"tx-a"}""", author = "Alice")
+        insert("tx-b", 1, 2_000, """{"uid":"tx-b"}""", author = "Bob", isPrivate = true)
+
+        var switched = false
+        val emissions = repository.observeMembers()
+            .onEach {
+                if (!switched) {
+                    switched = true
+                    space.value.value = Space.PRIVATE
+                }
+            }
+            .take(3)
+            .toList()
+
+        assertEquals(listOf(listOf("Alice"), emptyList(), listOf("Bob")), emissions.map { list -> list.map { it.name } })
+    }
+
+    @Test
+    fun privateModeListsOnlyPrivateRowsAndTheSharedViewOnlySharedOnes() = runTest {
         insert("tx-5", 1, 1_000, """{"uid":"tx-5","payee":"Fake Shared"}""")
         insert("tx-5", 1, 2_000, """{"uid":"tx-5","payee":"Secret"}""", isPrivate = true)
         insert("acc-5", 1, 3_000, """{"uid":"acc-5","name":"Secret Account"}""", type = "account", isPrivate = true)
 
-        space.value.value = Space.PRIVATE // the admin household view must not depend on the active space
-        val rows = repository.observeAll().first()
+        space.value.value = Space.SHARED
+        val shared = list()
+        assertEquals(listOf("Fake Shared"), shared.rows.map { it.entryLabel })
+        assertFalse(shared.privateSpace)
 
-        assertEquals(1, rows.size)
-        assertEquals("tx-5", rows.single().entityUid)
-        assertEquals("Fake Shared", rows.single().entryLabel)
+        space.value.value = Space.PRIVATE
+        val hidden = list()
+        assertEquals(listOf("Secret Account", "Secret"), hidden.rows.map { it.entryLabel })
+        assertTrue(hidden.privateSpace)
     }
 
     @Test
-    fun householdHistoryHonoursMemberEntityTypeAndDateFilters() = runTest {
-        insert("tx-6", 1, 1_000, """{"uid":"tx-6","amount":100}""", author = "Alice")
-        insert("tx-6", 2, 2_000, """{"uid":"tx-6","amount":200}""", author = "Bob")
-        insert("acc-6", 1, 3_000, """{"uid":"acc-6","name":"Fake Wallet"}""", type = "account", author = "Alice")
-        insert("tx-7", 1, 4_000, """{"uid":"tx-7","amount":300}""", author = "Alice")
+    fun theFirstEmissionIsAnEmptyLoadingListOfTheCurrentSpace() = runTest {
+        insert("tx-first", 1, 1_000, """{"uid":"tx-first","payee":"Fake"}""")
+        space.value.value = Space.PRIVATE
 
-        assertEquals(4, repository.observeAll().first().size)
-        assertEquals(4, repository.observeAll(member = " ", entityType = "").first().size)
+        val first = repository.observeList(HistoryFilter(), MutableStateFlow(1)).first()
 
-        assertEquals(3, repository.observeAll(member = "alice").first().size)
-        assertEquals(listOf("tx-6"), repository.observeAll(member = "BOB").first().map { it.entityUid })
-        assertEquals(listOf("acc-6"), repository.observeAll(entityType = "ACCOUNT").first().map { it.entityUid })
-        assertEquals(listOf("acc-6"), repository.observeAll(member = "Alice", entityType = "account").first().map { it.entityUid })
+        assertEquals(HistoryList(loading = true, privateSpace = true), first)
+    }
 
-        // startAt inclusive, endAt exclusive.
-        assertEquals(listOf("acc-6", "tx-6"), repository.observeAll(startAt = 2_000, endAt = 4_000).first().map { it.entityUid })
-        assertEquals(listOf("tx-7"), repository.observeAll(startAt = 4_000).first().map { it.entityUid })
-        assertEquals(listOf("tx-6"), repository.observeAll(endAt = 1_001).first().map { it.entityUid })
-        assertTrue(repository.observeAll(member = "Nobody").first().isEmpty())
+    @Test
+    fun aRareKindIsFoundBehindManyNewerEntries() = runTest {
+        for (n in 1..3) insert("in-$n", 1, n * 1_000L, """{"uid":"in-$n","type":"INCOME"}""")
+        for (n in 1..120) insert("ex-$n", 1, 10_000 + n * 1_000L, """{"uid":"ex-$n","type":"EXPENSE"}""")
+
+        val income = repository.observeList(HistoryFilter(kind = HistoryKind.INCOME), MutableStateFlow(1))
+            .first { !it.loading }
+
+        assertEquals(listOf("in-3", "in-2", "in-1"), income.rows.map { it.entityUid })
+        assertFalse(income.hasMore)
+        val expenses = list(HistoryFilter(kind = HistoryKind.EXPENSE))
+        assertEquals(120, expenses.rows.map { it.id }.toSet().size)
+        assertTrue(expenses.rows.all { it.kind == HistoryKind.EXPENSE })
+    }
+
+    @Test
+    fun eachVersionIsShownUnderItsOwnKind() = runTest {
+        insert("tx-kind", 1, 1_000, """{"uid":"tx-kind","type":"EXPENSE"}""")
+        insert("tx-kind", 2, 2_000, """{"uid":"tx-kind","type":"INCOME"}""")
+
+        assertEquals(listOf(HistoryKind.INCOME, HistoryKind.EXPENSE), list().rows.map { it.kind })
+        assertEquals(listOf(1), list(HistoryFilter(kind = HistoryKind.EXPENSE)).rows.map { it.version })
+    }
+
+    @Test
+    fun aMovedEntryKeepsItsKind() = runTest {
+        insert("tx-gone", 1, 1_000, """{"uid":"tx-gone","type":"TRANSFER"}""")
+        insert("tx-gone", 2, 2_000, """{"uid":"tx-gone","tombstone":true}""", kind = "MAKE_PRIVATE", deleted = true)
+
+        val rows = list(HistoryFilter(kind = HistoryKind.TRANSFER)).rows
+
+        assertEquals(listOf(2, 1), rows.map { it.version })
+    }
+
+    @Test
+    fun theMemberFilterIsByIdSoTwoMembersWithOneNameStayApart() = runTest {
+        insert("tx-6", 1, 1_000, """{"uid":"tx-6"}""", authorId = "one")
+        insert("tx-7", 1, 2_000, """{"uid":"tx-7"}""", authorId = "two")
+
+        assertEquals(listOf("tx-6"), list(HistoryFilter(memberId = "one")).rows.map { it.entityUid })
+        assertEquals(listOf("tx-7"), list(HistoryFilter(memberId = "two")).rows.map { it.entityUid })
+        assertTrue(list(HistoryFilter(memberId = "nobody")).rows.isEmpty())
+    }
+
+    @Test
+    fun theCurrentUserIsNamedYouInRowsAndComesFirstAmongTheMembers() = runTest {
+        insert("tx-me", 1, 1_000, """{"uid":"tx-me","amount":500}""", authorId = "me", author = "Stored Name")
+        insert("tx-other", 1, 2_000, """{"uid":"tx-other"}""", author = "Alice")
+        insert("tx-secret", 1, 3_000, """{"uid":"tx-secret"}""", authorId = "me", author = "Stored Name", isPrivate = true)
+        db.memberDao().insert(member("member-Bob", "Bob", active = true))
+        db.memberDao().insert(member("member-Old", "Old Member", active = false))
+
+        val rows = list().rows
+        assertEquals(listOf("Alice", "You"), rows.map { it.member })
+        assertEquals("₹5.00", rows.last().amount)
+        assertNull(rows.first().amount)
+
+        assertEquals(listOf("You", "Alice", "Bob"), repository.observeMembers().first().map { it.name })
+        space.value.value = Space.PRIVATE
+        assertEquals(listOf("You"), repository.observeMembers().first().map { it.name })
+    }
+
+    @Test
+    fun vouchersRewardProgramsStockAndShoppingItemsHaveTheirOwnFilter() = runTest {
+        val kinds = mapOf(
+            "voucher" to HistoryKind.VOUCHER, "reward_program" to HistoryKind.REWARD_PROGRAM,
+            "stock_item" to HistoryKind.STOCK_ITEM, "shopping_item" to HistoryKind.SHOPPING_ITEM,
+        )
+        kinds.keys.forEachIndexed { index, type ->
+            val snapshot = """{"uid":"$type-1","name":"Fake $type"}"""
+            insert("$type-1", 1, 1_000L + index, snapshot, type = type)
+            insert("$type-1", 2, 2_000L + index, snapshot, kind = "DELETE", deleted = true, type = type)
+        }
+
+        kinds.forEach { (type, kind) ->
+            val rows = list(HistoryFilter(kind = kind)).rows
+            assertEquals(type, listOf(2, 1), rows.map { it.version })
+            assertTrue(type, rows.all { it.kind == kind && it.entryLabel == "Fake $type" })
+            assertEquals(type, HistoryMarker.DELETED, rows.first().marker)
+            assertTrue(type, rows.first().changes.isEmpty())
+        }
+    }
+
+    @Test
+    fun anUnknownTypeShowsUnderAllOnly() = runTest {
+        insert("new-1", 1, 1_000, """{"uid":"new-1","name":"Fake Thing"}""", type = "something_new")
+
+        assertEquals(HistoryKind.OTHER, list().rows.single().kind)
+        HistoryKind.entries.filter { it != HistoryKind.OTHER }.forEach { kind ->
+            assertTrue(kind.name, list(HistoryFilter(kind = kind)).rows.isEmpty())
+        }
+    }
+
+    @Test
+    fun theDateRangeIncludesBothWholeDays() = runTest {
+        val day = LocalDate.of(2026, 11, 18)
+        val start = day.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val nextStart = day.plusDays(1).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        listOf("before" to start - 1, "first" to start, "last" to nextStart - 1, "after" to nextStart)
+            .forEach { (uid, time) -> insert(uid, 1, time, """{"uid":"$uid"}""") }
+
+        val rows = list(HistoryFilter(from = day, to = day)).rows
+
+        assertEquals(listOf("last", "first"), rows.map { it.entityUid })
     }
 
     @Test
@@ -243,7 +394,7 @@ class HistoryRepositoryTest {
         insert("tx-8", 1, 1_000, """{"uid":"tx-8","amount":100,"payee":"Fake"}""", author = "Alice")
         insert("tx-8", 2, 2_000, """{"uid":"tx-8","amount":250,"payee":"Fake"}""", author = "Bob")
 
-        val row = repository.observeAll(member = "Bob").first().single()
+        val row = repository.observeAll(member = "member-Bob").first().single()
 
         assertEquals(2, row.version)
         assertEquals("Bob", row.member)
@@ -561,6 +712,7 @@ class HistoryRepositoryTest {
         type: String = "transaction",
         author: String = "Alice",
         format: Int = 1,
+        authorId: String = "member-$author",
     ) {
         db.entityVersionDao().insert(
             EntityVersionEntity(
@@ -573,7 +725,7 @@ class HistoryRepositoryTest {
                 deleted = deleted,
                 snapshot = snapshot,
                 snapshotFormat = format,
-                authorId = "member-$author",
+                authorId = authorId,
                 authorName = author,
                 createdAt = createdAt,
                 isPrivate = isPrivate,
@@ -581,6 +733,93 @@ class HistoryRepositoryTest {
             ),
         )
     }
+
+    private suspend fun account(uid: String, name: String, isPrivate: Boolean) {
+        db.accountDao().insert(
+            AccountEntity(
+                name = name, type = AccountType.SAVINGS, openingBalance = 0, includeInTotal = true, archived = false,
+                sortOrder = 80, createdAt = 1, updatedAt = 1, uid = uid, isPrivate = isPrivate,
+            ),
+        )
+    }
+
+    private suspend fun rule(uid: String, payee: String, isPrivate: Boolean) {
+        val ruleId = db.recurringDao().insert(
+            RecurringRuleEntity(uid = uid, isPrivate = isPrivate, createdAt = 1, updatedAt = 1),
+        )
+        db.recurringDao().insertVersion(
+            RecurringRuleVersionEntity(
+                uid = "$uid-v0", ruleId = ruleId, effectiveFromCycle = 0, anchorCycle = 0,
+                type = TransactionType.EXPENSE, amountMode = AmountMode.FIXED, amount = 5_000,
+                accountId = db.accountDao().getAll().first().id, toAccountId = null,
+                categoryId = db.categoryDao().getAll().first { it.kind == CategoryKind.EXPENSE }.id,
+                isRefund = false, note = "", payee = payee, frequency = Frequency.MONTHLY, interval = 1,
+                startAt = FloatingTime.toStored(LocalDateTime.of(2027, 1, 5, 9, 0)), billOffsetDays = null, createdAt = 1,
+            ),
+        )
+    }
+
+    @Test
+    fun labelsComeFromTheSameSpaceAsTheList() = runTest {
+        account("acc-one", "Fake Account One", isPrivate = false)
+        account("acc-two", "Fake Account Two", isPrivate = true)
+        rule("rule-one", "Fake Rent One", isPrivate = false)
+        rule("rule-two", "Fake Rent Two", isPrivate = true)
+        fun cycle(uid: String, ruleUid: String) = """{"uid":"$uid","ruleUid":"$ruleUid","cycle":1,"state":"SKIPPED"}"""
+        fun card(uid: String, paidFrom: String) = """{"uid":"$uid","name":"Fake Card","defaultPaymentAccountUid":"$paidFrom"}"""
+        insert("cyc-one", 1, 1_000, cycle("cyc-one", "rule-one"), type = "recurring_cycle")
+        insert("cyc-two", 1, 2_000, cycle("cyc-two", "rule-two"), type = "recurring_cycle")
+        insert(
+            "ver-two", 1, 3_000, """{"uid":"ver-two","ruleUid":"rule-two","payee":"Fake Earlier"}""",
+            type = "recurring_rule_version",
+        )
+        insert("card-one", 1, 4_000, card("card-one", "acc-two"), type = "account")
+        insert("cyc-own", 1, 5_000, cycle("cyc-own", "rule-two"), type = "recurring_cycle", isPrivate = true)
+        insert("card-two", 1, 6_000, card("card-two", "acc-one"), type = "account", isPrivate = true)
+        insert("card-three", 1, 7_000, card("card-three", "acc-two"), type = "account", isPrivate = true)
+
+        fun paidFrom(changes: List<HistoryChange>) = changes.single { it.field == "Default payment account" }.after
+
+        space.value.value = Space.SHARED
+        val shared = list().rows.associateBy { it.entityUid }
+        assertEquals("Fake Rent One", shared.getValue("cyc-one").entryLabel)
+        assertEquals("recurring cycle cyc-two", shared.getValue("cyc-two").entryLabel)
+        assertEquals(listOf("Skipped cycle 2"), shared.getValue("cyc-two").changes.map { it.field })
+        assertEquals("Fake Earlier", shared.getValue("ver-two").entryLabel)
+        assertEquals("Linked entry acc-two", paidFrom(shared.getValue("card-one").changes))
+        val sharedCycle = repository.observeEntity("recurring_cycle", "cyc-two").first()!!
+        assertEquals("recurring cycle cyc-two", sharedCycle.label)
+        assertEquals(listOf("Skipped cycle 2"), sharedCycle.versions.single().changes.map { it.field })
+        assertEquals(
+            "Linked entry acc-two",
+            paidFrom(repository.observeEntity("account", "card-one").first()!!.versions.single().changes),
+        )
+
+        space.value.value = Space.PRIVATE
+        val own = list().rows.associateBy { it.entityUid }
+        assertEquals("Fake Rent Two", own.getValue("cyc-own").entryLabel)
+        assertEquals("Fake Account One", paidFrom(own.getValue("card-two").changes))
+        assertEquals("Fake Account Two", paidFrom(own.getValue("card-three").changes))
+        assertEquals("Fake Rent Two", repository.observeEntity("recurring_cycle", "cyc-own").first()!!.label)
+        assertEquals(
+            "Fake Account One",
+            paidFrom(repository.observeEntity("account", "card-two").first()!!.versions.single().changes),
+        )
+    }
+
+    private suspend fun list(filter: HistoryFilter = HistoryFilter()): HistoryList =
+        repository.observeList(filter, MutableStateFlow(Int.MAX_VALUE)).first { !it.loading }
+
+    /** Every page of the list, newest first. */
+    private fun RoomHistoryRepository.observeAll(member: String? = null): Flow<List<AdminHistoryRow>> =
+        observeList(HistoryFilter(memberId = member), MutableStateFlow(Int.MAX_VALUE))
+            .filter { !it.loading }
+            .map { it.rows }
+
+    private fun member(id: String, name: String, active: Boolean) = MemberEntity(
+        memberId = id, email = "$id@example.invalid", name = name, role = "MEMBER", active = active,
+        appVersionCode = 1, appVersionName = "1", syncFormat = 1,
+    )
 
     private class FixedCurrency(code: String) : CurrencyProvider {
         override val currencyCode: Flow<String> = MutableStateFlow(code)

@@ -9,6 +9,7 @@ import com.homebudget.app.domain.model.Frequency
 import com.homebudget.app.domain.model.TransactionType
 import com.homebudget.app.domain.money.Money
 import com.homebudget.app.domain.recurring.RuleDraft
+import com.homebudget.app.domain.validation.TxField
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -192,6 +193,90 @@ class EditTransactionRaiseTest {
         val saved = kit.allTransactions().single()
         assertEquals(TransactionType.TRANSFER, saved.type)
         assertEquals(id, saved.recurringId)
+    }
+
+    private fun cardRule(): Pair<Long, Long> {
+        val card = kit.account("Fake card", AccountType.CREDIT_CARD, opening = -500_000, card = CardDetails())
+        val id = runBlocking {
+            kit.recurring.saveRule(
+                RuleDraft(
+                    type = TransactionType.TRANSFER, amount = 200_000, accountId = bank, toAccountId = card,
+                    frequency = Frequency.MONTHLY, firstDue = LocalDateTime.of(2026, 11, 5, 10, 0),
+                ),
+            )
+        }
+        return id to card
+    }
+
+    private fun archive(id: Long) = runBlocking { kit.repos.accounts().setArchived(id, true) }
+
+    @Test
+    fun aCardRepaymentKeepsTheRulesArchivedSource() {
+        val (id, _) = cardRule()
+        archive(bank)
+        val vm = raise(id, 0)
+        val s = vm.state.value
+        assertTrue(s.isCardPayment)
+        assertEquals(bank, s.accountId)
+        assertTrue(s.selectableAccounts.any { it.id == bank })
+        assertFalse(s.saveBlocked)
+        kit.saveAndWait(vm)
+        assertEquals(bank, kit.allTransactions().single().accountId)
+        assertNotNull(runBlocking { kit.recurring.observeRule(id).first() }!!.linked[0])
+    }
+
+    @Test
+    fun theArchivedSourceIsStillOfferedAfterTheFormIsRestored() {
+        val (id, _) = cardRule()
+        archive(bank)
+        val handle = kit.handle(raiseRuleId = id, raiseCycle = 0)
+        kit.open(handle)
+        val restored = kit.open(handle)
+        assertEquals(bank, restored.state.value.accountId)
+        assertTrue(restored.state.value.paymentSources.any { it.id == bank })
+        kit.saveAndWait(restored)
+        assertEquals(bank, kit.allTransactions().single().accountId)
+    }
+
+    @Test
+    fun anotherArchivedAccountIsNotOfferedOrAccepted() {
+        val other = kit.account("Fake other", AccountType.SAVINGS)
+        val (id, _) = cardRule()
+        archive(bank)
+        archive(other)
+        val vm = raise(id, 0)
+        assertFalse(vm.state.value.selectableAccounts.any { it.id == other })
+        vm.setAccount(other)
+        assertTrue(vm.state.value.saveBlocked)
+        vm.save()
+        assertNotNull(vm.state.value.errors[TxField.ACCOUNT])
+        assertTrue(kit.allTransactions().isEmpty())
+    }
+
+    @Test
+    fun anOrdinaryRecordPaymentDoesNotOfferAnArchivedAccount() {
+        val (_, card) = cardRule()
+        archive(bank)
+        val vm = kit.open(kit.handle(cardPaymentFor = card))
+        assertTrue(vm.state.value.isCardPayment)
+        assertFalse(vm.state.value.paymentSources.any { it.id == bank })
+    }
+
+    @Test
+    fun anArchivedAccountAndRetiredCategoryStaySelectedAndAreSaved() {
+        val id = rule()
+        archive(bank)
+        runBlocking { kit.repos.categories().setActive(rent, false) }
+        val vm = raise(id, 0)
+        val s = vm.state.value
+        assertEquals(bank, s.accountId)
+        assertEquals(rent, s.categoryId)
+        assertTrue(s.selectableAccounts.any { it.id == bank })
+        assertTrue(s.selectableCategories.any { it.id == rent })
+        kit.saveAndWait(vm)
+        val saved = kit.allTransactions().single()
+        assertEquals(bank, saved.accountId)
+        assertEquals(rent, saved.categoryId)
     }
 
     @Test

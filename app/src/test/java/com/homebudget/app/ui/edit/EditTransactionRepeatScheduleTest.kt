@@ -118,6 +118,7 @@ class EditTransactionRepeatScheduleTest {
             handle, repos.transactions(), recurring, repos.accounts(), repos.categories(),
             settings, UserMessages(), repos.monthLocks, repos.expenseFamily, repos.bills(),
             todayProvider = TestTodayProvider(today),
+            methodRepository = repos.paymentMethods(), purposeRepository = repos.purposes(),
         ))
         awaitLoaded(vm)
         return vm

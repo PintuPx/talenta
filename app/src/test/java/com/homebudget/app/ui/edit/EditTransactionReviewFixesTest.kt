@@ -23,6 +23,7 @@ import com.homebudget.app.domain.model.CategoryKind
 import com.homebudget.app.domain.model.TransactionType
 import com.homebudget.app.domain.money.Money
 import com.homebudget.app.domain.recurring.RepeatOption
+import com.homebudget.app.ui.common.BackDecision
 import com.homebudget.app.ui.common.ItemSheetResult
 import com.homebudget.app.ui.common.UserMessages
 import com.homebudget.app.ui.TestViewModels
@@ -115,6 +116,7 @@ class EditTransactionReviewFixesTest {
         viewModels.track(EditTransactionViewModel(
             h, repos.transactions(), recurring, repos.accounts(), repos.categories(),
             settings, messages, repos.monthLocks, repos.expenseFamily, bills, store, space,
+            methodRepository = repos.paymentMethods(space), purposeRepository = repos.purposes(space),
         ))
 
     private fun waitUntil(condition: () -> Boolean): Boolean {
@@ -297,7 +299,7 @@ class EditTransactionReviewFixesTest {
     fun theEditFormIsRestoredInTheSameSpace() {
         val space = MutableSpace(Space.PRIVATE)
         val h = handle()
-        open(h, space).setNote("Typed in private")
+        open(h, space).apply { setNote("Typed in private"); flushDraft() }
         val again = open(h, space)
         assertEquals("Typed in private", again.state.value.note)
     }
@@ -306,7 +308,7 @@ class EditTransactionReviewFixesTest {
     fun theEditFormIsDroppedWhenTheSpaceChanged() {
         val space = MutableSpace(Space.PRIVATE)
         val h = handle()
-        open(h, space).setNote("Typed in private")
+        open(h, space).apply { setNote("Typed in private"); flushDraft() }
         space.flow.value = Space.SHARED
 
         val again = open(h, space)
@@ -350,6 +352,7 @@ class EditTransactionReviewFixesTest {
         space.flow.value = Space.SHARED // the app went to the background and Private mode was turned off
 
         vm.setNote("Typed after the change")
+        vm.flushDraft()
 
         assertEquals(true, decodeEditFormDraft(h.get<String>("editForm"))!!.privateSpace)
         assertEquals(true, decodeEditFormDraft(h.get<String>("editFormBaseline"))!!.privateSpace)
